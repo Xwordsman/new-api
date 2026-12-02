@@ -134,6 +134,71 @@ function renderPreview(other: LogOtherData, isAdmin = true, type?: number) {
   return screen.getByRole('button', { name: /./ })
 }
 
+test.each([
+  ['base', 'Standard pricing'],
+  ['Standard', 'Standard pricing'],
+  ['default', 'Standard pricing'],
+  ['0_272k', 'Short context'],
+  ['Short context', 'Short context'],
+  ['272k_plus', 'Long context'],
+  ['LONG_CONTEXT', 'Long context'],
+  ['long-context', 'Long context'],
+  ['Peak', 'Peak pricing'],
+  ['Off_Peak', 'Off-peak pricing'],
+  ['32k_128k', '32k_128k'],
+  ['priority', 'priority'],
+])('historical tier %s uses the standard display name %s', (tier, label) => {
+  const preview = renderPreview({
+    billing_mode: 'tiered_expr',
+    matched_tier: tier,
+    expr_b64: btoa(`tier("${tier}", p * 2 + c * 10)`),
+  })
+  expect(preview.textContent).toBe(`${label} · $2 / $10/M`)
+})
+
+test('tier names use the current language in the list and details after switching languages', async () => {
+  i18n.addResourceBundle('zh', 'translation', zh.translation)
+  const preview = renderPreview({
+    billing_mode: 'tiered_expr',
+    matched_tier: '272k_plus',
+    expr_b64: btoa(
+      'len <= 272000 ? tier("0_272k", p * 2 + c * 10) : tier("272k_plus", p * 4 + c * 20)'
+    ),
+  })
+  expect(preview.textContent).toBe('Long context · $4 / $20/M')
+  await act(() => i18n.changeLanguage('zh'))
+  const localizedPreview = screen.getByRole('button', {
+    name: '长上下文 · $4 / $20/M',
+  })
+  expect(localizedPreview).toBeVisible()
+  fireEvent.click(localizedPreview)
+  const dialog = within(await screen.findByRole('dialog'))
+  expect(dialog.getAllByText('长上下文').length).toBeGreaterThan(0)
+  expect(dialog.getAllByText('常规上下文').length).toBeGreaterThan(0)
+  expect(dialog.queryByText('272k_plus')).not.toBeInTheDocument()
+})
+
+test('tiers with the same display name retain their recorded prices and match', async () => {
+  const preview = renderPreview({
+    billing_mode: 'tiered_expr',
+    matched_tier: 'standard',
+    expr_b64: btoa(
+      'len <= 1000 ? tier("base", p * 2 + c * 10) : tier("standard", p * 4 + c * 20)'
+    ),
+  })
+  expect(preview.textContent).toBe('Standard pricing · $4 / $20/M')
+  await act(async () => {
+    fireEvent.click(preview)
+  })
+  const dialog = within(await screen.findByRole('dialog'))
+  const matchedRow = dialog
+    .getAllByText('Matched')
+    .map((badge) => badge.closest('tr'))
+    .find((row) => row !== null)
+  expect(matchedRow).toHaveTextContent('$4')
+  expect(matchedRow).toHaveTextContent('$20')
+})
+
 test('keeps log details open when the parent refreshes with unchanged data', async () => {
   const other = { model_price: 0.25 }
   const wrapper = ({ children }: { children: React.ReactNode }) => (
@@ -182,7 +247,7 @@ test.each([
       matched_tier: 'standard',
       expr_b64: btoa('tier("standard", p * 2 + c * 10)'),
     },
-    expected: 'standard · $2 / $10/M',
+    expected: 'Standard pricing · $2 / $10/M',
   },
   {
     name: 'per-call',
@@ -192,7 +257,7 @@ test.each([
   {
     name: 'standard',
     other: { model_ratio: 1, completion_ratio: 2 },
-    expected: 'Standard · $2 / $4/M',
+    expected: 'Standard pricing · $2 / $4/M',
   },
   {
     name: 'zero price fallback',
@@ -213,13 +278,13 @@ test.each([
     tier: 'standard',
     billingUnit: 'token' as const,
     fixedPrice: undefined,
-    expected: 'Dynamic Pricing · standard',
+    expected: 'Dynamic Pricing · Standard pricing',
   },
   {
     tier: 'long_context',
     billingUnit: 'token' as const,
     fixedPrice: undefined,
-    expected: 'Dynamic Pricing · long_context',
+    expected: 'Dynamic Pricing · Long context',
   },
   {
     tier: 'free_small_output',

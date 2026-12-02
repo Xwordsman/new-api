@@ -59,7 +59,10 @@ import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { DynamicPricingBreakdown } from '@/features/pricing/components/dynamic-pricing-breakdown'
 import { usePricingData } from '@/features/pricing/hooks/use-pricing-data'
-import { BILLING_PRICING_VARS } from '@/features/pricing/lib/billing-expr'
+import {
+  BILLING_PRICING_VARS,
+  formatBillingTierLabel,
+} from '@/features/pricing/lib/billing-expr'
 import { compileBillingExpression } from '@/features/pricing/lib/billing-expression/parser'
 import {
   getCachePriceLabels,
@@ -203,7 +206,7 @@ function BillingBreakdown(props: {
       if (tieredSummary.tier.label) {
         rows.push({
           label: t('Matched Tier'),
-          value: tieredSummary.tier.label,
+          value: formatBillingTierLabel(tieredSummary.tier.label, t),
         })
       }
       for (const entry of tieredSummary.priceEntries) {
@@ -215,7 +218,9 @@ function BillingBreakdown(props: {
     } else {
       rows.push({
         label: t('Matched Tier'),
-        value: other.matched_tier || t('No matching results'),
+        value:
+          formatBillingTierLabel(other.matched_tier, t) ||
+          t('No matching results'),
       })
     }
   } else if (isPerCall) {

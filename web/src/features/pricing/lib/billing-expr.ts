@@ -357,6 +357,33 @@ export function normalizeTierLabel(label: string | undefined): string {
     .toLowerCase()
 }
 
+/** Display aliases only; tier matching and saved expressions retain their original labels. */
+export function formatBillingTierLabel(
+  label: string | null | undefined,
+  t: (key: string) => string
+): string {
+  switch (label?.replaceAll(/[\s_-]+/g, '').toLowerCase()) {
+    case 'base':
+    case 'standard':
+    case 'default':
+      return t('Standard pricing')
+    case 'short':
+    case 'shortcontext':
+    case '0272k':
+      return t('Short context')
+    case 'long':
+    case 'longcontext':
+    case '272kplus':
+      return t('Long context')
+    case 'peak':
+      return t('Peak pricing')
+    case 'offpeak':
+      return t('Off-peak pricing')
+    default:
+      return label ?? ''
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Request rule parser
 // ---------------------------------------------------------------------------

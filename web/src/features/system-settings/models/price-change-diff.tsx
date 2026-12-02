@@ -23,7 +23,10 @@ import { ConfirmDialog } from '@/components/confirm-dialog'
 import { StaticDataTable } from '@/components/data-table'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
-import { combineBillingExpr } from '@/features/pricing/lib/billing-expr'
+import {
+  combineBillingExpr,
+  formatBillingTierLabel,
+} from '@/features/pricing/lib/billing-expr'
 
 import type { PricingSyncValues } from '../types'
 import {
@@ -91,7 +94,9 @@ function getExpressionGroups(
   }
   const groups = parsed.tiers.map((tier, index) => {
     const tierTitle =
-      parsed.tiers.length > 1 ? tier.condition || tier.label : ''
+      parsed.tiers.length > 1
+        ? tier.condition || formatBillingTierLabel(tier.label, t)
+        : ''
     return {
       key: `${provider}:${tier.condition || tier.label || index}`,
       title: [provider, tierTitle].filter(Boolean).join(' · ') || undefined,

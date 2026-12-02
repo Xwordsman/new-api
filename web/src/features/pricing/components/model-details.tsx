@@ -64,7 +64,11 @@ import { useSystemConfigStore } from '@/stores/system-config-store'
 import { DEFAULT_TOKEN_UNIT } from '../constants'
 import { useBillingTime } from '../hooks/use-billing-time'
 import { usePricingData } from '../hooks/use-pricing-data'
-import type { ParsedTaskTier, ParsedTier } from '../lib/billing-expr'
+import {
+  formatBillingTierLabel,
+  type ParsedTaskTier,
+  type ParsedTier,
+} from '../lib/billing-expr'
 import { formatBillingCondition } from '../lib/billing-expression/condition-display'
 import { getTierCachePricingMode } from '../lib/cache-pricing'
 import {
@@ -1283,9 +1287,12 @@ function ProviderGroupPricingSection(
                                 )
                               }
                               if (tier.conditionText) {
-                                return `${tier.label}: ${formatBillingCondition(tier.conditionText, t, i18n.language) ?? tier.conditionText}`
+                                return `${formatBillingTierLabel(tier.label, t)}: ${formatBillingCondition(tier.conditionText, t, i18n.language) ?? tier.conditionText}`
                               }
-                              return tier.label || t('Default')
+                              return (
+                                formatBillingTierLabel(tier.label, t) ||
+                                t('Default')
+                              )
                             },
                           },
                         ]),
