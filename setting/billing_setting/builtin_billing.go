@@ -25,11 +25,13 @@ var builtinBillingExpr = map[string]string{
 	// channels filter service_tier by default, so it may not reach the upstream.
 	"gpt-6-astra": `len <= 272000 ? tier("standard", p * 10 + c * 50 + cr * 1 + cc * 12.5 + cc12h * 25) : tier("long_context", p * 20 + c * 75 + cr * 2 + cc * 25 + cc12h * 50)`,
 	// https://api-docs.deepseek.com/quick_start/pricing (2026-10-17). Off-peak
-	// is half the peak price. deepseek-v4-flash and deepseek-v4-flash-vision-exp
-	// run on V4.1 Flash and bill at the Flash price. Images bill as input
+	// is half the peak price. deepseek-v4-flash, deepseek-v4.1-flash, and
+	// deepseek-v4-flash-vision-exp run on V4.1 Flash and bill at the Flash
+	// price. Images bill as input
 	// tokens, and there is no cache-write price.
 	"deepseek-flash":               deepSeekFlashExpr,
 	"deepseek-v4-flash":            deepSeekFlashExpr,
+	"deepseek-v4.1-flash":          deepSeekFlashExpr,
 	"deepseek-v4-flash-vision-exp": deepSeekFlashExpr,
 	"deepseek-v4-pro":              deepSeekPeak + ` ? tier("peak", p * 1.32 + cr * 0.044 + c * 3.96) : tier("off_peak", p * 0.66 + cr * 0.022 + c * 1.98)`,
 	// The Search and Fetch API routing names: $0.75 per 1,000 successful
