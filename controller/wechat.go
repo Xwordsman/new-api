@@ -11,6 +11,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/extensions"
+	rewardpolicy "github.com/QuantumNous/new-api/extensions/oauthreward/policy"
 	"github.com/QuantumNous/new-api/extensions/registrationrisk"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/middleware"
@@ -95,6 +96,10 @@ func WeChatAuth(c *gin.Context) {
 				return
 			}
 			if err := model.DB.Transaction(func(tx *gorm.DB) error {
+				tx, err := rewardpolicy.WithSignup(tx, "builtin:wechat_id", "WeChat", wechatId)
+				if err != nil {
+					return err
+				}
 				return user.InsertWithTx(registrationrisk.SignupContext(extensions.ReferralSignupContext(tx, c.ClientIP(), c.Request.UserAgent()), decision), 0)
 			}); err != nil {
 				common.SysError("WeChat registration transaction failed")

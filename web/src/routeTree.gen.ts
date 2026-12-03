@@ -66,6 +66,7 @@ import { Route as AuthenticatedSystemSettingsEmailTemplatesRouteImport } from '.
 import { Route as AuthenticatedSystemSettingsKeyPriceProtectionRouteImport } from './routes/_authenticated/system-settings/key-price-protection'
 import { Route as AuthenticatedSystemSettingsLeaderboardRouteImport } from './routes/_authenticated/system-settings/leaderboard'
 import { Route as AuthenticatedSystemSettingsLuckyDrawRouteImport } from './routes/_authenticated/system-settings/lucky-draw'
+import { Route as AuthenticatedSystemSettingsOauthRewardsRouteImport } from './routes/_authenticated/system-settings/oauth-rewards'
 import { Route as AuthenticatedSystemSettingsRedemptionStoresRouteImport } from './routes/_authenticated/system-settings/redemption-stores'
 import { Route as AuthenticatedSystemSettingsReferralsRouteImport } from './routes/_authenticated/system-settings/referrals'
 import { Route as AuthenticatedSystemSettingsRegistrationRiskRouteImport } from './routes/_authenticated/system-settings/registration-risk'
@@ -412,6 +413,12 @@ const AuthenticatedSystemSettingsLuckyDrawRoute =
     path: '/lucky-draw',
     getParentRoute: () => AuthenticatedSystemSettingsRouteRoute,
   } as any)
+const AuthenticatedSystemSettingsOauthRewardsRoute =
+  AuthenticatedSystemSettingsOauthRewardsRouteImport.update({
+    id: '/oauth-rewards',
+    path: '/oauth-rewards',
+    getParentRoute: () => AuthenticatedSystemSettingsRouteRoute,
+  } as any)
 const AuthenticatedSystemSettingsRedemptionStoresRoute =
   AuthenticatedSystemSettingsRedemptionStoresRouteImport.update({
     id: '/redemption-stores',
@@ -640,6 +647,7 @@ export interface FileRoutesByFullPath {
   '/system-settings/key-price-protection': typeof AuthenticatedSystemSettingsKeyPriceProtectionRoute
   '/system-settings/leaderboard': typeof AuthenticatedSystemSettingsLeaderboardRoute
   '/system-settings/lucky-draw': typeof AuthenticatedSystemSettingsLuckyDrawRoute
+  '/system-settings/oauth-rewards': typeof AuthenticatedSystemSettingsOauthRewardsRoute
   '/system-settings/redemption-stores': typeof AuthenticatedSystemSettingsRedemptionStoresRoute
   '/system-settings/referrals': typeof AuthenticatedSystemSettingsReferralsRoute
   '/system-settings/registration-risk': typeof AuthenticatedSystemSettingsRegistrationRiskRoute
@@ -728,6 +736,7 @@ export interface FileRoutesByTo {
   '/system-settings/key-price-protection': typeof AuthenticatedSystemSettingsKeyPriceProtectionRoute
   '/system-settings/leaderboard': typeof AuthenticatedSystemSettingsLeaderboardRoute
   '/system-settings/lucky-draw': typeof AuthenticatedSystemSettingsLuckyDrawRoute
+  '/system-settings/oauth-rewards': typeof AuthenticatedSystemSettingsOauthRewardsRoute
   '/system-settings/redemption-stores': typeof AuthenticatedSystemSettingsRedemptionStoresRoute
   '/system-settings/referrals': typeof AuthenticatedSystemSettingsReferralsRoute
   '/system-settings/registration-risk': typeof AuthenticatedSystemSettingsRegistrationRiskRoute
@@ -820,6 +829,7 @@ export interface FileRoutesById {
   '/_authenticated/system-settings/key-price-protection': typeof AuthenticatedSystemSettingsKeyPriceProtectionRoute
   '/_authenticated/system-settings/leaderboard': typeof AuthenticatedSystemSettingsLeaderboardRoute
   '/_authenticated/system-settings/lucky-draw': typeof AuthenticatedSystemSettingsLuckyDrawRoute
+  '/_authenticated/system-settings/oauth-rewards': typeof AuthenticatedSystemSettingsOauthRewardsRoute
   '/_authenticated/system-settings/redemption-stores': typeof AuthenticatedSystemSettingsRedemptionStoresRoute
   '/_authenticated/system-settings/referrals': typeof AuthenticatedSystemSettingsReferralsRoute
   '/_authenticated/system-settings/registration-risk': typeof AuthenticatedSystemSettingsRegistrationRiskRoute
@@ -911,6 +921,7 @@ export interface FileRouteTypes {
     | '/system-settings/key-price-protection'
     | '/system-settings/leaderboard'
     | '/system-settings/lucky-draw'
+    | '/system-settings/oauth-rewards'
     | '/system-settings/redemption-stores'
     | '/system-settings/referrals'
     | '/system-settings/registration-risk'
@@ -999,6 +1010,7 @@ export interface FileRouteTypes {
     | '/system-settings/key-price-protection'
     | '/system-settings/leaderboard'
     | '/system-settings/lucky-draw'
+    | '/system-settings/oauth-rewards'
     | '/system-settings/redemption-stores'
     | '/system-settings/referrals'
     | '/system-settings/registration-risk'
@@ -1090,6 +1102,7 @@ export interface FileRouteTypes {
     | '/_authenticated/system-settings/key-price-protection'
     | '/_authenticated/system-settings/leaderboard'
     | '/_authenticated/system-settings/lucky-draw'
+    | '/_authenticated/system-settings/oauth-rewards'
     | '/_authenticated/system-settings/redemption-stores'
     | '/_authenticated/system-settings/referrals'
     | '/_authenticated/system-settings/registration-risk'
@@ -1564,6 +1577,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedSystemSettingsLuckyDrawRouteImport
       parentRoute: typeof AuthenticatedSystemSettingsRouteRoute
     }
+    '/_authenticated/system-settings/oauth-rewards': {
+      id: '/_authenticated/system-settings/oauth-rewards'
+      path: '/oauth-rewards'
+      fullPath: '/system-settings/oauth-rewards'
+      preLoaderRoute: typeof AuthenticatedSystemSettingsOauthRewardsRouteImport
+      parentRoute: typeof AuthenticatedSystemSettingsRouteRoute
+    }
     '/_authenticated/system-settings/redemption-stores': {
       id: '/_authenticated/system-settings/redemption-stores'
       path: '/redemption-stores'
@@ -1827,6 +1847,7 @@ interface AuthenticatedSystemSettingsRouteRouteChildren {
   AuthenticatedSystemSettingsKeyPriceProtectionRoute: typeof AuthenticatedSystemSettingsKeyPriceProtectionRoute
   AuthenticatedSystemSettingsLeaderboardRoute: typeof AuthenticatedSystemSettingsLeaderboardRoute
   AuthenticatedSystemSettingsLuckyDrawRoute: typeof AuthenticatedSystemSettingsLuckyDrawRoute
+  AuthenticatedSystemSettingsOauthRewardsRoute: typeof AuthenticatedSystemSettingsOauthRewardsRoute
   AuthenticatedSystemSettingsRedemptionStoresRoute: typeof AuthenticatedSystemSettingsRedemptionStoresRoute
   AuthenticatedSystemSettingsReferralsRoute: typeof AuthenticatedSystemSettingsReferralsRoute
   AuthenticatedSystemSettingsRegistrationRiskRoute: typeof AuthenticatedSystemSettingsRegistrationRiskRoute
@@ -1872,6 +1893,8 @@ const AuthenticatedSystemSettingsRouteRouteChildren: AuthenticatedSystemSettings
       AuthenticatedSystemSettingsLeaderboardRoute,
     AuthenticatedSystemSettingsLuckyDrawRoute:
       AuthenticatedSystemSettingsLuckyDrawRoute,
+    AuthenticatedSystemSettingsOauthRewardsRoute:
+      AuthenticatedSystemSettingsOauthRewardsRoute,
     AuthenticatedSystemSettingsRedemptionStoresRoute:
       AuthenticatedSystemSettingsRedemptionStoresRoute,
     AuthenticatedSystemSettingsReferralsRoute:

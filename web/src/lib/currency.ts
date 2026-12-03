@@ -635,3 +635,17 @@ export function formatLocalCurrencyAmount(
 
   return formatCurrencyValue(amount, merged, meta)
 }
+
+/** Format a fixed USD amount without applying the site's display exchange rate. */
+export function formatUSDAmount(
+  amount: number,
+  options?: CurrencyFormatOptions
+): string {
+  if (!Number.isFinite(amount)) return '-'
+  return formatCurrencyValue(amount, mergeOptions(options), {
+    kind: 'currency',
+    symbol: '$',
+    currencyCode: 'USD',
+    exchangeRate: 1,
+  })
+}

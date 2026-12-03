@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	rewardpolicy "github.com/QuantumNous/new-api/extensions/oauthreward/policy"
 	"github.com/QuantumNous/new-api/extensions/registrationrisk/guard"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -767,7 +768,7 @@ func (user *User) InsertWithTx(tx *gorm.DB, inviterId int) error {
 			return err
 		}
 		user.Quota = common.QuotaForNewUser
-		if guard.OverrideSignupQuota(tx) {
+		if guard.OverrideSignupQuota(tx) || rewardpolicy.OverridesSignupQuota(tx) {
 			user.Quota = 0
 		}
 		user.AffCode = common.GetRandomString(4)
@@ -790,6 +791,11 @@ func (user *User) InsertWithTx(tx *gorm.DB, inviterId int) error {
 		if err := guard.AfterSignup(tx, user.Id, time.Now()); err != nil {
 			return err
 		}
+		credited, err := rewardpolicy.AfterSignup(tx, user.Id, time.Now())
+		if err != nil {
+			return err
+		}
+		user.Quota += credited
 		if ReferralSignupCompletedHook != nil {
 			return ReferralSignupCompletedHook(tx, user.Id)
 		}

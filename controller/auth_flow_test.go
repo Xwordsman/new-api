@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	rewardpolicy "github.com/QuantumNous/new-api/extensions/oauthreward/policy"
 	"github.com/QuantumNous/new-api/extensions/registrationrisk/guard"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/oauth"
@@ -1159,6 +1160,8 @@ func TestOAuthRegistrationPersistsInviter(t *testing.T) {
 	})
 	inviter := model.User{Username: "inviter", AffCode: "valid-aff", Status: common.UserStatusEnabled}
 	require.NoError(t, db.Create(&inviter).Error)
+	_, err := rewardpolicy.SaveSetting(db, inviter.Id, rewardpolicy.Setting{ProviderKey: "builtin:github_id", Enabled: true, AmountUSD: "1"}, time.Now())
+	require.NoError(t, err)
 	for _, tc := range []struct {
 		name, code string
 		want       int
@@ -1176,11 +1179,13 @@ func TestOAuthRegistrationPersistsInviter(t *testing.T) {
 			require.NoError(t, db.First(&stored, created.Id).Error)
 			assert.Equal(t, tc.want, stored.InviterId)
 			assert.Equal(t, identity.ProviderUserID, stored.GitHubId)
+			assert.Equal(t, 500000, stored.Quota)
 			existing, _, err := findOrCreateOAuthUser(ctx, provider, identity, &oauth.OAuthToken{}, "valid-aff")
 			require.NoError(t, err)
 			assert.Equal(t, created.Id, existing.Id)
 			require.NoError(t, db.First(&stored, created.Id).Error)
 			assert.Equal(t, tc.want, stored.InviterId, "login must not reassign the inviter")
+			assert.Equal(t, 500000, stored.Quota, "repeated login must not issue another signup reward")
 		})
 	}
 }

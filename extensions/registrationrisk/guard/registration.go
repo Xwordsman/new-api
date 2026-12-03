@@ -46,6 +46,13 @@ type Decision struct {
 	RegistrationAgent string
 }
 type signupKey struct{}
+type skipSignupBonusKey struct{}
+
+// WithoutSignupBonus lets an explicit provider reward replace trial credit,
+// while retaining every registration check, account record and referral hold.
+func WithoutSignupBonus(tx *gorm.DB) *gorm.DB {
+	return tx.WithContext(context.WithValue(tx.Statement.Context, skipSignupBonusKey{}, true))
+}
 
 func WithDecision(tx *gorm.DB, d *Decision) *gorm.DB {
 	return tx.WithContext(context.WithValue(tx.Statement.Context, signupKey{}, d))
@@ -310,7 +317,7 @@ func AfterSignup(tx *gorm.DB, userID int, now time.Time) error {
 			return err
 		}
 	}
-	if !s.BonusEnabled || s.BonusQuota <= 0 {
+	if skip, _ := tx.Statement.Context.Value(skipSignupBonusKey{}).(bool); skip || !s.BonusEnabled || s.BonusQuota <= 0 {
 		return nil
 	}
 	grant := Grant{UserID: userID, Total: s.BonusQuota, Remaining: s.BonusQuota, CreatedAt: now.Unix(), ExpiresAt: now.Unix() + int64(s.BonusDays)*86400, State: state}

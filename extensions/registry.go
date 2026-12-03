@@ -17,6 +17,7 @@ import (
 	keypricepolicy "github.com/QuantumNous/new-api/extensions/keypricing/policy"
 	"github.com/QuantumNous/new-api/extensions/leaderboard"
 	"github.com/QuantumNous/new-api/extensions/luckydraw"
+	"github.com/QuantumNous/new-api/extensions/oauthreward"
 	"github.com/QuantumNous/new-api/extensions/redemptionshop"
 	"github.com/QuantumNous/new-api/extensions/referral"
 	"github.com/QuantumNous/new-api/extensions/referral/ledger"
@@ -68,7 +69,10 @@ func Migrate(db *gorm.DB) error {
 	if err := documentation.Migrate(db); err != nil {
 		return err
 	}
-	return registrationrisk.Migrate(db)
+	if err := registrationrisk.Migrate(db); err != nil {
+		return err
+	}
+	return oauthreward.Migrate(db)
 }
 
 func Initialize(db *gorm.DB) {
@@ -100,6 +104,7 @@ func RegisterRoutes(apiRouter *gin.RouterGroup) {
 	tickets.RegisterRoutes(apiRouter)
 	leaderboard.RegisterRoutes(apiRouter)
 	registrationrisk.RegisterRoutes(apiRouter)
+	oauthreward.RegisterRoutes(apiRouter)
 }
 
 // FeatureStatus publishes only the switches needed for console navigation.
