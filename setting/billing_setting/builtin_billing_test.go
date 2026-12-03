@@ -2,6 +2,7 @@ package billing_setting_test
 
 import (
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -196,10 +197,17 @@ func TestDeepSeekBuiltinBilling(t *testing.T) {
 			assert.Equal(t, billing_setting.BillingModeTieredExpr, billing_setting.GetBillingMode(model))
 			expression, ok := billing_setting.GetBillingExpr(model)
 			require.True(t, ok)
-			for name, usage := range map[string]*dto.Usage{"chat": chat, "responses": responses, "anthropic": anthropic} {
-				result := quota(expression, usage)
-				require.Contains(t, want, result.MatchedTier, name)
-				assert.Equal(t, want[result.MatchedTier], result.ActualQuotaAfterGroup, name)
+			for tier, expectedQuota := range want {
+				hour := "10"
+				if tier == "off_peak" {
+					hour = "20"
+				}
+				pinnedExpression := strings.NewReplacer(`weekday("Asia/Shanghai")`, "1", `hour("Asia/Shanghai")`, hour).Replace(expression)
+				for name, usage := range map[string]*dto.Usage{"chat": chat, "responses": responses, "anthropic": anthropic} {
+					result := quota(pinnedExpression, usage)
+					assert.Equal(t, tier, result.MatchedTier, name)
+					assert.Equal(t, expectedQuota, result.ActualQuotaAfterGroup, name)
+				}
 			}
 		})
 	}
