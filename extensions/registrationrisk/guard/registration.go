@@ -201,7 +201,10 @@ func Evaluate(db *gorm.DB, input Input, now time.Time) (*Decision, error) {
 			if RestrictedDomain(domain, s) {
 				raise(&e, s.DomainAction, "email-domain")
 			}
-			if input.Stage == "register" && input.Source != "password" && !input.VerifiedEmail {
+			// Providers may authenticate a stable identity without sharing an email.
+			// Apply email verification policy only when an address was supplied;
+			// missing email must not by itself hold signup or referral rewards.
+			if input.Stage == "register" && input.Source != "password" && email != "" && !input.VerifiedEmail {
 				raise(&e, s.OAuthEmailAction, "unverified-provider-email")
 			}
 			signals := map[string]string{"email": e.EmailHash, "ip": e.IPHash, "network": e.NetworkHash, "device": e.DeviceHash, "global": "all"}

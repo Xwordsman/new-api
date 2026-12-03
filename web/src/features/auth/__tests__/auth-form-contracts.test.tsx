@@ -211,7 +211,28 @@ test.each(['sign-in', 'sign-up'] as const)(
   }
 )
 
-test('keeps login consent and human verification gates before submitting exact credentials to additional verification', async () => {
+test('defaults login consent when policies load and preserves a manual opt-out across status updates', async () => {
+  await renderAuthForm('sign-in', {})
+  expect(screen.queryByRole('checkbox')).not.toBeInTheDocument()
+
+  await act(async () => {
+    client.setQueryData(STATUS_QUERY_KEY, { user_agreement_enabled: true })
+  })
+  const consent = await screen.findByRole('checkbox')
+  expect(consent).toBeChecked()
+
+  const user = userEvent.setup()
+  await user.click(consent)
+  await act(async () => {
+    client.setQueryData(STATUS_QUERY_KEY, {
+      user_agreement_enabled: true,
+      privacy_policy_enabled: true,
+    })
+  })
+  expect(consent).not.toBeChecked()
+})
+
+test('defaults login consent to checked and respects unchecking before human and additional verification', async () => {
   const pending = pendingResponse<LoginResponse>()
   const post = vi.spyOn(api, 'post').mockReturnValue(pending.promise)
   const router = await renderAuthForm('sign-in', {
@@ -227,6 +248,11 @@ test('keeps login consent and human verification gates before submitting exact c
   const password = screen.getByLabelText('Password')
   const submit = screen.getByRole('button', { name: 'Sign in' })
   const github = screen.getByRole('button', { name: /Continue with GitHub$/ })
+  const consent = screen.getByRole('checkbox')
+  expect(consent).toBeChecked()
+  expect(github).toBeEnabled()
+  await user.click(consent)
+  expect(consent).not.toBeChecked()
   expect(username).toHaveAttribute('autocomplete', 'username')
   expect(password).toHaveAttribute('autocomplete', 'current-password')
   expect(password).toHaveAttribute('type', 'password')
@@ -252,7 +278,7 @@ test('keeps login consent and human verification gates before submitting exact c
   await user.click(github)
   await user.click(submit)
   expect(post).not.toHaveBeenCalled()
-  await user.click(screen.getByRole('checkbox'))
+  await user.click(consent)
   expect(github).toBeEnabled()
   await user.click(submit)
   expect(post).not.toHaveBeenCalled()

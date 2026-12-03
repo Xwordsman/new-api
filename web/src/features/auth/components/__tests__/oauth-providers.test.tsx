@@ -158,3 +158,26 @@ test('wraps compact cards and long names without stretching a single provider ac
     style.remove()
   }
 })
+
+test('gives short provider cards a wider footprint, bold names and theme-colored rewards', () => {
+  const style = document.createElement('style')
+  style.textContent = readFileSync('src/styles/auth.css', 'utf8')
+  document.head.append(style)
+  try {
+    render(
+      <div className='auth-page'>
+        <OAuthProviders status={status} layout='grid' />
+      </div>
+    )
+    const button = screen.getByRole('button', { name: 'Continue with 妖火' })
+    expect(getComputedStyle(button).minWidth).toBe('128px')
+    expect(getComputedStyle(within(button).getByText('妖火')).fontWeight).toBe(
+      '600'
+    )
+    const reward = getComputedStyle(within(button).getByText('+$1'))
+    expect(reward.backgroundColor).toBe('var(--primary)')
+    expect(reward.color).toBe('var(--primary-foreground)')
+  } finally {
+    style.remove()
+  }
+})

@@ -24,6 +24,7 @@ import { useTranslation } from 'react-i18next'
 import { CopyButton } from '@/components/copy-button'
 import { Dialog } from '@/components/dialog'
 import { JsonCodeEditor } from '@/components/json-code-editor'
+import { LobeIconField } from '@/components/lobe-icon-field'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import {
@@ -111,6 +112,7 @@ export function ProviderFormDialog(props: ProviderFormDialogProps) {
     },
   })
   const watchedSlug = useWatch({ control: form.control, name: 'slug' })
+  const watchedName = useWatch({ control: form.control, name: 'name' })
   const callbackPath = watchedSlug?.trim() || '{slug}'
   const callbackUrl = buildOAuthCallbackUrl(
     props.serverAddress,
@@ -321,9 +323,11 @@ export function ProviderFormDialog(props: ProviderFormDialogProps) {
                 <FormItem>
                   <FormLabel>{t('Icon')}</FormLabel>
                   <FormControl>
-                    <Input
-                      placeholder={t('Icon identifier (e.g. github, gitlab)')}
-                      {...field}
+                    <LobeIconField
+                      value={field.value ?? ''}
+                      onChange={field.onChange}
+                      inheritedIcon={watchedName}
+                      disabled={isPending}
                     />
                   </FormControl>
                   <FormDescription>

@@ -26,6 +26,7 @@ import { StaticDataTable } from '@/components/data-table/static/static-data-tabl
 import { StaticRowActions } from '@/components/data-table/static/static-row-actions'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
+import { getLobeIcon } from '@/lib/lobe-icon'
 
 import { useDeleteProvider } from '../hooks/use-custom-oauth-mutations'
 import type { CustomOAuthProvider } from '../types'
@@ -70,12 +71,7 @@ export function ProviderTable(props: ProviderTableProps) {
           {
             id: 'icon',
             header: t('Icon'),
-            cell: (provider) =>
-              provider.icon ? (
-                <span className='text-lg'>{provider.icon}</span>
-              ) : (
-                <span className='text-muted-foreground text-sm'>--</span>
-              ),
+            cell: (provider) => getLobeIcon(provider.icon || provider.name, 20),
           },
           {
             id: 'name',

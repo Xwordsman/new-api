@@ -169,6 +169,77 @@ func TestSignupRewardsDatabaseMatrix(t *testing.T) {
 			require.NoError(t, err)
 			_, err = policy.SaveSetting(db, 1, policy.Setting{ProviderKey: "custom:7", Enabled: true, AmountUSD: "2"}, now)
 			assert.ErrorIs(t, err, policy.ErrConflict, "stale saves cannot overwrite a newer amount")
+			t.Run("provider identity without email", func(t *testing.T) {
+				settings := guard.Defaults()
+				settings.Mode, settings.HoldReferral = "enforce", false
+				settings.Rules = []guard.Rule{{ID: "oauth-network", Enabled: true, Stage: "register", Signal: "network", WindowSeconds: 3600, Limit: 1, Action: "review"}}
+				_, err := guard.SaveSettings(db, settings)
+				require.NoError(t, err)
+				for _, tc := range []struct {
+					name, email, ip, device string
+					verified                bool
+					action, reason          string
+				}{
+					{name: "no-email", ip: "10.1.0.10", device: "email-free-browser", action: "allow"},
+					{name: "blank-email", email: " \t ", ip: "10.2.0.10", device: "blank-browser", action: "allow"},
+					{name: "verified-email", email: "verified@example.org", verified: true, ip: "10.3.0.10", device: "verified-browser", action: "allow"},
+					{name: "unverified-email", email: "unverified@example.org", ip: "10.4.0.10", device: "unverified-browser", action: "review", reason: "unverified-provider-email"},
+					{name: "network-review", ip: "10.1.0.11", device: "network-browser", action: "review", reason: "oauth-network"},
+					{name: "repeated-browser", ip: "10.5.0.10", device: "email-free-browser", action: "deny", reason: "registered-browser"},
+					{name: "repeated-ip", ip: "10.1.0.10", device: "new-browser", action: "deny", reason: "ip-registration-limit"},
+					{name: "restricted-email", email: "abuse@" + settings.BlockedDomains[0], verified: true, ip: "10.6.0.10", device: "restricted-browser", action: "deny", reason: "email-domain"},
+				} {
+					t.Run(tc.name, func(t *testing.T) {
+						decision, err := guard.Evaluate(db, guard.Input{Stage: "register", Source: "Yaohuo", Email: tc.email, IP: tc.ip, Device: tc.device, VerifiedEmail: tc.verified}, now)
+						require.NotNil(t, decision)
+						assert.Equal(t, tc.action, decision.Event.Action)
+						if tc.reason == "" {
+							assert.Empty(t, decision.Event.Reasons)
+						} else {
+							assert.Contains(t, decision.Event.Reasons, tc.reason)
+						}
+						if tc.action == "deny" {
+							assert.ErrorIs(t, err, guard.ErrDenied)
+						} else {
+							require.NoError(t, err)
+						}
+						user := model.User{Username: tc.name, Email: strings.TrimSpace(tc.email), Role: common.RoleCommonUser, Status: common.UserStatusEnabled, Group: "default"}
+						err = db.Transaction(func(tx *gorm.DB) error {
+							tx, err := policy.WithSignup(tx, "custom:7", "Yaohuo", tc.name)
+							if err != nil {
+								return err
+							}
+							return user.InsertWithTx(guard.WithDecision(tx, decision), 0)
+						})
+						if tc.action == "deny" {
+							assert.ErrorIs(t, err, guard.ErrDenied, "a denied decision cannot be used to claim a reward")
+							var count int64
+							require.NoError(t, db.Model(&model.User{}).Where("username = ?", tc.name).Count(&count).Error)
+							assert.Zero(t, count)
+							require.NoError(t, db.Model(&policy.Reward{}).Where("user_id = ?", user.Id).Count(&count).Error)
+							assert.Zero(t, count)
+							return
+						}
+						require.NoError(t, err)
+						var stored model.User
+						require.NoError(t, db.First(&stored, user.Id).Error)
+						var reward policy.Reward
+						require.NoError(t, db.First(&reward, "user_id = ?", user.Id).Error)
+						if tc.action == "review" {
+							assert.Zero(t, stored.Quota)
+							assert.Equal(t, "pending", reward.State)
+							assert.Equal(t, tc.reason, reward.RiskReason)
+							assert.Zero(t, reward.CreditedAt)
+						} else {
+							assert.Equal(t, 500000, stored.Quota)
+							assert.Equal(t, stored.Quota, user.Quota)
+							assert.Equal(t, "credited", reward.State)
+							assert.Empty(t, reward.RiskReason)
+							assert.Positive(t, reward.CreditedAt)
+						}
+					})
+				}
+			})
 			active, err := registerRewardUser(t, db, "custom:7", "active-subject", "active", false, false)
 			require.NoError(t, err)
 			assert.Equal(t, 500000, active.Quota, "login response agrees with the stored wallet")
