@@ -197,27 +197,69 @@ For commercial licensing, please contact support@quantumnous.com
 }
 
 .auth-provider-grid {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-
-.auth-provider-grid > :only-child {
-  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 16px 12px;
+  padding: 8px 6px 2px;
 }
 
 .auth-page .auth-provider-button {
-  min-height: 46px;
+  --auth-provider-background: #f6f8fa;
+  --auth-provider-border: #e3e8ee;
+  min-height: 44px;
   height: auto;
-  padding: 10px 12px;
+  padding: 10px 16px;
+  border-color: var(--auth-provider-border);
   border-radius: var(--radius);
-  background: var(--card);
-  font-size: 12px;
+  background: var(--auth-provider-background);
+  font-size: 13px;
   line-height: 1.5;
   white-space: normal;
 }
 
+.dark .auth-page .auth-provider-button {
+  --auth-provider-background: var(--muted);
+  --auth-provider-border: var(--border);
+}
+
+.auth-provider-grid > .auth-provider-button {
+  width: auto;
+  max-width: 100%;
+}
+
+.auth-provider-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.auth-provider-reward {
+  position: absolute;
+  top: -10px;
+  inset-inline-end: -6px;
+  height: 20px;
+  padding-inline: 6px;
+  border: 2px solid var(--card);
+  background: #7c3aed;
+  color: #fff;
+  font-size: 10px;
+  line-height: 1;
+  box-shadow: 0 2px 5px #7c3aed26;
+  pointer-events: none;
+}
+
 .auth-page .auth-provider-button:hover:not(:disabled) {
-  border-color: color-mix(in oklab, var(--primary) 35%, var(--border));
-  background: color-mix(in oklab, var(--primary) 4%, var(--card));
+  border-color: color-mix(
+    in oklab,
+    var(--primary) 35%,
+    var(--auth-provider-border)
+  );
+  background: color-mix(
+    in oklab,
+    var(--primary) 6%,
+    var(--auth-provider-background)
+  );
 }
 
 .auth-provider-button svg {
@@ -628,10 +670,6 @@ For commercial licensing, please contact support@quantumnous.com
 @media (max-width: 359px) {
   .auth-main {
     padding-inline: 18px;
-  }
-
-  .auth-provider-grid {
-    grid-template-columns: minmax(0, 1fr);
   }
 
   .auth-page .auth-verification-row > button {

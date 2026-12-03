@@ -95,6 +95,26 @@ func Catalog(db *gorm.DB) ([]Provider, error) {
 	return providers, nil
 }
 
+// PublicSignupRewards exposes only active signup offers, never administrative
+// metadata, OAuth credentials, or individual reward records.
+func PublicSignupRewards(db *gorm.DB, registrationEnabled bool) (map[string]string, error) {
+	rewards := make(map[string]string)
+	if db == nil || !registrationEnabled {
+		return rewards, nil
+	}
+	providers, err := Catalog(db)
+	if err != nil {
+		return nil, err
+	}
+	for _, provider := range providers {
+		amount, err := strconv.ParseFloat(provider.AmountUSD, 64)
+		if provider.Enabled && provider.LoginEnabled && provider.SignupSupported && err == nil && amount > 0 && amount <= 10000 {
+			rewards[provider.ProviderKey] = provider.AmountUSD
+		}
+	}
+	return rewards, nil
+}
+
 func RegisterRoutes(api *gin.RouterGroup) {
 	admin := api.Group("/extensions/oauth-rewards/admin", middleware.RootAuth(), middleware.DisableCache())
 	admin.GET("/providers", getProviders)

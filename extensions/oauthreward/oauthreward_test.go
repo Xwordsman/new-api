@@ -354,4 +354,40 @@ func testRewardAdminAPI(t *testing.T, db *gorm.DB, now time.Time) {
 	assert.Contains(t, request("GET", "/records?state=invalid", "", rootSession.AccessToken, "").Body.String(), `"success":false`)
 	assert.Contains(t, request("POST", "/review", `{"user_id":1}`, rootSession.AccessToken, "https://reward.example").Body.String(), `"success":false`)
 	assert.Equal(t, "builtin:github_id", ProviderKey(&oauth.GitHubProvider{}))
+
+	// Public login cards follow the same saved settings without exposing the
+	// administrative revision, updater, credentials, or reward records.
+	priorGitHub, priorTelegram := common.GitHubOAuthEnabled, common.TelegramOAuthEnabled
+	common.GitHubOAuthEnabled, common.TelegramOAuthEnabled = true, true
+	t.Cleanup(func() { common.GitHubOAuthEnabled, common.TelegramOAuthEnabled = priorGitHub, priorTelegram })
+	_, err = policy.SaveSetting(db, 1, policy.Setting{ProviderKey: "builtin:github_id", Enabled: true, AmountUSD: "0.000002"}, now)
+	require.NoError(t, err)
+	// Legacy/inconsistent settings for a login-only provider must not be advertised.
+	require.NoError(t, db.Create(&policy.Setting{ProviderKey: "builtin:telegram_id", Enabled: true, AmountUSD: "1"}).Error)
+	public, err := PublicSignupRewards(db, true)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"builtin:github_id": "0.000002"}, public, "disabled custom login and login-only Telegram are omitted")
+	config.Name, config.Slug, config.Enabled = "Renamed provider", "reward-renamed", true
+	require.NoError(t, db.Model(&config).Update("enabled", true).Error)
+	require.NoError(t, oauth.RegisterCustom(config.Slug, oauth.NewGenericOAuthProvider(&config)))
+	t.Cleanup(func() { oauth.Unregister(config.Slug) })
+	public, err = PublicSignupRewards(db, true)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{key: "2", "builtin:github_id": "0.000002"}, public)
+	encoded, err := common.Marshal(public)
+	require.NoError(t, err)
+	assert.NotContains(t, string(encoded), config.ClientSecret)
+	assert.NotContains(t, string(encoded), "updated_by")
+	public, err = PublicSignupRewards(db, false)
+	require.NoError(t, err)
+	assert.Empty(t, public, "registration disabled suppresses signup offers")
+	public, err = PublicSignupRewards(nil, true)
+	require.NoError(t, err)
+	assert.Empty(t, public, "status remains usable without database initialization")
+	current.Enabled = false
+	_, err = policy.SaveSetting(db, 1, current, now)
+	require.NoError(t, err)
+	public, err = PublicSignupRewards(db, true)
+	require.NoError(t, err)
+	assert.NotContains(t, public, key, "disabling a reward removes its public badge")
 }

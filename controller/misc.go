@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/extensions"
+	"github.com/QuantumNous/new-api/extensions/oauthreward"
 	"github.com/QuantumNous/new-api/extensions/registrationrisk"
 	"github.com/QuantumNous/new-api/extensions/registrationrisk/guard"
 	"github.com/QuantumNous/new-api/i18n"
@@ -72,6 +73,13 @@ func GetStatus(c *gin.Context) {
 	extensionFeatures, err := extensions.FeatureStatus(extensionDB)
 	if err != nil {
 		common.SysError("failed to load extension feature status: " + err.Error())
+	}
+	common.OptionMapRWMutex.RLock()
+	registrationEnabled := common.RegisterEnabled
+	common.OptionMapRWMutex.RUnlock()
+	signupRewards, err := oauthreward.PublicSignupRewards(extensionDB, registrationEnabled)
+	if err != nil {
+		common.SysError("failed to load public OAuth signup rewards: " + err.Error())
 	}
 	cs := console_setting.GetConsoleSetting()
 	passkeySetting := system_setting.PasskeySettingsSnapshot()
@@ -164,6 +172,9 @@ func GetStatus(c *gin.Context) {
 		"log_max_range_days":          operation_setting.GetLogSetting().MaxRangeDays,
 		"quota_remind_enabled":        common.QuotaRemindEnabled,
 		"quota_remind_threshold":      common.QuotaRemindThreshold,
+	}
+	if common.RegisterEnabled && len(signupRewards) > 0 {
+		data["oauth_signup_rewards"] = signupRewards
 	}
 
 	// 根据启用状态注入可选内容

@@ -151,6 +151,7 @@ export interface SystemStatus {
     invitation_registration_enabled?: boolean
     extension_features?: ExtensionFeatures
     custom_oauth_providers?: CustomOAuthProviderInfo[]
+    oauth_signup_rewards?: Record<string, string>
     [key: string]: unknown
   }
   // Allow direct access to common properties
@@ -203,6 +204,7 @@ export interface SystemStatus {
   invitation_registration_enabled?: boolean
   extension_features?: ExtensionFeatures
   custom_oauth_providers?: CustomOAuthProviderInfo[]
+  oauth_signup_rewards?: Record<string, string>
   log_export_enabled?: boolean
   log_max_range_days?: number
   quota_remind_enabled?: boolean
