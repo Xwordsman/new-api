@@ -33,12 +33,8 @@ export function CheckinRules(props: { data: CheckinDashboard }) {
   const requiresRecharge = Number(rules.threshold_amount) > 0
   const amount = (quota: number) =>
     formatQuotaWithCurrency(quota, { locale, abbreviate: false })
-  const reward =
-    rules.reward_mode === 'fixed'
-      ? amount(rules.reward_min_quota)
-      : `${amount(rules.reward_min_quota)} – ${amount(rules.reward_max_quota)}`
   const ruleRows = [
-    { label: t('Daily reward'), value: reward },
+    { label: t('Daily reward'), value: t('Random') },
     {
       label: t('Recharge threshold'),
       value: requiresRecharge
