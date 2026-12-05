@@ -848,7 +848,8 @@ export function useCommonLogsColumns(
           if (!isDisplayableLogType(log.type)) return null
 
           const modelInfo = formatModelName(log)
-          const requestPlugins = parseLogOther(log.other)?.request_plugins
+          const other = parseLogOther(log.other)
+          const requestPlugins = other?.request_plugins
 
           return (
             <div className='flex w-fit flex-col gap-0.5'>
@@ -856,6 +857,7 @@ export function useCommonLogsColumns(
                 modelName={modelInfo.name}
                 actualModel={modelInfo.actualModel}
                 responseModel={modelInfo.responseModel}
+                reasoningEffort={other?.reasoning_effort}
               />
               {requestPlugins?.length ? (
                 <RequestPluginLogMarker items={requestPlugins} />

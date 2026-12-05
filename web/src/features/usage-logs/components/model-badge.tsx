@@ -39,6 +39,7 @@ interface ModelBadgeProps {
   modelName: string
   actualModel?: string
   responseModel?: LogOtherData['response_model']
+  reasoningEffort?: string
   className?: string
   wrapText?: boolean
   onInspect?: () => void
@@ -91,6 +92,25 @@ function ModelBadgeContent(props: ModelBadgeProps & { copyable: boolean }) {
 }
 
 export function ModelBadge(props: ModelBadgeProps) {
+  const { t } = useTranslation()
+  const effort =
+    typeof props.reasoningEffort === 'string'
+      ? props.reasoningEffort.trim()
+      : ''
+
+  if (!effort) return <ModelBadgeTrigger {...props} />
+
+  return (
+    <div className='flex min-w-0 flex-col items-start gap-0.5'>
+      <ModelBadgeTrigger {...props} />
+      <span className='text-muted-foreground max-w-full text-xs leading-4 [overflow-wrap:anywhere]'>
+        {t('Reasoning effort: {{effort}}', { effort })}
+      </span>
+    </div>
+  )
+}
+
+function ModelBadgeTrigger(props: ModelBadgeProps) {
   const { t } = useTranslation()
   const mismatch = isResponseModelMismatch(props.responseModel)
   const responseModelLabel =
