@@ -21,7 +21,7 @@ import {
   getCoreRowModel,
   useReactTable,
 } from '@tanstack/react-table'
-import { act, render, screen } from '@testing-library/react'
+import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createInstance } from 'i18next'
 import { useMemo } from 'react'
@@ -88,59 +88,21 @@ async function renderModelLog(mobile: boolean, effort: unknown) {
 }
 
 test.each([
-  { mobile: false, effort: 'high', color: 'text-orange-700' },
-  { mobile: false, effort: 'xhigh', color: 'text-violet-700' },
-  { mobile: false, effort: 'max', color: 'text-rose-700' },
-  { mobile: false, effort: 'medium', color: 'text-blue-700' },
-  { mobile: false, effort: 'low', color: 'text-emerald-700' },
-  { mobile: false, effort: 'minimal', color: 'text-teal-700' },
-  { mobile: false, effort: 'none', color: 'text-slate-600' },
-  { mobile: true, effort: 'xhigh', color: 'text-violet-700' },
+  { mobile: false, effort: 'xhigh' },
+  { mobile: true, effort: 'xhigh' },
+  { mobile: false, effort: 'custom-tier' },
+  { mobile: true, effort: 'custom-tier' },
+  { mobile: false, effort: undefined },
+  { mobile: true, effort: undefined },
 ])(
-  'shows only the colored $effort tier below the model name with mobile=$mobile',
-  async ({ mobile, effort, color }) => {
+  'omits the $effort tier from the model name with mobile=$mobile',
+  async ({ mobile, effort }) => {
     await renderModelLog(mobile, effort)
-    const label = screen.getByText(effort)
-    const model = screen.getByText('gpt-6.2-sol')
-    expect(label).toBeVisible()
-    const badge = label.closest('[data-slot="status-badge"]')
-    expect(badge).toHaveClass(color)
-    expect(badge?.parentElement).toHaveClass('flex-col', 'items-start')
-    expect(badge?.parentElement).toContainElement(model)
-    expect(model.compareDocumentPosition(label)).toBe(
-      Node.DOCUMENT_POSITION_FOLLOWING
-    )
-    expect(screen.queryByText(/Reasoning effort:/)).not.toBeInTheDocument()
-  }
-)
-
-test.each([undefined, '', '   ', 42, { effort: 'high' }])(
-  'omits the extra line when the recorded effort is missing or invalid: %j',
-  async (effort) => {
-    await renderModelLog(false, effort)
     expect(screen.getByText('gpt-6.2-sol')).toBeVisible()
+    expect(screen.queryByText(/^(xhigh|custom-tier)$/)).not.toBeInTheDocument()
     expect(screen.queryByTitle(/Reasoning effort:/)).not.toBeInTheDocument()
   }
 )
-
-test('localizes the tooltip while keeping only the recorded tier visible', async () => {
-  const i18n = await renderModelLog(false, ' xhigh ')
-  expect(screen.getByText('xhigh')).toBeVisible()
-  expect(screen.getByTitle('Reasoning effort: xhigh')).toBeVisible()
-  await act(() => i18n.changeLanguage('zh'))
-  expect(screen.getByText('xhigh')).toBeVisible()
-  expect(screen.getByTitle('推理强度：xhigh')).toBeVisible()
-  expect(screen.queryByText(/推理强度/)).not.toBeInTheDocument()
-})
-
-test('keeps an unrecognized recorded tier visible with a neutral color', async () => {
-  await renderModelLog(false, 'custom-tier')
-  const label = screen.getByText('custom-tier')
-  expect(label).toBeVisible()
-  expect(label.closest('[data-slot="status-badge"]')).toHaveClass(
-    'text-muted-foreground'
-  )
-})
 
 test('copies only the model name when a mobile request has a recorded effort', async () => {
   const user = userEvent.setup()
@@ -148,5 +110,5 @@ test('copies only the model name when a mobile request has a recorded effort', a
   await renderModelLog(true, 'max')
   await user.click(screen.getByRole('button', { name: 'Model: gpt-6.2-sol' }))
   expect(copy).toHaveBeenCalledWith('gpt-6.2-sol')
-  expect(screen.getByText('max')).toBeVisible()
+  expect(screen.queryByText('max')).not.toBeInTheDocument()
 })

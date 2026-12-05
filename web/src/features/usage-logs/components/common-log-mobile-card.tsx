@@ -150,7 +150,6 @@ export function CommonLogMobileCard<TData>(props: {
               modelName={model.name}
               actualModel={model.actualModel}
               responseModel={model.responseModel}
-              reasoningEffort={other?.reasoning_effort}
               wrapText
               onInspect={() => setSelectedField('model')}
             />

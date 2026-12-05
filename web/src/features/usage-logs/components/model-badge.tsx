@@ -35,21 +35,10 @@ import { isResponseModelMismatch } from '../lib/response-model'
 import type { LogOtherData } from '../types'
 import { DetailRow } from './dialogs/log-detail-layout'
 
-const reasoningEffortColors = new Map([
-  ['none', 'text-slate-600 dark:text-slate-400'],
-  ['minimal', 'text-teal-700 dark:text-teal-300'],
-  ['low', 'text-emerald-700 dark:text-emerald-300'],
-  ['medium', 'text-blue-700 dark:text-blue-300'],
-  ['high', 'text-orange-700 dark:text-orange-300'],
-  ['xhigh', 'text-violet-700 dark:text-violet-300'],
-  ['max', 'text-rose-700 dark:text-rose-300'],
-])
-
 interface ModelBadgeProps {
   modelName: string
   actualModel?: string
   responseModel?: LogOtherData['response_model']
-  reasoningEffort?: string
   className?: string
   wrapText?: boolean
   onInspect?: () => void
@@ -102,32 +91,6 @@ function ModelBadgeContent(props: ModelBadgeProps & { copyable: boolean }) {
 }
 
 export function ModelBadge(props: ModelBadgeProps) {
-  const { t } = useTranslation()
-  const effort =
-    typeof props.reasoningEffort === 'string'
-      ? props.reasoningEffort.trim()
-      : ''
-
-  if (!effort) return <ModelBadgeTrigger {...props} />
-
-  return (
-    <div className='flex min-w-0 flex-col items-start gap-0.5'>
-      <ModelBadgeTrigger {...props} />
-      <StatusBadge
-        label={effort}
-        title={t('Reasoning effort: {{effort}}', { effort })}
-        type='text'
-        copyable={false}
-        className={cn(
-          'text-xs leading-4 whitespace-normal [overflow-wrap:anywhere]',
-          reasoningEffortColors.get(effort.toLowerCase())
-        )}
-      />
-    </div>
-  )
-}
-
-function ModelBadgeTrigger(props: ModelBadgeProps) {
   const { t } = useTranslation()
   const mismatch = isResponseModelMismatch(props.responseModel)
   const responseModelLabel =

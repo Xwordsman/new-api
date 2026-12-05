@@ -857,7 +857,6 @@ export function useCommonLogsColumns(
                 modelName={modelInfo.name}
                 actualModel={modelInfo.actualModel}
                 responseModel={modelInfo.responseModel}
-                reasoningEffort={other?.reasoning_effort}
               />
               {requestPlugins?.length ? (
                 <RequestPluginLogMarker items={requestPlugins} />
