@@ -45,15 +45,21 @@ export const PRICING_KEYS = [
   'AudioCompletionRatio',
   'billing_setting.billing_mode',
   'billing_setting.billing_expr',
+  'billing_setting.group_billing_expr',
   'billing_setting.plugin_billing_expr',
 ] as const
 export type PricingKey = (typeof PRICING_KEYS)[number]
 export type PricingValues = Partial<
   Record<
-    Exclude<PricingKey, 'billing_setting.plugin_billing_expr'>,
+    Exclude<
+      PricingKey,
+      | 'billing_setting.plugin_billing_expr'
+      | 'billing_setting.group_billing_expr'
+    >,
     number | string
   >
 > & {
+  'billing_setting.group_billing_expr'?: Record<string, string>
   'billing_setting.plugin_billing_expr'?: Record<string, string>
 }
 export type PricingOptions = Record<PricingKey, string>
@@ -123,6 +129,7 @@ export function modelPricingDisplay(
       typeof values['billing_setting.billing_expr'] === 'string'
         ? values['billing_setting.billing_expr']
         : undefined,
+    group_billing_expr: values['billing_setting.group_billing_expr'],
     billing_usage_schema: usesTaskModelPricing(
       pricingRow(entry.model_name, values),
       entry.usage_schema,
@@ -160,6 +167,9 @@ export function pricingOptions(
       if (key === 'billing_setting.plugin_billing_expr') {
         value = values.PluginBillingExpr ?? value
       }
+      if (key === 'billing_setting.group_billing_expr') {
+        value = values.GroupBillingExpr ?? value
+      }
       return [key, typeof value === 'string' ? value : '{}']
     })
   ) as PricingOptions
@@ -177,6 +187,7 @@ export function pricingRows(options: PricingOptions): ModelPricingSnapshot[] {
     audioCompletionRatio: options.AudioCompletionRatio,
     billingMode: options['billing_setting.billing_mode'],
     billingExpr: options['billing_setting.billing_expr'],
+    groupBillingExpr: options['billing_setting.group_billing_expr'],
     pluginBillingExpr: options['billing_setting.plugin_billing_expr'],
   })
 }
@@ -231,12 +242,16 @@ export function pricingRow(
     ...row,
     name,
     billingMode,
+    groupBillingExpr: values['billing_setting.group_billing_expr'],
     pluginBillingExpr: values['billing_setting.plugin_billing_expr'],
   }
 }
 
 export function pricingFromDraft(data: ModelRatioData): PricingValues {
   const values: PricingValues = {
+    ...(data.groupBillingExpr === undefined
+      ? {}
+      : { 'billing_setting.group_billing_expr': data.groupBillingExpr }),
     ...(data.pluginBillingExpr === undefined
       ? {}
       : { 'billing_setting.plugin_billing_expr': data.pluginBillingExpr }),
@@ -281,6 +296,7 @@ export function applyPricingDraft(
   // to other models, while still committing the source provider draft.
   const copied = { ...values }
   delete copied['billing_setting.plugin_billing_expr']
+  delete copied['billing_setting.group_billing_expr']
   const next = applyPricingValues(options, copied, names)
   return names.includes(data.name)
     ? applyPricingValues(next, values, [data.name])
@@ -296,8 +312,14 @@ function applyPricingValues(
     PRICING_KEYS.map((key) => {
       const map = JSON.parse(options[key] ?? '{}') as Record<
         string,
-        number | string
+        number | string | Record<string, string>
       >
+      if (
+        key === 'billing_setting.group_billing_expr' &&
+        values[key] === undefined
+      ) {
+        return [key, JSON.stringify(map)]
+      }
       if (key === 'billing_setting.plugin_billing_expr') {
         // Model-only imports and batch copies retain each target's provider prices.
         if (values[key] === undefined) return [key, JSON.stringify(map)]
@@ -339,6 +361,22 @@ export function pricingValuesByModel(
       throw new Error(t('Pricing must be a JSON object'))
     }
     for (const [name, value] of Object.entries(map)) {
+      if (key === 'billing_setting.group_billing_expr') {
+        if (
+          !value ||
+          typeof value !== 'object' ||
+          Array.isArray(value) ||
+          Object.values(value).some(
+            (expression) => typeof expression !== 'string'
+          )
+        ) {
+          throw new Error(t('Invalid pricing value'))
+        }
+        const model = models.get(name) ?? {}
+        model[key] = value as Record<string, string>
+        models.set(name, model)
+        continue
+      }
       if (typeof value !== 'number' && typeof value !== 'string') {
         throw new Error(t('Invalid pricing value'))
       }
@@ -386,7 +424,8 @@ export function applyPriceSyncSelections(
           .join('') as PricingKey
         if (
           PRICING_KEYS.includes(key) &&
-          key !== 'billing_setting.plugin_billing_expr'
+          key !== 'billing_setting.plugin_billing_expr' &&
+          key !== 'billing_setting.group_billing_expr'
         ) {
           next[key] = value
         }

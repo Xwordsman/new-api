@@ -68,6 +68,7 @@ export type LaneKey =
   | 'audioOutput'
 
 export type ModelRatioData = {
+  groupBillingExpr?: Record<string, string>
   pluginBillingExpr?: Record<string, string>
   name: string
   price?: string

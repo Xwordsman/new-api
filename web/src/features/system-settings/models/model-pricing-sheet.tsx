@@ -86,12 +86,15 @@ import {
   generateTaskExprFromConfig,
 } from '@/features/pricing/lib/task-expr'
 import type { BillingUsageSchema } from '@/features/pricing/types'
+import { getGroups } from '@/features/users/api'
 import { useDebounce } from '@/hooks/use-debounce'
 import { handleServerError } from '@/lib/handle-server-error'
+import { requireServerSuccess } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 import { usePricingPreferencesStore } from '@/stores/pricing-preferences-store'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
+import { GroupModelPricingEditor } from './group-model-pricing-editor'
 import {
   EMPTY_LANE_ENABLED,
   EMPTY_LANE_PRICES,
@@ -238,6 +241,9 @@ export const ModelPricingEditorPanel = forwardRef<
     meta: { errorToast: false },
   })
   const [requestRuleExpr, setRequestRuleExpr] = useState('')
+  const [groupExpressions, setGroupExpressions] = useState<
+    Record<string, string>
+  >({})
   const [pluginExpressions, setPluginExpressions] = useState<
     Record<string, string>
   >({})
@@ -267,6 +273,10 @@ export const ModelPricingEditorPanel = forwardRef<
     editData?.billingExpr ||
     (initialPricingMode === 'tiered_expr' ? DEFAULT_TOKEN_BILLING_EXPR : '')
   const { models: pricingModels } = usePricingData()
+  const { data: pricingGroups } = useQuery({
+    queryKey: ['groups'],
+    queryFn: async () => requireServerSuccess(await getGroups()),
+  })
 
   const form = useForm<ModelPricingFormValues>({
     resolver: zodResolver(createModelPricingSchema(t)),
@@ -360,6 +370,7 @@ export const ModelPricingEditorPanel = forwardRef<
   useEffect(() => {
     conversionGeneration.current += 1
     setConversionReason('')
+    setGroupExpressions(editData?.groupBillingExpr ?? {})
     setPluginExpressions(editData?.pluginBillingExpr ?? {})
     setOrdinaryPricingModel(null)
     setWasConverted(false)
@@ -424,6 +435,7 @@ export const ModelPricingEditorPanel = forwardRef<
         pricingMode !== initialPricingMode ||
         billingExpr !== initialBillingExpr ||
         requestRuleExpr !== (editData?.requestRuleExpr ?? '') ||
+        !pluginExpressionsEqual(groupExpressions, editData?.groupBillingExpr) ||
         !pluginExpressionsEqual(pluginExpressions, editData?.pluginBillingExpr)
     )
   }, [
@@ -435,6 +447,7 @@ export const ModelPricingEditorPanel = forwardRef<
     editData,
     initialPricingMode,
     initialBillingExpr,
+    groupExpressions,
     pluginExpressions,
   ])
 
@@ -690,6 +703,7 @@ export const ModelPricingEditorPanel = forwardRef<
     (values: ModelPricingFormValues) => {
       const data: ModelRatioData = {
         name: values.name.trim(),
+        groupBillingExpr: groupExpressions,
         ...(editData?.pluginBillingExpr ||
         pluginVariants?.length ||
         Object.keys(pluginExpressions).length
@@ -717,6 +731,7 @@ export const ModelPricingEditorPanel = forwardRef<
       pricingMode,
       requestRuleExpr,
       resolvedBillingExpr,
+      groupExpressions,
       pluginExpressions,
       editData,
       pluginVariants,
@@ -1182,6 +1197,20 @@ export const ModelPricingEditorPanel = forwardRef<
                     </TabsContent>
                   </Tabs>
                 </TaskPluginPricingEditor>
+                {pricingMode === 'tiered_expr' && !usesTaskPricing && (
+                  <GroupModelPricingEditor
+                    key={`groups:${editorReloadToken}:${watchedValues.name}`}
+                    groups={pricingGroups?.data ?? []}
+                    expressions={groupExpressions}
+                    defaultExpression={combineBillingExpr(
+                      billingExpr,
+                      requestRuleExpr
+                    )}
+                    modelName={watchedValues.name}
+                    currency={currency}
+                    onChange={setGroupExpressions}
+                  />
+                )}
               </FieldGroup>
 
               <aside

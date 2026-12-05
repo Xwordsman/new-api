@@ -78,6 +78,7 @@ export function withPluginPricing(
 ): PricingModel {
   return {
     ...model,
+    group_billing_expr: undefined,
     quota_type: variant.billing_mode === 'ratio' ? model.quota_type : 0,
     billing_mode: variant.billing_mode ?? 'tiered_expr',
     billing_expr: variant.billing_expr,
@@ -124,4 +125,21 @@ export function pluginUsageSchema(
     (item) => item.plugin_key === pluginKey
   )
   return variant?.billing_usage_schema ?? model?.billing_usage_schema
+}
+
+// Ordinary model prices can differ by routing group; plugin prices keep their
+// independent provider contract.
+export function withGroupPricing(
+  model: PricingModel,
+  group: string
+): PricingModel {
+  return {
+    ...model,
+    billing_expr:
+      model.billing_mode === 'tiered_expr' &&
+      Object.keys(model.billing_usage_schema ?? {}).length === 0
+        ? (model.group_billing_expr?.[group] ?? model.billing_expr)
+        : model.billing_expr,
+    group_billing_expr: undefined,
+  }
 }

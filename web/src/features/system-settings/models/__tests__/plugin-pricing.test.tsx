@@ -115,6 +115,9 @@ it('keeps provider drafts across tabs and saves nested expressions with the mode
     if (url === '/api/pricing') {
       return { data: { success: true, data: [], vendors: [] } }
     }
+    if (url === '/api/group/') {
+      return { data: { success: true, data: ['private', 'welfare'] } }
+    }
     return { data: { success: true, data: {} } }
   })
   let finishSave: (() => void) | undefined
@@ -311,9 +314,12 @@ function renderEditor(
   dirty = vi.fn()
 ) {
   usePricingPreferencesStore.setState({ currency: 'USD' })
-  vi.spyOn(api, 'get').mockResolvedValue({
-    data: { success: true, data: [], vendors: [] },
-  })
+  vi.spyOn(api, 'get').mockImplementation(async (url) => ({
+    data:
+      url === '/api/group/'
+        ? { success: true, data: ['private', 'welfare'] }
+        : { success: true, data: [], vendors: [] },
+  }))
   vi.spyOn(api, 'post').mockResolvedValue({
     data: { success: true, data: { effective: {} } },
   })
@@ -660,3 +666,73 @@ it.each([
     ).toBe(!testCase.configured)
   }
 )
+
+it('edits and removes a group price without changing the default or other group', async () => {
+  const base = 'tier("base", p * 1 + c * 4)'
+  const { ref } = renderEditor(
+    {
+      name: 'flash',
+      billingMode: 'tiered_expr',
+      billingExpr: base,
+      groupBillingExpr: {
+        private: 'tier("peak", p * 2 + c * 8)',
+        welfare: base,
+      },
+    },
+    []
+  )
+  const user = userEvent.setup()
+  const region = within(
+    screen.getByRole('region', { name: 'Group-specific pricing' })
+  )
+  expect(region.getByRole('combobox', { name: 'Pricing group' })).toBeVisible()
+  const input = region.getByRole('textbox', { name: 'Input price' })
+  await user.clear(input)
+  await user.type(input, '3')
+  expect(await ref.current?.commitDraft()).toMatchObject({
+    billingExpr: base,
+    groupBillingExpr: { private: 'tier("peak", p * 3 + c * 8)', welfare: base },
+  })
+  await user.click(
+    region.getByRole('switch', { name: 'Use a separate price for this group' })
+  )
+  expect(region.getByRole('status')).toHaveTextContent(
+    'This group uses the default model price.'
+  )
+  expect(await ref.current?.commitDraft()).toMatchObject({
+    billingExpr: base,
+    groupBillingExpr: { welfare: base },
+  })
+  await user.click(
+    region.getByRole('switch', { name: 'Use a separate price for this group' })
+  )
+  expect(region.getByRole('textbox', { name: 'Input price' })).toHaveValue('1')
+  expect(await ref.current?.commitDraft()).toMatchObject({
+    billingExpr: base,
+    groupBillingExpr: { private: base, welfare: base },
+  })
+})
+
+it('removes the final group price in the saved draft', async () => {
+  const base = 'tier("base", p * 1 + c * 4)'
+  const { ref } = renderEditor(
+    {
+      name: 'flash',
+      billingMode: 'tiered_expr',
+      billingExpr: base,
+      groupBillingExpr: { private: 'tier("peak", p * 2 + c * 8)' },
+    },
+    []
+  )
+  await userEvent
+    .setup()
+    .click(
+      within(
+        screen.getByRole('region', { name: 'Group-specific pricing' })
+      ).getByRole('switch', { name: 'Use a separate price for this group' })
+    )
+  expect(await ref.current?.commitDraft()).toMatchObject({
+    billingExpr: base,
+    groupBillingExpr: {},
+  })
+})

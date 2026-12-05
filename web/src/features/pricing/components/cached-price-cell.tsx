@@ -51,10 +51,14 @@ export function CachedPriceCell(props: {
 
   const model = useMemo(() => withBasePricing(props.model), [props.model])
   const currency = useSystemConfigStore((state) => state.config.currency)
-  const billingTime = useBillingTime(model.billing_expr)
+  const billingTime = useBillingTime([
+    model.billing_expr,
+    ...Object.values(model.group_billing_expr ?? {}),
+  ])
   const dynamicSummary = useMemo(
     () =>
       getDynamicPricingSummary(model, {
+        selectedGroup,
         now: billingTime === undefined ? undefined : new Date(billingTime),
         tokenUnit,
         showRechargePrice,

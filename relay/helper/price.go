@@ -358,14 +358,34 @@ func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, billing
 	if !ok {
 		return hosttypes.PriceData{}, fmt.Errorf("model %s is configured as tiered_expr but has no billing expression", billingModelName)
 	}
-	exprHash := billingexpr.ExprHashString(exprStr)
-	usedVars := billingexpr.UsedVarsByHash(exprStr, exprHash)
-	if usedVars["u"] {
-		return hosttypes.PriceData{}, errors.New(i18n.T(c, i18n.MsgRelayTaskUsagePriceUnsupported, map[string]any{"Model": billingModelName}))
+	defaultExpr := exprStr
+	groupExpressions := billing_setting.GetGroupBillingExprCopy(billingModelName)
+	if expression, exists := groupExpressions[info.UsingGroup]; exists {
+		exprStr = expression
 	}
-	fixedPricing := billingexpr.UsesFixedPricingByHash(exprStr, exprHash)
+	// Capture request facts required by any frozen retry price. Never reload
+	// live expressions after a request has started.
+	needsBody, needsImageCount := false, false
+	expressions := []string{defaultExpr}
+	for _, expression := range groupExpressions {
+		expressions = append(expressions, expression)
+	}
+	allFixedPricing := true
+	for _, expression := range expressions {
+		allFixedPricing = allFixedPricing && billingexpr.UsesFixedPricing(expression)
+		vars := billingexpr.UsedVars(expression)
+		needsBody = needsBody || vars["param"]
+		needsImageCount = needsImageCount || vars["image_count"]
+		if vars["u"] {
+			return hosttypes.PriceData{}, errors.New(i18n.T(c, i18n.MsgRelayTaskUsagePriceUnsupported, map[string]any{"Model": billingModelName}))
+		}
+		if info.RelayFormat == types.RelayFormatOpenAIRealtime && billingexpr.UsesFixedPricing(expression) {
+			return hosttypes.PriceData{}, errors.New("fixed pricing is not supported for Realtime requests")
+		}
+	}
+	exprHash := billingexpr.ExprHashString(exprStr)
 	value, _ := c.Get(jsplugin.ContextKeyRelayEndpoint)
-	if endpoint, ok := value.(jsplugin.PinnedEndpoint); ok && !fixedPricing {
+	if endpoint, ok := value.(jsplugin.PinnedEndpoint); ok && !allFixedPricing {
 		for _, candidate := range endpoint.Candidates {
 			pluginKey := candidate.Plugin.Meta.Key
 			if _, overridden := billing_setting.GetPluginBillingExpr(pluginKey, endpoint.Model); overridden {
@@ -385,20 +405,17 @@ func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, billing
 			}
 		}
 	}
-	if info.RelayFormat == types.RelayFormatOpenAIRealtime && fixedPricing {
-		return hosttypes.PriceData{}, fmt.Errorf("fixed pricing is not supported for Realtime requests")
-	}
 
 	preConsumeMultiplier, err := operation_setting.InputPreConsumeMultiplier()
 	if err != nil {
 		return hosttypes.PriceData{}, err
 	}
 
-	requestInput, err := ResolveIncomingBillingExprRequestInput(c, info, usedVars["param"])
+	requestInput, err := ResolveIncomingBillingExprRequestInput(c, info, needsBody)
 	if err != nil {
 		return hosttypes.PriceData{}, err
 	}
-	if usedVars["image_count"] {
+	if needsImageCount {
 		requestInput, err = ResolveImageBillingRequestInput(c, info, requestInput)
 		if err != nil {
 			return hosttypes.PriceData{}, err
@@ -435,6 +452,8 @@ func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, billing
 	}
 
 	snapshot := &billingexpr.BillingSnapshot{
+		DefaultExpr:               defaultExpr,
+		GroupExpressions:          groupExpressions,
 		EstimatedImageCount:       trace.ImageCount,
 		BillingMode:               billing_setting.BillingModeTieredExpr,
 		ModelName:                 billingModelName,

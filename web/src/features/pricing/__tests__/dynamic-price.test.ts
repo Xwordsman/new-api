@@ -34,6 +34,7 @@ import {
   isUnconfiguredTaskUsageModel,
 } from '../lib/dynamic-price'
 import { isTokenBasedModel } from '../lib/model-helpers'
+import { withGroupPricing } from '../lib/plugin-pricing'
 import type { PricingModel } from '../types'
 
 function pricingModel(overrides: Partial<PricingModel>): PricingModel {
@@ -155,6 +156,86 @@ describe('expression price summaries', () => {
   })
   const timeExpression =
     'weekday("Asia/Shanghai") >= 1 && weekday("Asia/Shanghai") <= 5 && ((hour("Asia/Shanghai") >= 9 && hour("Asia/Shanghai") < 12) || (hour("Asia/Shanghai") >= 14 && hour("Asia/Shanghai") < 18)) ? tier("peak", p * 3 + cr * 0.1 + c * 9) : tier("off_peak", p * 1.5 + cr * 0.05 + c * 4.5)'
+
+  test('uses the selected group price with its discount and retains inherited time pricing', () => {
+    const model = pricingModel({
+      billing_mode: 'tiered_expr',
+      billing_expr: timeExpression,
+      billing_usage_schema: {},
+      enable_groups: ['private', 'welfare', 'free'],
+      group_ratio: { private: 0.13, welfare: 0.06, free: 0 },
+      group_billing_expr: {
+        private: 'tier("peak", p * 2 + cr * 0.04 + c * 8)',
+      },
+    })
+    const options = {
+      tokenUnit: 'M' as const,
+      now: new Date('2026-12-05T10:00:00+08:00'),
+    }
+    const privatePrice = getDynamicPricingSummary(model, {
+      ...options,
+      selectedGroup: 'private',
+    })
+    expect(privatePrice?.tier?.label).toBe('peak')
+    expect(
+      privatePrice?.primaryEntries.map((entry) => entry.formatted)
+    ).toEqual(['$0.26', '$1.04'])
+    const welfare = getDynamicPricingSummary(model, {
+      ...options,
+      selectedGroup: 'welfare',
+    })
+    expect(welfare?.tier?.label).toBe('off_peak')
+    expect(welfare?.primaryEntries.map((entry) => entry.formatted)).toEqual([
+      '$0.09',
+      '$0.27',
+    ])
+    const free = getDynamicPricingSummary(model, {
+      ...options,
+      selectedGroup: 'free',
+    })
+    expect(
+      free?.primaryEntries.every((entry) => entry.formatted === '$0')
+    ).toBe(true)
+    expect(withGroupPricing(model, 'private').billing_expr).toBe(
+      model.group_billing_expr?.private
+    )
+    const all = getDynamicPricingSummary(model, options)
+    expect(
+      all?.primaryEntries.map((entry) => [entry.minValue, entry.maxValue])
+    ).toEqual([
+      [0, 0.26],
+      [0, 1.04],
+    ])
+  })
+
+  test('resolves all-enabled groups and keeps token and per-request prices separate', () => {
+    const model = pricingModel({
+      billing_mode: 'tiered_expr',
+      billing_expr: 'tier("base", p * 2 + c * 8)',
+      enable_groups: ['all'],
+      group_ratio: { standard: 1, alternative: 0.5 },
+      group_billing_expr: { alternative: 'tier("request", fixed(0.01))' },
+    })
+    const selected = getDynamicPricingSummary(model, {
+      tokenUnit: 'K',
+      selectedGroup: 'alternative',
+    })
+    expect(selected?.primaryEntries.map((entry) => entry.formatted)).toEqual([
+      '$0.005',
+    ])
+    const all = getDynamicPricingSummary(model, {
+      tokenUnit: 'K',
+      selectedGroup: 'all',
+    })
+    expect(all?.entries.map((entry) => [entry.unit, entry.formatted])).toEqual([
+      ['token', '$0.002'],
+      ['token', '$0.008'],
+      ['request', '$0.005'],
+    ])
+    expect(all?.isMixedBilling).toBe(true)
+    expect(all?.tiers.map((tier) => tier.label)).toEqual(['base', 'request'])
+    expect(all?.tierCount).toBe(2)
+  })
 
   test.each([
     ['2026-09-07T09:00:00+08:00', 'peak', [3, 9]],

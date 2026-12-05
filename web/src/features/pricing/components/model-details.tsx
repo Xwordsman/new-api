@@ -78,6 +78,7 @@ import {
   getDynamicPricingSummary,
   getDynamicPricingTiers,
   getTaskUsageQuantityUnitLabelKey,
+  hasTaskUsageSchema,
   isDynamicPricingModel,
   isUnconfiguredTaskUsageModel,
   type DynamicPriceEntry,
@@ -86,6 +87,7 @@ import { parseTags } from '../lib/filters'
 import { getAvailableGroups, isTokenBasedModel } from '../lib/model-helpers'
 import {
   withBasePricing,
+  withGroupPricing,
   withOrdinaryPricing,
   withPluginPricing,
 } from '../lib/plugin-pricing'
@@ -659,17 +661,23 @@ function PriceSection(props: {
   const baseGroupKey = '_base'
   const baseGroupRatioMap = { [baseGroupKey]: 1 }
   const currency = useSystemConfigStore((state) => state.config.currency)
-  const billingTime = useBillingTime(props.model.billing_expr)
+  const billingTime = useBillingTime([
+    props.model.billing_expr,
+    ...Object.values(props.model.group_billing_expr ?? {}),
+  ])
   const dynamicSummary = useMemo(
     () =>
-      getDynamicPricingSummary(props.model, {
-        now: billingTime === undefined ? undefined : new Date(billingTime),
-        tokenUnit: props.tokenUnit,
-        showRechargePrice: props.showRechargePrice,
-        priceRate: props.priceRate,
-        usdExchangeRate: props.usdExchangeRate,
-        groupRatioMultiplier: 1,
-      }),
+      getDynamicPricingSummary(
+        { ...props.model, group_billing_expr: undefined },
+        {
+          now: billingTime === undefined ? undefined : new Date(billingTime),
+          tokenUnit: props.tokenUnit,
+          showRechargePrice: props.showRechargePrice,
+          priceRate: props.priceRate,
+          usdExchangeRate: props.usdExchangeRate,
+          groupRatioMultiplier: 1,
+        }
+      ),
     // Currency is read indirectly by the price formatter.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
@@ -1133,6 +1141,35 @@ function ProviderGroupPricingSection(
     return types
   }, [props.model, t])
 
+  if (
+    props.model.billing_mode === 'tiered_expr' &&
+    !hasTaskUsageSchema(props.model) &&
+    Object.keys(props.model.group_billing_expr ?? {}).length
+  ) {
+    return (
+      <section>
+        {!props.hideTitle && (
+          <SectionTitle>{t('Pricing by Group')}</SectionTitle>
+        )}
+        <AutoGroupChain model={props.model} autoGroups={props.autoGroups} />
+        <div className='space-y-3'>
+          {availableGroups.map((group) => (
+            <ProviderGroupPricingSection
+              {...props}
+              key={group}
+              hideTitle
+              autoGroups={[]}
+              model={{
+                ...withGroupPricing(props.model, group),
+                enable_groups: [group],
+              }}
+            />
+          ))}
+        </div>
+      </section>
+    )
+  }
+
   if (availableGroups.length === 0) {
     return (
       <section>
@@ -1151,11 +1188,11 @@ function ProviderGroupPricingSection(
 
   const thClass = cn(
     'text-muted-foreground py-2 text-xs font-medium whitespace-normal break-words',
-    !props.model.billing_usage_schema && 'tracking-wider uppercase'
+    !hasTaskUsageSchema(props.model) && 'tracking-wider uppercase'
   )
 
   if (isDynamicPricingModel(props.model)) {
-    const dynamicTiers = props.model.billing_usage_schema
+    const dynamicTiers = hasTaskUsageSchema(props.model)
       ? getTaskPricingDisplayTiers(
           props.model.billing_expr,
           props.model.billing_usage_schema
@@ -1213,7 +1250,7 @@ function ProviderGroupPricingSection(
     })
     const formattedPricesByGroup = new Map(
       availableGroups.map((group) => {
-        const ratio = props.groupRatio[group] || 1
+        const ratio = props.groupRatio[group] ?? 1
         return [
           group,
           getDynamicFormattedPricesByTier(dynamicTiers, {
@@ -1237,7 +1274,7 @@ function ProviderGroupPricingSection(
         <AutoGroupChain model={props.model} autoGroups={props.autoGroups} />
         <div className='space-y-3'>
           {availableGroups.map((group) => {
-            const ratio = props.groupRatio[group] || 1
+            const ratio = props.groupRatio[group] ?? 1
             const formattedPricesByTier =
               formattedPricesByGroup.get(group) ??
               new Map<DynamicPricingTier, Map<string, string>>()
@@ -1264,7 +1301,7 @@ function ProviderGroupPricingSection(
                       : [
                           {
                             id: 'tier',
-                            header: props.model.billing_usage_schema
+                            header: hasTaskUsageSchema(props.model)
                               ? t('Applicable conditions')
                               : t('Tier'),
                             className: thClass,
@@ -1446,7 +1483,7 @@ function ProviderGroupPricingSection(
             header: t('Ratio'),
             className: thClass,
             cellClassName: 'text-muted-foreground py-2.5 font-mono',
-            cell: (group) => `${props.groupRatio[group] || 1}x`,
+            cell: (group) => `${props.groupRatio[group] ?? 1}x`,
           },
           ...(isTokenBased
             ? [

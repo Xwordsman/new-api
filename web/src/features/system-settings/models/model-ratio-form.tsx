@@ -79,6 +79,7 @@ type ModelFormValues = {
   ExposeRatioEnabled: boolean
   BillingMode: string
   BillingExpr: string
+  GroupBillingExpr: string
   PluginBillingExpr: string
 }
 
@@ -300,6 +301,7 @@ export const ModelRatioForm = memo(function ModelRatioForm({
       ),
       BillingMode: formatJsonForTextarea(savedValues.BillingMode),
       BillingExpr: formatJsonForTextarea(savedValues.BillingExpr),
+      GroupBillingExpr: formatJsonForTextarea(savedValues.GroupBillingExpr),
       PluginBillingExpr: formatJsonForTextarea(savedValues.PluginBillingExpr),
     })
   }, [form, savedValues])
@@ -447,6 +449,7 @@ export const ModelRatioForm = memo(function ModelRatioForm({
               savedAudioCompletionRatio={savedValues.AudioCompletionRatio}
               savedBillingMode={savedValues.BillingMode}
               savedBillingExpr={savedValues.BillingExpr}
+              savedGroupBillingExpr={savedValues.GroupBillingExpr}
               savedPluginBillingExpr={savedValues.PluginBillingExpr}
               modelPrice={form.watch('ModelPrice')}
               modelRatio={form.watch('ModelRatio')}
@@ -458,6 +461,7 @@ export const ModelRatioForm = memo(function ModelRatioForm({
               audioCompletionRatio={form.watch('AudioCompletionRatio')}
               billingMode={form.watch('BillingMode')}
               billingExpr={form.watch('BillingExpr')}
+              groupBillingExpr={form.watch('GroupBillingExpr')}
               pluginBillingExpr={form.watch('PluginBillingExpr')}
               candidateModelNames={
                 isUnsetVariant ? enabledModelsQuery.data?.data : undefined
@@ -473,6 +477,7 @@ export const ModelRatioForm = memo(function ModelRatioForm({
                 const fieldMap: Record<string, keyof ModelFormValues> = {
                   'billing_setting.billing_mode': 'BillingMode',
                   'billing_setting.billing_expr': 'BillingExpr',
+                  'billing_setting.group_billing_expr': 'GroupBillingExpr',
                   'billing_setting.plugin_billing_expr': 'PluginBillingExpr',
                 }
                 const formField =

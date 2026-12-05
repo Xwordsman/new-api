@@ -74,10 +74,14 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
   const modelIcon = modelIconKey ? getLobeIcon(modelIconKey, 28) : null
   const initial = props.model.model_name?.charAt(0).toUpperCase() || '?'
   const isUnconfiguredTaskUsage = isUnconfiguredTaskUsageModel(model)
-  const billingTime = useBillingTime(model.billing_expr)
+  const billingTime = useBillingTime([
+    model.billing_expr,
+    ...Object.values(model.group_billing_expr ?? {}),
+  ])
   const currency = useSystemConfigStore((state) => state.config.currency)
   const dynamicPriceOptions = useMemo(
     () => ({
+      selectedGroup: props.selectedGroup,
       now: billingTime === undefined ? undefined : new Date(billingTime),
       tokenUnit,
       showRechargePrice,

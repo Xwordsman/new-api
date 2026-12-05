@@ -33,10 +33,12 @@ export type ModelPricingSnapshotInput = {
   audioCompletionRatio: string
   billingMode: string
   billingExpr: string
+  groupBillingExpr?: string
   pluginBillingExpr?: string
 }
 
 export type ModelPricingSnapshot = {
+  groupBillingExpr?: Record<string, string>
   pluginBillingExpr?: Record<string, string>
   name: string
   price?: string
@@ -158,6 +160,7 @@ export const buildModelSnapshots = ({
   audioCompletionRatio,
   billingMode,
   billingExpr,
+  groupBillingExpr = '{}',
   pluginBillingExpr = '{}',
 }: ModelPricingSnapshotInput): ModelPricingSnapshot[] => {
   const priceMap = safeJsonParse<Record<string, number>>(modelPrice, {
@@ -201,6 +204,10 @@ export const buildModelSnapshots = ({
     context: 'billing expression',
   })
 
+  const groupExprMap = safeJsonParse<Record<string, Record<string, string>>>(
+    groupBillingExpr,
+    { fallback: {}, context: 'group billing expressions' }
+  )
   const pluginExprMap = safeJsonParse<Record<string, string>>(
     pluginBillingExpr,
     { fallback: {}, context: 'plugin billing expressions' }
@@ -216,6 +223,7 @@ export const buildModelSnapshots = ({
     })
   }
   const modelNames = new Set([
+    ...Object.keys(groupExprMap),
     ...pluginExpressionsByModel.keys(),
     ...Object.keys(priceMap),
     ...Object.keys(ratioMap),
@@ -246,6 +254,7 @@ export const buildModelSnapshots = ({
         splitBillingExprAndRequestRules(fullExpr)
       return {
         name,
+        groupBillingExpr: groupExprMap[name],
         pluginBillingExpr: pluginExpressionsByModel.get(name),
         billingMode: 'tiered_expr',
         billingExpr: pureExpr,
@@ -264,6 +273,7 @@ export const buildModelSnapshots = ({
 
     return {
       name,
+      groupBillingExpr: groupExprMap[name],
       pluginBillingExpr: pluginExpressionsByModel.get(name),
       price,
       ratio,
@@ -301,6 +311,9 @@ export const getSnapshotSignature = (snapshot?: ModelPricingSnapshot) => {
     billingMode: snapshot.billingMode || 'per-token',
     billingExpr: snapshot.billingExpr || '',
     requestRuleExpr: snapshot.requestRuleExpr || '',
+    groupBillingExpr: Object.entries(snapshot.groupBillingExpr ?? {}).sort(
+      ([a], [b]) => a.localeCompare(b)
+    ),
     pluginBillingExpr: Object.entries(snapshot.pluginBillingExpr ?? {}).sort(
       ([a], [b]) => a.localeCompare(b)
     ),

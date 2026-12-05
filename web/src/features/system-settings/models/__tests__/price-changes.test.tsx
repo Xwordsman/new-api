@@ -53,6 +53,7 @@ const saved = {
   AudioCompletionRatio: '{}',
   BillingMode: '{}',
   BillingExpr: '{}',
+  GroupBillingExpr: '{}',
   PluginBillingExpr: '{}',
   ExposeRatioEnabled: false,
 }

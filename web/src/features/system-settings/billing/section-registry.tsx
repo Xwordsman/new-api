@@ -38,6 +38,7 @@ const getModelDefaults = (settings: BillingSettings) => ({
   ExposeRatioEnabled: settings.ExposeRatioEnabled,
   BillingMode: settings['billing_setting.billing_mode'],
   BillingExpr: settings['billing_setting.billing_expr'],
+  GroupBillingExpr: settings['billing_setting.group_billing_expr'],
   PluginBillingExpr: settings['billing_setting.plugin_billing_expr'],
 })
 

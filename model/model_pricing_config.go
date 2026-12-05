@@ -69,7 +69,7 @@ var ErrModelPricingConflict = errors.New("model pricing changed; reload before s
 var modelPricingOptionKeys = []string{
 	"AudioCompletionRatio", "AudioRatio", "CacheRatio", "CompletionRatio",
 	"CreateCacheRatio", "ImageRatio", "ModelPrice", "ModelRatio",
-	"billing_setting.billing_expr", "billing_setting.billing_mode", billing_setting.PluginBillingExprOption,
+	"billing_setting.billing_expr", "billing_setting.billing_mode", billing_setting.GroupBillingExprOption, billing_setting.PluginBillingExprOption,
 }
 
 var modelPricingMutationMu sync.Mutex
@@ -536,6 +536,25 @@ func validateModelPricing(name string, values, previous PricingValues) error {
 		}
 	}
 	for key, value := range values {
+		if key == billing_setting.GroupBillingExprOption {
+			groups, ok := value.(map[string]any)
+			if !ok || groups == nil {
+				return errors.New("group billing expressions must be a group-to-expression object")
+			}
+			for group, value := range groups {
+				expression, ok := value.(string)
+				if strings.TrimSpace(group) == "" || !ok || strings.TrimSpace(expression) == "" {
+					return fmt.Errorf("model %s: group and billing expression are required", name)
+				}
+				if billingexpr.UsedVars(expression)["u"] {
+					return fmt.Errorf("model %s: group %s: task usage is not supported in group pricing", name, group)
+				}
+				if err := billing_setting.SmokeTestExpr(expression); err != nil {
+					return fmt.Errorf("model %s: group %s: %w", name, group, err)
+				}
+			}
+			continue
+		}
 		if key == billing_setting.PluginBillingExprOption {
 			continue
 		}

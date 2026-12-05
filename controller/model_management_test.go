@@ -2,6 +2,7 @@ package controller
 
 import (
 	"bytes"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/http"
@@ -18,11 +19,14 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/config"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -33,6 +37,9 @@ import (
 func modelManagementDB(t *testing.T, kind, dsn string) *gorm.DB {
 	t.Helper()
 	database, isolatedDSN := newAuditTestDatabase(t, kind, dsn)
+	initialConnection, err := database.DB()
+	require.NoError(t, err)
+	require.NoError(t, initialConnection.Close())
 	previousDB, previousLogDB := model.DB, model.LOG_DB
 	previousMain, previousLog := common.MainDatabaseType(), common.LogDatabaseType()
 	previousMaster, previousSQLite := common.IsMasterNode, common.SQLitePath
@@ -68,7 +75,7 @@ func modelManagementDB(t *testing.T, kind, dsn string) *gorm.DB {
 	for _, value := range restoreRatios {
 		require.NoError(t, value.restore("{}"))
 	}
-	config.UpdateConfigFromMap(config.GlobalConfig.Get("billing_setting"), map[string]string{"billing_mode": "{}", "billing_expr": "{}", "plugin_billing_expr": "{}"})
+	config.UpdateConfigFromMap(config.GlobalConfig.Get("billing_setting"), map[string]string{"billing_mode": "{}", "billing_expr": "{}", "group_billing_expr": "{}", "plugin_billing_expr": "{}"})
 	var version string
 	query := "SELECT version()"
 	if kind == "sqlite" {
@@ -80,7 +87,7 @@ func modelManagementDB(t *testing.T, kind, dsn string) *gorm.DB {
 		for _, value := range restoreRatios {
 			require.NoError(t, value.restore(value.value))
 		}
-		config.UpdateConfigFromMap(config.GlobalConfig.Get("billing_setting"), map[string]string{"billing_mode": previousConfig["billing_setting.billing_mode"], "billing_expr": previousConfig["billing_setting.billing_expr"], "plugin_billing_expr": previousConfig[billing_setting.PluginBillingExprOption]})
+		config.UpdateConfigFromMap(config.GlobalConfig.Get("billing_setting"), map[string]string{"billing_mode": previousConfig["billing_setting.billing_mode"], "billing_expr": previousConfig["billing_setting.billing_expr"], "group_billing_expr": previousConfig[billing_setting.GroupBillingExprOption], "plugin_billing_expr": previousConfig[billing_setting.PluginBillingExprOption]})
 		common.OptionMap = previousOptions
 		common.IsMasterNode, common.SQLitePath = previousMaster, previousSQLite
 		common.RedisEnabled, common.MemoryCacheEnabled = previousRedis, previousMemory
@@ -1695,4 +1702,148 @@ export function parseTaskResult(){return {};}
 			assert.Equal(t, "{}", final.Options[billing_setting.PluginBillingExprOption])
 		})
 	}
+}
+
+func TestGroupModelPricingDatabaseMatrix(t *testing.T) {
+	const name = "group-priced-flash"
+	const base = `tier("off_peak", p + cr * 0.02 + c * 4)`
+	const peak = `tier("peak", p * 2 + cr * 0.04 + c * 8)`
+	for _, dialect := range []struct{ kind, env string }{{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"}} {
+		t.Run(dialect.kind, func(t *testing.T) {
+			if dialect.env != "" && os.Getenv(dialect.env) == "" {
+				t.Skip("set " + dialect.env)
+			}
+			db := modelManagementDB(t, dialect.kind, os.Getenv(dialect.env))
+			require.NoError(t, db.Create(&model.Option{Key: "ModelPrice", Value: `{"unrelated-model":0.75}`}).Error)
+			before, err := model.GetModelPricingSnapshot([]string{name})
+			require.NoError(t, err)
+			change := model.ModelPricingChange{ModelName: name, ExpectedVersion: before.Entries[0].Version, Pricing: model.PricingValues{
+				"billing_setting.billing_mode": "tiered_expr", "billing_setting.billing_expr": base,
+				billing_setting.GroupBillingExprOption: map[string]any{"private": peak},
+			}}
+			require.NoError(t, model.UpdateModelPricing([]model.ModelPricingChange{change}))
+			loaded, err := model.GetModelPricingSnapshot([]string{name})
+			require.NoError(t, err)
+			assert.Equal(t, change.Pricing, loaded.Entries[0].Configured)
+			assert.NotEqual(t, before.Entries[0].Version, loaded.Entries[0].Version)
+			assert.ErrorIs(t, model.UpdateModelPricing([]model.ModelPricingChange{change}), model.ErrModelPricingConflict)
+			for range 2 {
+				require.NoError(t, db.AutoMigrate(&model.Option{}))
+				require.NoError(t, config.GlobalConfig.LoadFromDB(loaded.Options))
+				assert.Equal(t, map[string]string{"private": peak}, billing_setting.GetGroupBillingExprCopy(name))
+			}
+			for _, invalid := range []string{`{"group-priced-flash":{"private":"-p"}}`, `{"group-priced-flash":[]}`, `{"group-priced-flash":{"":"p"}}`, `{"group-priced-flash":{"private":"u(\"seconds\")"}}`} {
+				response := modelManagementRequest(t, UpdateOption, http.MethodPut, "/api/option/", OptionUpdateRequest{Key: billing_setting.GroupBillingExprOption, Value: invalid}, nil)
+				assert.Contains(t, response.Body.String(), `"success":false`)
+				unchanged, err := model.GetModelPricingSnapshot([]string{name})
+				require.NoError(t, err)
+				assert.Equal(t, loaded.Entries[0].Version, unchanged.Entries[0].Version)
+				assert.Equal(t, peak, billing_setting.GetGroupBillingExprCopy(name)["private"])
+			}
+			other := model.ModelPricingChange{ModelName: "other-flash", ExpectedVersion: model.ModelPricingVersion(model.PricingValues{}), Pricing: change.Pricing}
+			require.NoError(t, model.UpdateModelPricing([]model.ModelPricingChange{other}))
+			change.ExpectedVersion = loaded.Entries[0].Version
+			change.Pricing = model.PricingValues{"billing_setting.billing_mode": "tiered_expr", "billing_setting.billing_expr": base, billing_setting.GroupBillingExprOption: map[string]any{}}
+			require.NoError(t, model.UpdateModelPricing([]model.ModelPricingChange{change}))
+			assert.Empty(t, billing_setting.GetGroupBillingExprCopy(name))
+			assert.Equal(t, peak, billing_setting.GetGroupBillingExprCopy("other-flash")["private"])
+			unchanged, err := model.GetModelPricingSnapshot([]string{"unrelated-model"})
+			require.NoError(t, err)
+			assert.Equal(t, float64(0.75), unchanged.Entries[0].Configured["ModelPrice"])
+		})
+	}
+}
+
+type groupPriceBillingReservation struct {
+	quota   int
+	reject  bool
+	targets []int
+}
+
+func (*groupPriceBillingReservation) Settle(int) error           { return nil }
+func (*groupPriceBillingReservation) Refund(*gin.Context)        {}
+func (*groupPriceBillingReservation) NeedsRefund() bool          { return false }
+func (s *groupPriceBillingReservation) GetPreConsumedQuota() int { return s.quota }
+func (s *groupPriceBillingReservation) Reserve(n int) error {
+	s.targets = append(s.targets, n)
+	if s.reject {
+		return errors.New("insufficient balance")
+	}
+	s.quota = max(s.quota, n)
+	return nil
+}
+func (s *groupPriceBillingReservation) ReserveBeforeSubmit(n int) error { return s.Reserve(n) }
+
+func TestGroupModelPriceRetryReservesFrozenPriceAndLogsActualUsage(t *testing.T) {
+	modelManagementDB(t, "sqlite", "")
+	const name = "group-retry-flash"
+	const base = `tier("off_peak", p + cr * 0.02 + c * 4)`
+	const peak = `tier("peak", p * 2 + cr * 0.04 + c * 8) * (header("x-price") == "double" ? 2 : 1)`
+	previousRatio := ratio_setting.GroupRatio2JSONString()
+	previousQuota := common.QuotaPerUnit
+	quotaConfig := operation_setting.GetQuotaSetting()
+	previousMultiplier := quotaConfig.PreConsumeMultiplier
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"welfare":1,"private":1}`))
+	common.QuotaPerUnit, quotaConfig.PreConsumeMultiplier = 500000, 1.5
+	t.Cleanup(func() {
+		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(previousRatio))
+		common.QuotaPerUnit = previousQuota
+		quotaConfig.PreConsumeMultiplier = previousMultiplier
+	})
+	require.NoError(t, model.UpdateModelPricing([]model.ModelPricingChange{{ModelName: name, ExpectedVersion: model.ModelPricingVersion(model.PricingValues{}), Pricing: model.PricingValues{
+		"billing_setting.billing_mode": "tiered_expr", "billing_setting.billing_expr": base,
+		billing_setting.GroupBillingExprOption: map[string]any{"private": peak},
+	}}}))
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	info := &relaycommon.RelayInfo{OriginModelName: name, UsingGroup: "welfare", UserGroup: "default", RequestHeaders: map[string]string{"x-price": "double"}, GroupDiscounts: map[string]float64{"welfare": 0.1, "private": 0.1}}
+	price, err := helper.ModelPriceHelper(ctx, info, 1000, &types.TokenCountMeta{})
+	require.NoError(t, err)
+	assert.Equal(t, 75, price.QuotaToPreConsume)
+	frozen := info.TieredBillingSnapshot
+	reservation := &groupPriceBillingReservation{quota: 75}
+	info.Billing, info.FinalPreConsumedQuota = reservation, 75
+	// Both live configuration and headers may change after reservation. Retry
+	// must use the original request's pricing contract and promotion factors.
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{billing_setting.GroupBillingExprOption: `{}`}))
+	info.RequestHeaders["x-price"] = "changed"
+	info.UsingGroup = "private"
+	info.PriceData.GroupRatioInfo = helper.HandleGroupRatio(ctx, info)
+	require.Nil(t, service.PrepareTieredBillingForSelectedGroup(ctx, info))
+	assert.Equal(t, []int{300}, reservation.targets)
+	assert.Equal(t, 300, info.PriceData.QuotaToPreConsume)
+	assert.Equal(t, peak, info.TieredBillingSnapshot.ExprString)
+	assert.Equal(t, base, frozen.ExprString, "do not mutate another holder of the initial snapshot")
+	usage := &dto.Usage{PromptTokens: 1000, CompletionTokens: 100, PromptTokensDetails: dto.InputTokenDetails{CachedTokens: 800}}
+	params := service.BuildTieredTokenParams(usage, false, billingexpr.UsedVars(info.TieredBillingSnapshot.ExprString))
+	ok, quota, result := service.TryTieredSettle(info, params)
+	require.True(t, ok)
+	require.NotNil(t, result)
+	assert.Equal(t, 123, quota) // (200*2 + 800*.04 + 100*8)*2*.5*.1
+	other := model.NewLogOther()
+	service.InjectTieredBillingInfo(other, info, result)
+	assert.Equal(t, base64.StdEncoding.EncodeToString([]byte(peak)), other.Snapshot()["expr_b64"])
+	assert.Equal(t, "peak", other.Snapshot()["matched_tier"])
+	info.UsingGroup = "welfare"
+	info.PriceData.GroupRatioInfo = helper.HandleGroupRatio(ctx, info)
+	require.Nil(t, service.PrepareTieredBillingForSelectedGroup(ctx, info))
+	assert.Equal(t, base, info.TieredBillingSnapshot.ExprString)
+	assert.Equal(t, 300, info.FinalPreConsumedQuota, "cheaper retries retain reservation until settlement")
+	reservation.reject = true
+	info.UsingGroup = "private"
+	require.NotNil(t, service.PrepareTieredBillingForSelectedGroup(ctx, info), "insufficient balance must stop submission")
+}
+
+func TestGroupPricePublicVisibilityDoesNotMutateCache(t *testing.T) {
+	prices := []model.Pricing{
+		{EnableGroup: []string{"public"}, GroupBillingExpr: map[string]string{"public": "p", "private": "p*2"}},
+		{EnableGroup: []string{"all"}, GroupBillingExpr: map[string]string{"public": "p", "private": "p*2"}},
+	}
+	visible := filterPricingByUsableGroups(prices, map[string]string{"public": "Public"})
+	require.Len(t, visible, 2)
+	for _, price := range visible {
+		assert.Equal(t, map[string]string{"public": "p"}, price.GroupBillingExpr)
+	}
+	assert.Len(t, prices[0].GroupBillingExpr, 2)
+	assert.Len(t, prices[1].GroupBillingExpr, 2)
 }

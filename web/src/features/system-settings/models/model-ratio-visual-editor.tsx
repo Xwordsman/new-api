@@ -94,6 +94,7 @@ type ModelRatioVisualEditorProps = {
   savedAudioCompletionRatio: string
   savedBillingMode: string
   savedBillingExpr: string
+  savedGroupBillingExpr?: string
   savedPluginBillingExpr?: string
   modelPrice: string
   modelRatio: string
@@ -105,6 +106,7 @@ type ModelRatioVisualEditorProps = {
   audioCompletionRatio: string
   billingMode: string
   billingExpr: string
+  groupBillingExpr?: string
   pluginBillingExpr?: string
   candidateModelNames?: string[]
   candidateModelsLoading?: boolean
@@ -138,6 +140,7 @@ const ModelRatioVisualEditorComponent = forwardRef<
     savedAudioCompletionRatio,
     savedBillingMode,
     savedBillingExpr,
+    savedGroupBillingExpr = '{}',
     savedPluginBillingExpr = '{}',
     modelPrice,
     modelRatio,
@@ -149,6 +152,7 @@ const ModelRatioVisualEditorComponent = forwardRef<
     audioCompletionRatio,
     billingMode,
     billingExpr,
+    groupBillingExpr = '{}',
     pluginBillingExpr = '{}',
     candidateModelNames,
     candidateModelsLoading,
@@ -267,6 +271,7 @@ const ModelRatioVisualEditorComponent = forwardRef<
         AudioCompletionRatio: savedAudioCompletionRatio,
         BillingMode: savedBillingMode,
         BillingExpr: savedBillingExpr,
+        GroupBillingExpr: savedGroupBillingExpr,
         PluginBillingExpr: savedPluginBillingExpr,
       }),
     [
@@ -280,6 +285,7 @@ const ModelRatioVisualEditorComponent = forwardRef<
       savedAudioCompletionRatio,
       savedBillingMode,
       savedBillingExpr,
+      savedGroupBillingExpr,
       savedPluginBillingExpr,
     ]
   )
@@ -296,6 +302,7 @@ const ModelRatioVisualEditorComponent = forwardRef<
         AudioCompletionRatio: audioCompletionRatio,
         BillingMode: billingMode,
         BillingExpr: billingExpr,
+        GroupBillingExpr: groupBillingExpr,
         PluginBillingExpr: pluginBillingExpr,
       }),
     [
@@ -309,6 +316,7 @@ const ModelRatioVisualEditorComponent = forwardRef<
       audioCompletionRatio,
       billingMode,
       billingExpr,
+      groupBillingExpr,
       pluginBillingExpr,
     ]
   )
@@ -429,6 +437,7 @@ const ModelRatioVisualEditorComponent = forwardRef<
         audioCompletionRatio: editableModel.audioCompletionRatio,
         billingMode: editBillingMode,
         billingExpr: editableModel.billingExpr,
+        groupBillingExpr: editableModel.groupBillingExpr,
         pluginBillingExpr: editableModel.pluginBillingExpr,
         requestRuleExpr: editableModel.requestRuleExpr,
       })
@@ -524,6 +533,14 @@ const ModelRatioVisualEditorComponent = forwardRef<
       delete audioCompletionMap[name]
       delete billingModeMap[name]
       delete billingExprMap[name]
+      const groupExprMap = safeJsonParse<
+        Record<string, Record<string, string>>
+      >(groupBillingExpr, { fallback: {} })
+      delete groupExprMap[name]
+      onChange(
+        'billing_setting.group_billing_expr',
+        JSON.stringify(groupExprMap)
+      )
       const pluginExprMap = safeJsonParse<Record<string, string>>(
         pluginBillingExpr,
         { fallback: {} }
@@ -572,6 +589,7 @@ const ModelRatioVisualEditorComponent = forwardRef<
       audioCompletionRatio,
       billingMode,
       billingExpr,
+      groupBillingExpr,
       pluginBillingExpr,
       onChange,
     ]
@@ -997,6 +1015,7 @@ export const ModelRatioVisualEditor = memo(
         nextProps.savedAudioCompletionRatio &&
       prevProps.savedBillingMode === nextProps.savedBillingMode &&
       prevProps.savedBillingExpr === nextProps.savedBillingExpr &&
+      prevProps.savedGroupBillingExpr === nextProps.savedGroupBillingExpr &&
       prevProps.savedPluginBillingExpr === nextProps.savedPluginBillingExpr &&
       prevProps.modelPrice === nextProps.modelPrice &&
       prevProps.modelRatio === nextProps.modelRatio &&
@@ -1008,6 +1027,7 @@ export const ModelRatioVisualEditor = memo(
       prevProps.audioCompletionRatio === nextProps.audioCompletionRatio &&
       prevProps.billingMode === nextProps.billingMode &&
       prevProps.billingExpr === nextProps.billingExpr &&
+      prevProps.groupBillingExpr === nextProps.groupBillingExpr &&
       prevProps.pluginBillingExpr === nextProps.pluginBillingExpr &&
       prevProps.candidateModelNames === nextProps.candidateModelNames &&
       prevProps.candidateModelsLoading === nextProps.candidateModelsLoading &&

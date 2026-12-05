@@ -250,3 +250,26 @@ it('commits source provider edits while preserving target providers during batch
     'beta::target': '2',
   })
 })
+
+it('preserves group expressions through model editing and price sync', () => {
+  const expression = 'tier("peak", p * 2 + cr * 0.04 + c * 8)'
+  const values = {
+    'billing_setting.billing_mode': 'tiered_expr',
+    'billing_setting.billing_expr': 'tier("off_peak", p)',
+    'billing_setting.group_billing_expr': { private: expression },
+  }
+  expect(pricingFromDraft(pricingRow('deepseek', values))).toEqual(values)
+  const options = pricingOptions({
+    BillingMode: '{"deepseek":"tiered_expr"}',
+    BillingExpr: JSON.stringify({ deepseek: 'tier("off_peak", p)' }),
+    'billing_setting.group_billing_expr': JSON.stringify({
+      deepseek: { private: expression },
+    }),
+  })
+  const synced = applyPriceSyncSelections(options, {
+    deepseek: { billing_expr: 'tier("base", p * 3)' },
+  })
+  expect(JSON.parse(synced['billing_setting.group_billing_expr'])).toEqual({
+    deepseek: { private: expression },
+  })
+})

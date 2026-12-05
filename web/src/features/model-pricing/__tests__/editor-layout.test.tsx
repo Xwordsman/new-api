@@ -300,6 +300,7 @@ function PricingFormFixture(props: {
     AudioCompletionRatio: '{}',
     BillingMode: '{}',
     BillingExpr: '{}',
+    GroupBillingExpr: '{}',
     PluginBillingExpr: '{}',
     ExposeRatioEnabled: false,
   }

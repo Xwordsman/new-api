@@ -22,6 +22,7 @@ const (
 	BillingModeTieredExpr   = "tiered_expr"
 	BillingModeField        = "billing_mode"
 	BillingExprField        = "billing_expr"
+	GroupBillingExprOption  = "billing_setting.group_billing_expr"
 	PluginBillingExprOption = "billing_setting.plugin_billing_expr"
 	maxTaskExprSmokeTests   = 64
 )
@@ -30,12 +31,14 @@ const (
 // DB keys: billing_setting.billing_mode, billing_setting.billing_expr,
 // billing_setting.plugin_billing_expr
 type BillingSetting struct {
-	BillingMode       map[string]string `json:"billing_mode"`
-	BillingExpr       map[string]string `json:"billing_expr"`
-	PluginBillingExpr map[string]string `json:"plugin_billing_expr"`
+	GroupBillingExpr  map[string]map[string]string `json:"group_billing_expr"`
+	BillingMode       map[string]string            `json:"billing_mode"`
+	BillingExpr       map[string]string            `json:"billing_expr"`
+	PluginBillingExpr map[string]string            `json:"plugin_billing_expr"`
 }
 
 var billingSetting = BillingSetting{
+	GroupBillingExpr:  make(map[string]map[string]string),
 	BillingMode:       make(map[string]string),
 	BillingExpr:       make(map[string]string),
 	PluginBillingExpr: make(map[string]string),
@@ -76,6 +79,12 @@ func GetBillingExpr(model string) (string, bool) {
 		return expr, ok
 	}
 	return "", false
+}
+
+// GetGroupBillingExprCopy freezes ordinary relay prices for routing retries.
+// Task plugin prices deliberately remain governed by their own contract.
+func GetGroupBillingExprCopy(model string) map[string]string {
+	return maps.Clone(billingSetting.GroupBillingExpr[model])
 }
 
 func GetBuiltinBillingExpr(model string) (string, bool) {

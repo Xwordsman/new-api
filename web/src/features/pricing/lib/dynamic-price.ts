@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { formatBillingCurrencyFromUSD } from '@/lib/currency'
 
-import { TOKEN_UNIT_DIVISORS } from '../constants'
+import { FILTER_ALL, TOKEN_UNIT_DIVISORS } from '../constants'
 import type {
   BillingUsageSchema,
   BillingUsageUnit,
@@ -41,8 +41,8 @@ import {
   getTierCachePricingMode,
   type CachePricingMode,
 } from './cache-pricing'
-import { getDisplayGroupRatio } from './model-helpers'
-import { withPluginPricing } from './plugin-pricing'
+import { getConfiguredGroupRatio, getDisplayGroupRatio } from './model-helpers'
+import { withGroupPricing, withPluginPricing } from './plugin-pricing'
 import {
   evaluateTaskVisualConfig,
   getTaskNumberFields,
@@ -51,6 +51,7 @@ import {
 import { getTaskPricingDisplayTiers } from './task-matrix-display'
 
 export type DynamicPriceOptions = {
+  selectedGroup?: string
   modelName?: string
   cachePricingMode?: CachePricingMode
   tokenUnit: TokenUnit
@@ -390,6 +391,117 @@ export function getDynamicPricingSummary(
   model: PricingModel,
   options: DynamicPriceOptions
 ): DynamicPricingSummary | null {
+  if (
+    model.billing_mode === 'tiered_expr' &&
+    !hasTaskUsageSchema(model) &&
+    !model.billing_plugin_variants?.length &&
+    Object.keys(model.group_billing_expr ?? {}).length > 0
+  ) {
+    const groups = model.enable_groups.includes(FILTER_ALL)
+      ? Object.keys(model.group_ratio ?? {})
+      : model.enable_groups
+    if (
+      options.selectedGroup &&
+      options.selectedGroup !== FILTER_ALL &&
+      groups.includes(options.selectedGroup)
+    ) {
+      return getDynamicPricingSummary(
+        withGroupPricing(model, options.selectedGroup),
+        {
+          ...options,
+          groupRatioMultiplier: getConfiguredGroupRatio(
+            model.group_ratio ?? {},
+            options.selectedGroup
+          ),
+        }
+      )
+    }
+    const summaries = groups.flatMap((group) => {
+      const ratio = getConfiguredGroupRatio(model.group_ratio ?? {}, group)
+      const summary = getDynamicPricingSummary(withGroupPricing(model, group), {
+        ...options,
+        groupRatioMultiplier: 1,
+      })
+      return summary ? [{ summary, ratio }] : []
+    })
+    if (!summaries.length) {
+      return getDynamicPricingSummary(
+        { ...model, group_billing_expr: undefined },
+        options
+      )
+    }
+    const ranges = new Map<
+      string,
+      { entry: DynamicPriceEntry; min: number; max: number }
+    >()
+    for (const { summary, ratio } of summaries) {
+      for (const entry of summary.entries) {
+        const key = `${entry.field}:${entry.unit}`
+        const previous = ranges.get(key)
+        ranges.set(key, {
+          entry,
+          min: Math.min(
+            previous?.min ?? Infinity,
+            (entry.minValue ?? entry.value) * ratio
+          ),
+          max: Math.max(
+            previous?.max ?? -Infinity,
+            (entry.maxValue ?? entry.value) * ratio
+          ),
+        })
+      }
+    }
+    const entries = [...ranges.values()].map(({ entry, min, max }) => {
+      const formatter =
+        entry.unit === 'token'
+          ? formatDynamicUnitPrice
+          : formatTaskUsageUnitPrice
+      const priceOptions = { ...options, groupRatioMultiplier: 1 }
+      return {
+        ...entry,
+        value: min,
+        minValue: min,
+        maxValue: max,
+        formatted: formatter(min, priceOptions),
+        formattedRange:
+          min === max
+            ? undefined
+            : `${formatter(min, priceOptions)} – ${formatter(max, priceOptions)}`,
+      }
+    })
+    const primary = new Set(
+      summaries.flatMap(({ summary }) =>
+        summary.primaryEntries.map((entry) => `${entry.field}:${entry.unit}`)
+      )
+    )
+    const distinct = new Map(
+      summaries.map(({ summary }) => [summary.rawExpression, summary])
+    )
+    const tiers = [...distinct.values()].flatMap((summary) => summary.tiers)
+    const special = summaries.find(({ summary }) => summary.isSpecialExpression)
+    const hasTokenPrice = entries.some((entry) => entry.unit === 'token')
+    const hasRequestPrice = entries.some(
+      (entry) => entry.unit === 'request' || entry.unit === 'image'
+    )
+    return {
+      ...summaries[0].summary,
+      tiers,
+      tierCount: tiers.length,
+      entries,
+      primaryEntries: entries.filter((entry) =>
+        primary.has(`${entry.field}:${entry.unit}`)
+      ),
+      secondaryEntries: entries.filter(
+        (entry) => !primary.has(`${entry.field}:${entry.unit}`)
+      ),
+      rawExpression:
+        special?.summary.rawExpression ?? summaries[0].summary.rawExpression,
+      isSpecialExpression: Boolean(special),
+      isMixedBilling: hasTokenPrice && hasRequestPrice,
+      isTimePricing: summaries.some(({ summary }) => summary.isTimePricing),
+      hasRequestRules: summaries.some(({ summary }) => summary.hasRequestRules),
+    }
+  }
   const variants = model.billing_plugin_variants
   if (variants?.length) {
     const summaries = variants.flatMap((variant) => {

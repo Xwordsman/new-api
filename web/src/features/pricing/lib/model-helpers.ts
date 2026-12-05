@@ -39,7 +39,10 @@ export function getAvailableGroups(
 
   return orderGroupNames(Object.keys(usableGroup), groupOrder)
     .filter((g) => !EXCLUDED_GROUPS.includes(g))
-    .filter((g) => modelEnableGroups.includes(g))
+    .filter(
+      (g) =>
+        modelEnableGroups.includes(FILTER_ALL) || modelEnableGroups.includes(g)
+    )
 }
 
 /**
@@ -64,10 +67,10 @@ export function getDisplayGroupRatio(
   model: PricingModel,
   selectedGroup?: string
 ): number {
-  const modelEnableGroups = Array.isArray(model.enable_groups)
-    ? model.enable_groups
-    : []
   const groupRatio = model.group_ratio || {}
+  const modelEnableGroups = model.enable_groups?.includes(FILTER_ALL)
+    ? Object.keys(groupRatio)
+    : (model.enable_groups ?? [])
 
   if (
     selectedGroup &&

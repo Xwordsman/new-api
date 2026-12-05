@@ -56,6 +56,7 @@ export type BillingPluginVariant = {
 }
 
 export type PricingModel = {
+  group_billing_expr?: Record<string, string>
   billing_plugin_variants?: BillingPluginVariant[]
   // Requests outside the plugin variants still pay the model-level price.
   ordinary_pricing?: boolean

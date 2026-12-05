@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/QuantumNous/new-api/common"
@@ -184,11 +185,48 @@ func refreshTieredBillingGroup(relayInfo *relaycommon.RelayInfo) (*billingexpr.B
 		return nil, nil
 	}
 
+	updated := *snap
+	snap = &updated
 	groupRatio := relayInfo.PriceData.GroupRatioInfo.GroupRatio
-	if snap.GroupRatio == groupRatio {
+	// Old and task snapshots retain their original contract. New ordinary
+	// snapshots freeze both the fallback and every group alternative.
+	expression := snap.ExprString
+	if snap.DefaultExpr != "" && !snap.TaskUsageBilling {
+		expression = snap.DefaultExpr
+		if override, exists := snap.GroupExpressions[relayInfo.UsingGroup]; exists {
+			expression = override
+		}
+	}
+	if expression != snap.ExprString {
+		if billingexpr.UsedVars(expression)["u"] || relayInfo.RelayFormat == types.RelayFormatOpenAIRealtime && billingexpr.UsesFixedPricing(expression) {
+			return nil, errors.New("selected group expression is incompatible with the relay protocol")
+		}
+		request := billingexpr.RequestInput{}
+		if relayInfo.BillingRequestInput != nil {
+			request = *relayInfo.BillingRequestInput
+		}
+		if relayInfo.BillingImageCount != nil {
+			request.ImageCount = relayInfo.BillingImageCount
+		}
+		hash := billingexpr.ExprHashString(expression)
+		cost, trace, err := billingexpr.RunExprByHashWithRequest(expression, hash, billingexpr.TokenParams{
+			P: float64(snap.EstimatedPromptTokens), Len: float64(snap.EstimatedPromptTokens),
+			C: float64(snap.EstimatedCompletionTokens),
+		}, request)
+		if err != nil {
+			return nil, err
+		}
+		beforeGroup := cost / 1_000_000 * snap.QuotaPerUnit
+		if trace.BillingUnit != billingexpr.BillingUnitRequest && snap.PreConsumeMultiplier > 0 {
+			beforeGroup *= snap.PreConsumeMultiplier
+		}
+		snap.ExprString, snap.ExprHash, snap.ExprVersion = expression, hash, billingexpr.ExprVersion(expression)
+		snap.EstimatedQuotaBeforeGroup = beforeGroup
+		snap.EstimatedTier, snap.EstimatedBillingUnit, snap.EstimatedFixedPrice = trace.MatchedTier, trace.BillingUnit, trace.FixedPrice
+		snap.EstimatedImageCount = trace.ImageCount
+	} else if snap.GroupRatio == groupRatio {
 		return snap, nil
 	}
-
 	estimatedQuotaAfterGroup := snap.EstimatedQuotaBeforeGroup * groupRatio
 	estimatedQuota, err := billingexpr.QuotaRoundStrict(estimatedQuotaAfterGroup)
 	if err != nil {
@@ -196,6 +234,8 @@ func refreshTieredBillingGroup(relayInfo *relaycommon.RelayInfo) (*billingexpr.B
 	}
 	snap.GroupRatio = groupRatio
 	snap.EstimatedQuotaAfterGroup = estimatedQuota
+	relayInfo.TieredBillingSnapshot = snap
+	relayInfo.PriceData.QuotaToPreConsume = estimatedQuota
 	return snap, nil
 }
 

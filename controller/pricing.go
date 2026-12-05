@@ -24,6 +24,11 @@ func filterPricingByUsableGroups(pricing []model.Pricing, usableGroup map[string
 
 	filtered := make([]model.Pricing, 0, len(pricing))
 	for _, item := range pricing {
+		item.GroupBillingExpr = maps.Clone(item.GroupBillingExpr)
+		maps.DeleteFunc(item.GroupBillingExpr, func(group, _ string) bool {
+			_, allowed := usableGroup[group]
+			return !allowed || (!common.StringsContains(item.EnableGroup, "all") && !common.StringsContains(item.EnableGroup, group))
+		})
 		if common.StringsContains(item.EnableGroup, "all") {
 			filtered = append(filtered, item)
 			continue

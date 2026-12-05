@@ -191,7 +191,8 @@ export function buildPricingChanges(
     const oldValues = previous.get(name) ?? {}
     const newValues = next.get(name) ?? {}
     const dirty = PRICING_KEYS.filter((key) =>
-      key === 'billing_setting.plugin_billing_expr'
+      key === 'billing_setting.plugin_billing_expr' ||
+      key === 'billing_setting.group_billing_expr'
         ? !pluginExpressionsEqual(oldValues[key], newValues[key])
         : oldValues[key] !== newValues[key]
     )

@@ -58,10 +58,14 @@ export function ModelPriceCell(props: {
   const options = props.options ?? {}
   const tokenUnit = options.tokenUnit ?? DEFAULT_TOKEN_UNIT
   const tokenUnitLabel = tokenUnit === 'K' ? '1K' : '1M'
-  const billingTime = useBillingTime(model.billing_expr)
+  const billingTime = useBillingTime([
+    model.billing_expr,
+    ...Object.values(model.group_billing_expr ?? {}),
+  ])
   const dynamic = useMemo(
     () =>
       getDynamicPricingSummary(model, {
+        selectedGroup: props.options?.selectedGroup,
         priceRate: options.priceRate,
         usdExchangeRate: options.usdExchangeRate,
         showRechargePrice: options.showRechargePrice,
