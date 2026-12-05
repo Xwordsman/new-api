@@ -32,9 +32,11 @@ export const drawSettingsSchema = z
       .min(1, 'Enter a valid number')
       .max(2147483646, 'Enter a valid number'),
     enabled: z.boolean(),
+    cutover_at: integer.min(0),
     threshold_amount: z
       .string()
       .regex(/^(0|[1-9]\d{0,12})(\.\d{1,6})?$/, 'Enter a valid amount')
+      .refine((v) => Number(v) > 0, 'Enter a positive amount')
       .refine((v) => Number(v) <= 1e12, 'Amount is too large'),
     currency: z.enum(['CNY', 'USD']),
     recharge_mode: z.enum(['lifetime', 'rolling']),
@@ -47,7 +49,7 @@ export const drawSettingsSchema = z
       .max(3650, 'Enter a valid number'),
     renew_on_recharge: z.boolean(),
     daily_attempts: integer
-      .min(1, 'Enter a valid number')
+      .min(0, 'Enter a valid number')
       .max(100, 'Enter a valid number'),
     timezone: z
       .string()
@@ -101,13 +103,10 @@ export const drawSettingsSchema = z
               .string()
               .regex(/^#[0-9a-fA-F]{6}$/, 'Use a six-digit hex color'),
           })
-          .refine(
-            (p) =>
-              p.kind === 'credit'
-                ? p.quota > 0
-                : p.quota === 0 && p.stock === 0,
-            { message: 'Check the prize amount and stock', path: ['quota'] }
-          )
+          .refine((p) => p.kind === 'credit' && p.quota > 0, {
+            message: 'Check the prize amount and stock',
+            path: ['quota'],
+          })
       )
       .min(6, 'Invalid lucky draw parameters')
       .max(8, 'Invalid lucky draw parameters'),
@@ -165,4 +164,13 @@ export const reviewSchema = z.object({
       (v) => [...v].length >= 3 && [...v].length <= 500,
       'Enter a reason with 3 to 500 characters'
     ),
+})
+
+export const chanceAdjustmentSchema = z.object({
+  user_id: integer.positive('Enter a valid user ID'),
+  delta: integer
+    .min(-1_000_000)
+    .max(1_000_000)
+    .refine((v) => v !== 0, 'Enter a non-zero number of chances'),
+  reason: reviewSchema.shape.reason,
 })

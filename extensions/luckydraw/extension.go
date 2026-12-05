@@ -28,7 +28,10 @@ func RegisterRoutes(api *gin.RouterGroup) {
 	admin.GET("/records/:id", snapshot)
 	admin.GET("/accounts", accounts)
 	admin.GET("/audit", audit)
+	admin.GET("/chance-payments", chancePayments)
+	admin.GET("/adjustments", adjustments)
 	writes := admin.Group("", middleware.StrictSessionCookieOriginGuard(), middleware.UserCriticalRateLimit("lucky-draw-admin"))
 	writes.PUT("/settings", putSettings)
 	writes.POST("/accounts/:id", updateAccount)
+	writes.POST("/accounts/:id/chances", adjustChances)
 }

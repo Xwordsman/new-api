@@ -25,6 +25,7 @@ import { SectionPageLayout } from '@/components/layout'
 import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatQuotaWithCurrency } from '@/lib/currency'
 import { formatNumber } from '@/lib/format'
@@ -51,7 +52,7 @@ export function LuckyDrawSettingsPage() {
         icon={Gift}
         eyebrow='LUCKY DRAW SETTINGS'
         description={t(
-          'Configure recharge qualification, prize probabilities, inventory and reward budgets. Review every draw and account decision.'
+          'Set the recharge amount per chance and the prize pool. Review recharge credits, draws and manual adjustments.'
         )}
       >
         {t('Lucky draw')}
@@ -99,10 +100,23 @@ export function LuckyDrawSettingsPage() {
               </CardContent>
             </Card>
           )}
-          {settings.data && (
-            <DrawSettingsForm settings={settings.data} summary={summary.data} />
-          )}
-          <DrawAdminLedgers />
+          <Tabs defaultValue='settings'>
+            <TabsList variant='line' className='mb-4'>
+              <TabsTrigger value='settings'>{t('Settings')}</TabsTrigger>
+              <TabsTrigger value='records'>{t('Records')}</TabsTrigger>
+            </TabsList>
+            <TabsContent value='settings' keepMounted>
+              {settings.data && (
+                <DrawSettingsForm
+                  settings={settings.data}
+                  summary={summary.data}
+                />
+              )}
+            </TabsContent>
+            <TabsContent value='records'>
+              <DrawAdminLedgers />
+            </TabsContent>
+          </Tabs>
         </div>
       </SectionPageLayout.Content>
     </SectionPageLayout>

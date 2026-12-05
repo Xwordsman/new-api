@@ -28,12 +28,13 @@ export type Prize = {
 
 export type PublicPrize = Pick<
   Prize,
-  'id' | 'name' | 'kind' | 'quota' | 'color'
+  'id' | 'name' | 'kind' | 'quota' | 'color' | 'weight'
 >
 
 export type DrawSettings = {
   version: number
   enabled: boolean
+  cutover_at: number
   threshold_amount: string
   currency: 'CNY' | 'USD'
   recharge_mode: 'lifetime' | 'rolling'
@@ -63,6 +64,9 @@ export type DrawAccount = {
   updated_at: number
   attempts: number
   next_reset_at: number
+  manual_chances: number
+  spent_chances: number
+  remaining_chances: number
   total_draws: number
   total_quota: number
 }
@@ -109,5 +113,26 @@ export type Winner = {
   participant: string
   prize_name: string
   quota_awarded: number
+  created_at: number
+}
+
+export type ChancePayment = {
+  payment_id: number
+  user_id: number
+  trade_no: string
+  included: boolean
+  threshold_amount: string
+  currency: 'CNY' | 'USD'
+  net_amount: string
+  settings_version: number
+  created_at: number
+  updated_at: number
+}
+export type ChanceAdjustment = {
+  id: number
+  user_id: number
+  delta: number
+  reason: string
+  actor_id: number
   created_at: number
 }

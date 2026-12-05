@@ -139,7 +139,7 @@ function DrawPageContent(props: { userId: number }) {
         icon={Gift}
         eyebrow='LUCKY DRAW'
         description={t(
-          'A little luck, a wallet reward. Check your eligibility and explore the prize pool.'
+          'Recharge to earn chances. Every draw wins wallet credit, and unused chances never expire.'
         )}
       >
         {t('Lucky draw')}
@@ -179,7 +179,7 @@ function DrawPageContent(props: { userId: number }) {
               <div className='grid gap-4 sm:grid-cols-3'>
                 {[
                   {
-                    title: t('Attempts remaining today'),
+                    title: t('Available draw chances'),
                     value: formatNumber(data.remaining_attempts, locale),
                   },
                   {
@@ -269,31 +269,20 @@ function DrawPageContent(props: { userId: number }) {
                     <CardContent className='space-y-5'>
                       <ul className='text-muted-foreground space-y-2 text-sm'>
                         <li>
-                          {t('Recharge requirement')}: {data.rules.currency}{' '}
-                          {data.rules.threshold_amount} ·{' '}
+                          {t('Recharge amount per chance')}:{' '}
+                          {data.rules.currency} {data.rules.threshold_amount}
+                        </li>
+                        <li>
+                          {t('Progress to next chance')}: {data.rules.currency}{' '}
+                          {data.qualified_amount} /{' '}
+                          {data.rules.threshold_amount}
+                          {' · '}
+                          {t('Still required')}: {data.remaining_amount}
+                        </li>
+                        <li>
                           {t(
-                            data.rules.recharge_mode === 'lifetime'
-                              ? 'Lifetime recharge'
-                              : 'Recent recharge'
-                          )}{' '}
-                          {data.rules.recharge_mode === 'rolling' &&
-                            t('{{count}} days', {
-                              count: data.rules.lookback_days,
-                            })}
-                        </li>
-                        <li>
-                          {t('Qualified recharge')}: {data.rules.currency}{' '}
-                          {data.qualified_amount} · {t('Still required')}:{' '}
-                          {data.remaining_amount}
-                        </li>
-                        <li>
-                          {t('Daily attempts')}:{' '}
-                          {formatNumber(data.rules.daily_attempts, locale)} ·{' '}
-                          {t('Next reset')}: {date(data.account.next_reset_at)}{' '}
-                          ({data.rules.timezone})
-                        </li>
-                        <li>
-                          {t('Qualification expires')}: {date(data.expires_at)}
+                            'Unused chances accumulate and never expire. There is no daily reset.'
+                          )}
                         </li>
                         <li>
                           {t('Activity period')}: {date(data.rules.starts_at)} —{' '}
@@ -301,7 +290,7 @@ function DrawPageContent(props: { userId: number }) {
                         </li>
                         <li>
                           {t(
-                            'Gifts, referral rewards and wallet transfers do not count as recharge. Refunds reduce qualification.'
+                            'Sold recharge codes count at their sale amount. Gifts and wallet rewards do not count. Refunds revoke the corresponding chances.'
                           )}
                         </li>
                         <li>
@@ -350,9 +339,11 @@ function DrawPageContent(props: { userId: number }) {
                               <span className='break-all'>{t(p.name)}</span>
                             </span>
                             <span>
-                              {p.kind === 'credit'
-                                ? quota(p.quota)
-                                : t('No reward')}
+                              {quota(p.quota)} ·{' '}
+                              {new Intl.NumberFormat(locale, {
+                                maximumFractionDigits: 4,
+                              }).format(p.weight / 10000)}
+                              %
                             </span>
                           </li>
                         ))}

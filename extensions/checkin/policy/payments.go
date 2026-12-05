@@ -19,6 +19,11 @@ var (
 	ErrPaymentNotFound = common.NewMessage("Check-in payment was not found")
 )
 
+// PaymentChanged joins the payment/refund transaction after its fact is saved.
+// Installed by the lucky draw extension after its schema migration. The caller
+// already holds the payment settings lock; consumers must preserve that order.
+var PaymentChanged func(*gorm.DB, PaymentRecord) error
+
 // RecordPayment joins a verified top-up completion transaction. Collection is
 // independent of check-in/referral switches and invite relationships.
 func RecordPayment(tx *gorm.DB, userID int, tradeNo, provider string, payment ledger.Payment) error {
@@ -183,6 +188,11 @@ func recordCheckinPayment(db *gorm.DB, userID int, tradeNo, provider, source str
 		if err := tx.Save(&value).Error; err != nil {
 			return err
 		}
+		if PaymentChanged != nil {
+			if err := PaymentChanged(tx, value); err != nil {
+				return err
+			}
+		}
 		if actorID > 0 {
 			detail, err := common.Marshal(value)
 			if err != nil {
@@ -247,7 +257,13 @@ func Refund(db *gorm.DB, provider, reference, totalAmount, currency string) erro
 			return err
 		}
 		record.RefundedAmount, record.UpdatedAt = decimal.Min(total, paid).String(), now
-		return tx.Save(&record).Error
+		if err := tx.Save(&record).Error; err != nil {
+			return err
+		}
+		if PaymentChanged != nil {
+			return PaymentChanged(tx, record)
+		}
+		return nil
 	})
 }
 
@@ -399,6 +415,12 @@ func paymentNetValue(payment PaymentRecord, currency string) (decimal.Decimal, e
 		net = net.Mul(cny)
 	}
 	return net, nil
+}
+
+// PaymentNetValue converts net paid funds using the original payment's rate
+// snapshot. Wallet face value and today's conversion settings are never used.
+func PaymentNetValue(payment PaymentRecord, currency string) (decimal.Decimal, error) {
+	return paymentNetValue(payment, currency)
 }
 
 // paymentDecimal bounds size and precision before arithmetic. Scientific

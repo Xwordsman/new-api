@@ -15,13 +15,14 @@ import (
 	"gorm.io/gorm"
 )
 
-// Public prize data deliberately excludes the administrator's probability weights.
+// Published odds match the exact integer weights used by the draw.
 type publicPrize struct {
-	ID    string `json:"id"`
-	Name  string `json:"name"`
-	Kind  string `json:"kind"`
-	Quota int    `json:"quota"`
-	Color string `json:"color"`
+	Weight int    `json:"weight"`
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Kind   string `json:"kind"`
+	Quota  int    `json:"quota"`
+	Color  string `json:"color"`
 }
 
 type publicRules struct {
@@ -43,7 +44,7 @@ type publicResult struct {
 func publicPrizes(prizes []policy.Prize) []publicPrize {
 	data := make([]publicPrize, 0, len(prizes))
 	for _, prize := range prizes {
-		data = append(data, publicPrize{ID: prize.ID, Name: prize.Name, Kind: prize.Kind, Quota: prize.Quota, Color: prize.Color})
+		data = append(data, publicPrize{ID: prize.ID, Name: prize.Name, Kind: prize.Kind, Quota: prize.Quota, Color: prize.Color, Weight: prize.Weight})
 	}
 	return data
 }
@@ -172,7 +173,11 @@ func paginated(c *gin.Context, query *gorm.DB, rows any) {
 		respond(c, nil, err)
 		return
 	}
-	err = query.Order("created_at DESC, id DESC").Offset((page - 1) * size).Limit(size).Find(rows).Error
+	order := "created_at DESC, id DESC"
+	if _, ok := rows.(*[]policy.ChancePayment); ok {
+		order = "created_at DESC, payment_id DESC"
+	}
+	err = query.Order(order).Offset((page - 1) * size).Limit(size).Find(rows).Error
 	respond(c, gin.H{"items": rows, "total": total, "page": page, "page_size": size}, err)
 }
 
@@ -235,6 +240,14 @@ func accounts(c *gin.Context) {
 	}
 	rows := make([]policy.Account, 0)
 	err = query.Order("user_id DESC").Offset((page - 1) * size).Limit(size).Find(&rows).Error
+	for i := range rows {
+		balance, balanceErr := policy.ChanceBalance(rows[i])
+		if balanceErr != nil {
+			respond(c, nil, balanceErr)
+			return
+		}
+		rows[i].RemainingChances = max(0, balance)
+	}
 	respond(c, gin.H{"items": rows, "total": total, "page": page, "page_size": size}, err)
 }
 
@@ -290,4 +303,31 @@ func winners(c *gin.Context) {
 		data = append(data, map[string]any{"id": row.ID, "participant": "***" + strconv.Itoa(row.ID%10000), "prize_name": row.PrizeName, "quota_awarded": row.QuotaAwarded, "created_at": row.CreatedAt})
 	}
 	respond(c, data, nil)
+}
+
+func chancePayments(c *gin.Context) {
+	rows := make([]policy.ChancePayment, 0)
+	// Payment rows use their immutable payment key instead of a local id.
+	query := model.DB.WithContext(c.Request.Context()).Model(&policy.ChancePayment{})
+	paginated(c, query, &rows)
+}
+
+func adjustments(c *gin.Context) {
+	rows := make([]policy.ChanceAdjustment, 0)
+	paginated(c, model.DB.WithContext(c.Request.Context()).Model(&policy.ChanceAdjustment{}), &rows)
+}
+
+func adjustChances(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	var input struct {
+		RequestKey string `json:"request_key"`
+		Delta      int64  `json:"delta"`
+		Reason     string `json:"reason"`
+	}
+	if err != nil || common.DecodeJson(http.MaxBytesReader(c.Writer, c.Request.Body, 4096), &input) != nil {
+		respond(c, nil, policy.ErrInvalid)
+		return
+	}
+	data, err := policy.AdjustChances(model.DB.WithContext(c.Request.Context()), id, c.GetInt("id"), input.RequestKey, input.Delta, input.Reason)
+	respond(c, data, err)
 }

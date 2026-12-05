@@ -50,35 +50,24 @@ func readState(tx *gorm.DB, userID int, settings Settings, now time.Time) (Accou
 	}
 	local := now.In(location)
 	next := time.Date(local.Year(), local.Month(), local.Day()+1, 0, 0, 0, 0, location).Unix()
-	if now.Unix() >= account.NextResetAt {
-		account.Attempts, account.NextResetAt = 0, next
-	}
 	if now.Unix() >= pool.NextResetAt {
 		pool.DailyQuota, pool.NextResetAt = 0, next
 	}
-	return account, pool, nil
+	balance, err := ChanceBalance(account)
+	account.RemainingChances = max(0, balance)
+	return account, pool, err
 }
 
-func eligibility(tx *gorm.DB, userID int, s Settings, now time.Time, a Account, lock bool) (payments.QualificationSummary, HostUser, error) {
+func eligibility(tx *gorm.DB, userID int, s Settings, now time.Time, a Account, lock bool) (HostUser, error) {
 	var user HostUser
-	summary, err := payments.PaymentSummary(tx, userID, payments.Settings{ThresholdAmount: s.ThresholdAmount, Currency: s.Currency, RechargeMode: s.RechargeMode, LookbackDays: s.LookbackDays, IncludeSubscriptions: s.IncludeSubscriptions, EligibilityDays: s.EligibilityDays, RenewOnRecharge: s.RenewOnRecharge, Timezone: s.Timezone}, now)
-	if err != nil {
-		return summary, user, err
-	}
 	if !s.Enabled {
-		return summary, user, ErrDisabled
+		return user, ErrDisabled
 	}
 	if now.Unix() < s.StartsAt || (s.EndsAt > 0 && now.Unix() >= s.EndsAt) {
-		return summary, user, ErrSchedule
-	}
-	if !summary.Eligible {
-		if summary.ExpiresAt > 0 && now.Unix() >= summary.ExpiresAt {
-			return summary, user, ErrExpired
-		}
-		return summary, user, ErrPayment
+		return user, ErrSchedule
 	}
 	if a.State == "paused" {
-		return summary, user, ErrPaused
+		return user, ErrPaused
 	}
 	query := tx
 	if lock && tx.Dialector.Name() != "sqlite" {
@@ -90,31 +79,38 @@ func eligibility(tx *gorm.DB, userID int, s Settings, now time.Time, a Account, 
 		var risk payments.RegistrationAccount
 		err := query.Where("user_id = ?", userID).Take(&risk).Error
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-			return summary, user, err
+			return user, err
 		}
 		if err == nil && risk.State != "active" {
-			return summary, user, ErrRisk
+			return user, ErrRisk
 		}
 	}
 	if err := query.Where("id = ?", userID).Take(&user).Error; errors.Is(err, gorm.ErrRecordNotFound) {
-		return summary, user, ErrAccount
+		return user, ErrAccount
 	} else if err != nil {
-		return summary, user, err
+		return user, err
 	}
 	if user.Status != common.UserStatusEnabled {
-		return summary, user, ErrAccount
+		return user, ErrAccount
 	}
 	if s.AllowedGroups != "" && !slices.Contains(strings.Split(s.AllowedGroups, ","), user.Group) {
-		return summary, user, ErrGroup
+		return user, ErrGroup
 	}
-	return summary, user, nil
+	return user, nil
 }
 
 // Every live prize must be payable before selecting a random number. Exhaustion
 // pauses the unchanged distribution rather than changing a winner or rerolling.
 func preflight(tx *gorm.DB, s Settings, a Account, pool Pool, user HostUser) error {
-	if a.Attempts >= s.DailyAttempts {
+	balance, err := ChanceBalance(a)
+	if err != nil {
+		return err
+	}
+	if balance <= 0 {
 		return ErrAttempts
+	}
+	if a.SpentChances >= maxChances {
+		return ErrUnavailable
 	}
 	for _, prize := range s.Prizes {
 		if prize.Weight == 0 {
@@ -157,12 +153,23 @@ func Dashboard(db *gorm.DB, userID int, now time.Time) (DashboardData, error) {
 		if err != nil {
 			return err
 		}
-		summary, user, eligibilityErr := eligibility(tx, userID, s, now, a, false)
+		user, eligibilityErr := eligibility(tx, userID, s, now, a, false)
 		data.Rules, data.Account = s, a
-		data.QualifiedAmount, data.ExpiresAt = summary.QualifiedAmount.String(), summary.ExpiresAt
+		units := a.EarnedUnits
+		if units == "" {
+			units = "0"
+		}
+		earned, ok := new(big.Rat).SetString(units)
+		if !ok {
+			return ErrUnavailable
+		}
+		whole := new(big.Int).Quo(earned.Num(), earned.Denom())
+		fraction := new(big.Rat).Sub(earned, new(big.Rat).SetInt(whole))
+		progress, _ := decimal.NewFromString(fraction.FloatString(12))
 		threshold, _ := decimal.NewFromString(s.ThresholdAmount)
-		data.RemainingAmount = decimal.Max(decimal.Zero, threshold.Sub(summary.QualifiedAmount)).String()
-		data.RemainingAttempts = max(0, s.DailyAttempts-a.Attempts)
+		data.QualifiedAmount = threshold.Mul(progress).String()
+		data.RemainingAmount = threshold.Mul(decimal.NewFromInt(1).Sub(progress)).String()
+		data.RemainingAttempts = int(a.RemainingChances)
 		data.VerificationRequired = s.RequireTurnstile || common.TurnstileCheckEnabled
 		if eligibilityErr == nil {
 			eligibilityErr = preflight(tx, s, a, pool, user)
@@ -219,7 +226,7 @@ func Draw(db *gorm.DB, userID int, key string, version int, now time.Time, verif
 		if err != nil {
 			return err
 		}
-		_, user, err := eligibility(tx, userID, s, now, a, true)
+		user, err := eligibility(tx, userID, s, now, a, true)
 		if err != nil {
 			return err
 		}
@@ -258,7 +265,7 @@ func Draw(db *gorm.DB, userID int, key string, version int, now time.Time, verif
 		if err := tx.Model(&stock).UpdateColumn("awarded", gorm.Expr("awarded + 1")).Error; err != nil {
 			return err
 		}
-		a.Attempts++
+		a.SpentChances++
 		a.TotalDraws++
 		a.TotalQuota += prize.Quota
 		pool.DailyQuota += prize.Quota
@@ -310,6 +317,14 @@ func UpdateAccount(db *gorm.DB, userID, actor int, state, reason string) (Accoun
 		} else if err != nil {
 			return err
 		}
+		balance, err := ChanceBalance(account)
+		if err != nil {
+			return err
+		}
+		if state == "active" && balance < 0 {
+			return ErrAttempts
+		}
+		account.RemainingChances = max(0, balance)
 		account.State, account.Reason, account.UpdatedBy, account.UpdatedAt = state, reason, actor, time.Now().Unix()
 		if err := tx.Save(&account).Error; err != nil {
 			return err

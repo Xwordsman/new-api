@@ -70,3 +70,16 @@ export async function reviewDrawAccount(input: {
   return requireServerSuccess(response.data).data
 }
 type DrawAccountResult = { user_id: number }
+
+export async function adjustDrawChances(input: {
+  user_id: number
+  delta: number
+  reason: string
+  request_key: string
+}) {
+  const response = await api.post<Envelope<DrawAccountResult>>(
+    `${base}/accounts/${input.user_id}/chances`,
+    input
+  )
+  return requireServerSuccess(response.data).data
+}

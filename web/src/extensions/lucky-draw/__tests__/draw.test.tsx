@@ -37,6 +37,7 @@ import i18next from 'i18next'
 import { toast } from 'sonner'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
+import zh from '@/i18n/locales/zh.json'
 import { api } from '@/lib/api'
 import { createAppQueryClient } from '@/lib/query-client'
 import { useAuthStore } from '@/stores/auth-store'
@@ -45,6 +46,8 @@ import {
   useSystemConfigStore,
 } from '@/stores/system-config-store'
 
+import { DrawAdminLedgers } from '../components/admin-ledgers'
+import { ChanceAdjustmentDialog } from '../components/chance-adjustment-dialog'
 import { DrawSettingsForm } from '../components/settings-form'
 import { useDrawStore } from '../draw-store'
 import { LuckyDrawPage } from '../index'
@@ -58,14 +61,15 @@ const initialConfig = useSystemConfigStore.getState()
 const settings: DrawSettings = {
   version: 3,
   enabled: true,
-  threshold_amount: '100',
+  cutover_at: 1794400000,
+  threshold_amount: '50',
   currency: 'CNY',
   recharge_mode: 'lifetime',
   lookback_days: 30,
   include_subscriptions: false,
   eligibility_days: 0,
   renew_on_recharge: true,
-  daily_attempts: 1,
+  daily_attempts: 0,
   timezone: 'Asia/Shanghai',
   starts_at: 0,
   ends_at: 0,
@@ -79,9 +83,9 @@ const settings: DrawSettings = {
   prizes: [
     {
       id: 'a',
-      name: 'Better luck next time',
-      kind: 'none',
-      quota: 0,
+      name: 'First prize',
+      kind: 'credit',
+      quota: 500000,
       weight: 500000,
       stock: 0,
       color: '#64748b',
@@ -144,13 +148,16 @@ beforeEach(() => {
   dashboard = {
     rules: {
       ...structuredClone(settings),
-      prizes: settings.prizes.map(({ id, name, kind, quota, color }) => ({
-        id,
-        name,
-        kind,
-        quota,
-        color,
-      })),
+      prizes: settings.prizes.map(
+        ({ id, name, kind, quota, color, weight }) => ({
+          id,
+          name,
+          kind,
+          quota,
+          color,
+          weight,
+        })
+      ),
     },
     account: {
       user_id: 7,
@@ -159,6 +166,9 @@ beforeEach(() => {
       updated_by: 0,
       updated_at: 0,
       attempts: 0,
+      remaining_chances: 1,
+      manual_chances: 0,
+      spent_chances: 0,
       next_reset_at: 1794499200,
       total_draws: 0,
       total_quota: 0,
@@ -222,6 +232,7 @@ afterEach(async () => {
   delete window.turnstile
   vi.restoreAllMocks()
   await i18next.changeLanguage('en')
+  i18next.removeResourceBundle('zhCN', 'translation')
   localStorage.clear()
 })
 
@@ -260,23 +271,32 @@ test('mounting never submits a draw, and disabled activities hide the draw butto
   expect(api.post).not.toHaveBeenCalled()
 })
 
-test('insufficient recharge blocks drawing and shows the server reason', async () => {
+test('no remaining chances blocks drawing and translates the server reason', async () => {
+  i18next.addResourceBundle('zhCN', 'translation', zh.translation)
   dashboard.drawable = false
-  dashboard.reason = 'Lucky draw recharge requirement has not been met'
+  dashboard.reason = 'No lucky draw chances remain'
+  dashboard.remaining_attempts = 0
+  dashboard.account.remaining_chances = 0
   dashboard.qualified_amount = '20'
-  dashboard.remaining_amount = '80'
+  dashboard.remaining_amount = '30'
   await renderDraw()
   expect(await screen.findByRole('button', { name: 'Draw now' })).toBeDisabled()
   expect(screen.getByText(dashboard.reason)).toHaveAttribute('role', 'status')
+  await act(() => i18next.changeLanguage('zhCN'))
+  expect(screen.getByText('没有剩余抽奖次数')).toHaveAttribute('role', 'status')
   expect(api.post).not.toHaveBeenCalled()
 })
 
-test('the user prize pool shows prizes and rewards without probabilities when the language changes', async () => {
+test('the user prize pool shows exact odds and accumulated chances when the language changes', async () => {
   await renderDraw()
   await screen.findByRole('button', { name: 'Draw now' })
   for (const language of ['en', 'zhCN']) {
     await act(() => i18next.changeLanguage(language))
-    expect(screen.queryAllByText((text) => text.includes('%'))).toHaveLength(0)
+    expect(screen.queryAllByText((text) => text.includes('%'))).toHaveLength(6)
+    expect(screen.getByText(i18next.t('Available draw chances'))).toBeVisible()
+    expect(
+      screen.queryByText(i18next.t('Attempts remaining today'))
+    ).not.toBeInTheDocument()
     expect(
       screen.queryByText(
         i18next.t(
@@ -290,8 +310,12 @@ test('the user prize pool shows prizes and rewards without probabilities when th
     for (const prize of settings.prizes) {
       expect(within(prizes).getByText(i18next.t(prize.name))).toBeVisible()
     }
-    expect(within(prizes).getByText(i18next.t('No reward'))).toBeVisible()
-    expect(within(prizes).getByText('$0.01')).toBeVisible()
+    expect(
+      within(prizes).queryByText(i18next.t('No reward'))
+    ).not.toBeInTheDocument()
+    expect(
+      within(prizes).getByText((text) => text.endsWith(' · 30%'))
+    ).toBeVisible()
   }
 })
 
@@ -435,7 +459,7 @@ test('settings preserve unsaved edits when refreshed and submit a precise probab
     </QueryClientProvider>
   )
   const threshold = screen.getByRole('textbox', {
-    name: 'Recharge requirement',
+    name: 'Recharge amount per chance',
   })
   await user.clear(threshold)
   await user.type(threshold, '200')
@@ -465,7 +489,7 @@ test('settings preserve unsaved edits when refreshed and submit a precise probab
   )
 })
 
-test('settings reject incomplete odds, invalid groups and a no-win-only pool', () => {
+test('settings reject incomplete odds, invalid groups, zero thresholds and no-win prizes', () => {
   expect(drawSettingsSchema.safeParse(settings).success).toBe(true)
   const badOdds = structuredClone(settings)
   badOdds.prizes[0].weight -= 1
@@ -481,6 +505,11 @@ test('settings reject incomplete odds, invalid groups and a no-win-only pool', (
     p.weight = 0
   })
   empty.prizes[0].weight = 1000000
+  empty.prizes[0].kind = 'none'
+  empty.prizes[0].quota = 0
+  expect(
+    drawSettingsSchema.safeParse({ ...settings, threshold_amount: '0' }).success
+  ).toBe(false)
   expect(drawSettingsSchema.safeParse(empty).success).toBe(false)
 })
 
@@ -494,4 +523,56 @@ test('an incomplete probability total displays its exact value and disables savi
   )
   expect(screen.getByText('Total probability: 99.9999%')).toBeVisible()
   expect(screen.getByRole('button', { name: 'Save settings' })).toBeDisabled()
+})
+
+test('admin records switch between recharge, account and adjustment tables', async () => {
+  const user = userEvent.setup()
+  render(
+    <QueryClientProvider client={client}>
+      <DrawAdminLedgers />
+    </QueryClientProvider>
+  )
+  const payments = screen.getByRole('tab', { name: 'Recharge chances' })
+  await user.click(payments)
+  expect(payments).toHaveAttribute('aria-selected', 'true')
+  await waitFor(() =>
+    expect(api.get).toHaveBeenCalledWith(
+      '/api/extensions/lucky-draw/chance-payments',
+      { params: { p: 1, page_size: 10 } }
+    )
+  )
+  await user.click(screen.getByRole('tab', { name: 'Chance adjustments' }))
+  await waitFor(() =>
+    expect(api.get).toHaveBeenCalledWith(
+      '/api/extensions/lucky-draw/adjustments',
+      { params: { p: 1, page_size: 10 } }
+    )
+  )
+})
+
+test('manual chance adjustment requires a reason and retries the same request after network failure', async () => {
+  const user = userEvent.setup()
+  const close = vi.fn()
+  vi.mocked(api.post).mockRejectedValueOnce(new Error('Network unavailable'))
+  render(
+    <QueryClientProvider client={client}>
+      <ChanceAdjustmentDialog userId={7} onClose={close} />
+    </QueryClientProvider>
+  )
+  await user.click(screen.getByRole('button', { name: 'Confirm' }))
+  expect(api.post).not.toHaveBeenCalled()
+  await user.type(
+    screen.getByRole('textbox', { name: 'Reason' }),
+    'Refund correction'
+  )
+  await user.click(screen.getByRole('button', { name: 'Confirm' }))
+  const retry = await screen.findByRole('button', { name: 'Retry' })
+  expect(screen.getByRole('textbox', { name: 'Reason' })).toBeDisabled()
+  const request = vi.mocked(api.post).mock.calls[0][1]
+  await user.click(retry)
+  await waitFor(() => expect(close).toHaveBeenCalledOnce())
+  expect(vi.mocked(api.post).mock.calls[1]).toEqual([
+    '/api/extensions/lucky-draw/accounts/7/chances',
+    request,
+  ])
 })

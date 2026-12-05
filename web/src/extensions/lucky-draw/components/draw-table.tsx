@@ -33,7 +33,13 @@ import { LoadingState } from '@/components/loading-state'
 import { DRAW_QUERY_KEY, getDrawData } from '../api'
 
 export function DrawTable<T>(props: {
-  resource: 'history' | 'records' | 'accounts' | 'audit'
+  resource:
+    | 'history'
+    | 'records'
+    | 'accounts'
+    | 'audit'
+    | 'chance-payments'
+    | 'adjustments'
   userId?: number
   columns: StaticDataTableColumn<T>[]
   getRowKey: (row: T) => number

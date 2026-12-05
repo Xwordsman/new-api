@@ -97,19 +97,6 @@ export function DrawSettingsForm(props: {
   })
   const numberFields = [
     {
-      name: 'lookback_days',
-      label: 'Recharge lookback days',
-      min: 1,
-      max: 3650,
-    },
-    {
-      name: 'eligibility_days',
-      label: 'Qualification duration (days, 0 = unlimited)',
-      min: 0,
-      max: 3650,
-    },
-    { name: 'daily_attempts', label: 'Daily attempts', min: 1, max: 100 },
-    {
       name: 'daily_budget_quota',
       label: 'Daily prize budget',
       money: true,
@@ -131,7 +118,6 @@ export function DrawSettingsForm(props: {
   const switches = [
     { name: 'enabled', label: 'Enable lucky draw' },
     { name: 'include_subscriptions', label: 'Include subscription payments' },
-    { name: 'renew_on_recharge', label: 'Renew qualification after recharge' },
     {
       name: 'follow_registration_risk',
       label: 'Follow registration risk review',
@@ -148,7 +134,7 @@ export function DrawSettingsForm(props: {
         <fieldset disabled={save.isPending} className='min-w-0 space-y-5'>
           <Card data-card-hover='false'>
             <CardHeader>
-              <CardTitle>{t('Qualification and limits')}</CardTitle>
+              <CardTitle>{t('Recharge chances')}</CardTitle>
             </CardHeader>
             <CardContent className='space-y-5'>
               <div className='grid gap-4 md:grid-cols-2 xl:grid-cols-3'>
@@ -178,7 +164,7 @@ export function DrawSettingsForm(props: {
                   name='threshold_amount'
                   render={({ field }) => (
                     <FormItem>
-                      <FormLabel>{t('Recharge requirement')}</FormLabel>
+                      <FormLabel>{t('Recharge amount per chance')}</FormLabel>
                       <FormControl>
                         <Input {...field} inputMode='decimal' />
                       </FormControl>
@@ -206,26 +192,6 @@ export function DrawSettingsForm(props: {
                     </FormItem>
                   )}
                 />
-                <FormField
-                  control={form.control}
-                  name='recharge_mode'
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>{t('Recharge calculation')}</FormLabel>
-                      <FormControl>
-                        <NativeSelect {...field} className='w-full'>
-                          <NativeSelectOption value='lifetime'>
-                            {t('Lifetime recharge')}
-                          </NativeSelectOption>
-                          <NativeSelectOption value='rolling'>
-                            {t('Recent recharge')}
-                          </NativeSelectOption>
-                        </NativeSelect>
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
                 {numberFields.map((s) => (
                   <FormField
                     key={s.name}
@@ -244,7 +210,6 @@ export function DrawSettingsForm(props: {
                               {...field}
                               type='number'
                               min={s.min}
-                              max={'max' in s ? s.max : undefined}
                               step={money ? 1 / unit : 1}
                               value={money ? field.value / unit : field.value}
                               onChange={(e) =>
@@ -267,7 +232,7 @@ export function DrawSettingsForm(props: {
                   name='timezone'
                   render={({ field }) => (
                     <FormItem>
-                      <FormLabel>{t('Reset time zone')}</FormLabel>
+                      <FormLabel>{t('Budget reset time zone')}</FormLabel>
                       <FormControl>
                         <Input {...field} placeholder='Asia/Shanghai' />
                       </FormControl>
@@ -340,12 +305,12 @@ export function DrawSettingsForm(props: {
               </div>
               <p className='text-muted-foreground text-sm'>
                 {t(
-                  'Zero budgets mean unlimited. Rewards are wallet credits in USD. Payment conversion uses the verified payment ledger shared with check-in.'
+                  'Each full recharge threshold earns one chance. Partial payments accumulate, unused chances never expire, and sold codes use their sale amount. Gifts do not count.'
                 )}
               </p>
               <p className='text-muted-foreground text-sm'>
                 {t(
-                  'Turnstile uses the site configuration. Enabling it without valid site keys pauses drawing.'
+                  'Only payments received while the activity is enabled count. Historical payments are excluded. Changing the threshold preserves earned chances and fractional progress.'
                 )}
               </p>
               {tooSmall && (
@@ -388,7 +353,7 @@ export function DrawSettingsForm(props: {
               </div>
               <p className='text-muted-foreground text-sm'>
                 {t(
-                  'Keep 6 to 8 prizes. Probabilities support four decimal places and must total 100%. Stock is lifetime inventory; editing or reordering never resets awards.'
+                  'Every draw wins wallet credit. Probabilities must total 100%. Zero stock or budget means unlimited; insufficient stock or budget pauses drawing without consuming chances.'
                 )}
               </p>
               {fields.fields.map((item, index) => (
@@ -451,36 +416,6 @@ export function DrawSettingsForm(props: {
                         </FormItem>
                       )}
                     />
-                    <FormField
-                      control={form.control}
-                      name={`prizes.${index}.kind`}
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormLabel>{t('Prize type')}</FormLabel>
-                          <FormControl>
-                            <NativeSelect
-                              {...field}
-                              className='w-full'
-                              onChange={(e) => {
-                                field.onChange(e)
-                                if (e.target.value === 'none') {
-                                  form.setValue(`prizes.${index}.quota`, 0)
-                                  form.setValue(`prizes.${index}.stock`, 0)
-                                }
-                              }}
-                            >
-                              <NativeSelectOption value='credit'>
-                                {t('Wallet credit')}
-                              </NativeSelectOption>
-                              <NativeSelectOption value='none'>
-                                {t('No reward')}
-                              </NativeSelectOption>
-                            </NativeSelect>
-                          </FormControl>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
                     {(
                       [
                         {
@@ -520,10 +455,6 @@ export function DrawSettingsForm(props: {
                                 min={0}
                                 max={s.max}
                                 step={1 / s.factor}
-                                disabled={
-                                  s.name !== 'weight' &&
-                                  prizes[index]?.kind === 'none'
-                                }
                                 value={field.value / s.factor}
                                 onChange={(e) =>
                                   field.onChange(

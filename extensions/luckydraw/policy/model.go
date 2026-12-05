@@ -17,6 +17,9 @@ type Prize struct {
 type Settings struct {
 	ID                     int     `json:"-" gorm:"primaryKey;autoIncrement:false"`
 	Version                int     `json:"version"`
+	SchemeVersion          int     `json:"-"`
+	CutoverPaymentID       int     `json:"-"`
+	CutoverAt              int64   `json:"cutover_at"`
 	Enabled                bool    `json:"enabled"`
 	ThresholdAmount        string  `json:"threshold_amount" gorm:"type:varchar(48)"`
 	Currency               string  `json:"currency" gorm:"type:varchar(8)"`
@@ -43,18 +46,40 @@ type Settings struct {
 func (Settings) TableName() string { return "extension_lucky_draw_settings" }
 
 type Account struct {
-	UserID      int    `json:"user_id" gorm:"primaryKey;autoIncrement:false"`
-	State       string `json:"state" gorm:"type:varchar(16)"`
-	Reason      string `json:"reason" gorm:"type:varchar(500)"`
-	UpdatedBy   int    `json:"updated_by"`
-	UpdatedAt   int64  `json:"updated_at"`
-	Attempts    int    `json:"attempts"`
-	NextResetAt int64  `json:"next_reset_at"`
-	TotalDraws  int64  `json:"total_draws"`
-	TotalQuota  int    `json:"total_quota"`
+	UserID           int    `json:"user_id" gorm:"primaryKey;autoIncrement:false"`
+	State            string `json:"state" gorm:"type:varchar(16)"`
+	Reason           string `json:"reason" gorm:"type:varchar(500)"`
+	UpdatedBy        int    `json:"updated_by"`
+	UpdatedAt        int64  `json:"updated_at"`
+	Attempts         int    `json:"attempts"`
+	NextResetAt      int64  `json:"next_reset_at"`
+	TotalDraws       int64  `json:"total_draws"`
+	TotalQuota       int    `json:"total_quota"`
+	EarnedUnits      string `json:"-" gorm:"type:text"` // Exact rational, including partial progress.
+	ManualChances    int64  `json:"manual_chances"`
+	SpentChances     int64  `json:"spent_chances"`
+	RemainingChances int64  `json:"remaining_chances" gorm:"-"`
 }
 
 func (Account) TableName() string { return "extension_lucky_draw_accounts" }
+
+// One immutable earning rule per payment. Refunds only revise its net units;
+// retries, later configuration changes and activity toggles cannot reprice it.
+type ChancePayment struct {
+	PaymentID       int    `json:"payment_id" gorm:"primaryKey;autoIncrement:false"`
+	UserID          int    `json:"user_id" gorm:"index"`
+	TradeNo         string `json:"trade_no" gorm:"type:varchar(191)"`
+	Included        bool   `json:"included"`
+	ThresholdAmount string `json:"threshold_amount" gorm:"type:varchar(48)"`
+	Currency        string `json:"currency" gorm:"type:varchar(8)"`
+	Units           string `json:"-" gorm:"type:text"`
+	NetAmount       string `json:"net_amount" gorm:"type:varchar(80)"`
+	SettingsVersion int    `json:"settings_version"`
+	CreatedAt       int64  `json:"created_at"`
+	UpdatedAt       int64  `json:"updated_at"`
+}
+
+func (ChancePayment) TableName() string { return "extension_lucky_draw_payments" }
 
 type Pool struct {
 	ID          int   `json:"-" gorm:"primaryKey;autoIncrement:false"`

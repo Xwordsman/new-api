@@ -65,6 +65,8 @@ func openLuckyDB(t *testing.T, migrateExtension bool) *gorm.DB {
 	oldReferral, oldRegistration := model.ReferralPaymentHook, model.RegistrationPaymentHook
 	oldPayment, oldSubscription, oldRefund := model.CheckinPaymentHook, model.CheckinSubscriptionPaymentHook, model.CheckinRefundHook
 	oldRedemption := model.CheckinRedemptionPaymentHook
+	oldChanged := payments.PaymentChanged
+	payments.PaymentChanged = nil
 	common.OptionMapRWMutex.Lock()
 	oldOptions := common.OptionMap
 	common.OptionMap = map[string]string{}
@@ -89,6 +91,7 @@ func openLuckyDB(t *testing.T, migrateExtension bool) *gorm.DB {
 		model.ReferralPaymentHook, model.RegistrationPaymentHook = oldReferral, oldRegistration
 		model.CheckinPaymentHook, model.CheckinSubscriptionPaymentHook, model.CheckinRefundHook = oldPayment, oldSubscription, oldRefund
 		model.CheckinRedemptionPaymentHook = oldRedemption
+		payments.PaymentChanged = oldChanged
 		common.OptionMapRWMutex.Lock()
 		common.OptionMap = oldOptions
 		common.OptionMapRWMutex.Unlock()
@@ -119,7 +122,7 @@ func openLuckyDB(t *testing.T, migrateExtension bool) *gorm.DB {
 	t.Logf("database: %s %s", dialect, version)
 
 	tables := []any{
-		&policy.Settings{}, &policy.Account{}, &policy.Pool{}, &policy.Stock{}, &policy.Record{}, &policy.Audit{},
+		&policy.ChancePayment{}, &policy.ChanceAdjustment{}, &policy.Settings{}, &policy.Account{}, &policy.Pool{}, &policy.Stock{}, &policy.Record{}, &policy.Audit{},
 		&payments.PaymentRefund{}, &payments.PaymentRecord{}, &payments.Audit{}, &payments.Account{}, &payments.Settings{},
 		&model.Checkin{}, &guard.Account{}, &model.UserSession{}, &model.UserAccessToken{},
 		&model.UserSubscription{}, &model.SubscriptionPlan{}, &model.SubscriptionOrder{}, &model.TopUp{},
@@ -159,7 +162,7 @@ func luckySettings(t *testing.T, db *gorm.DB, edit func(*policy.Settings)) polic
 }
 
 func payable(s *policy.Settings) {
-	s.Enabled, s.ThresholdAmount, s.Timezone = true, "0", "UTC"
+	s.Enabled, s.ThresholdAmount, s.Timezone = true, "50", "UTC"
 	for i := range s.Prizes {
 		s.Prizes[i].Weight = 0
 	}
@@ -170,7 +173,7 @@ func TestLuckyExactOddsAndValidation(t *testing.T) {
 	s, err := policy.DefaultSettings()
 	require.NoError(t, err)
 	require.NoError(t, policy.ValidateSettings(s))
-	for _, tc := range []struct{ n, index int }{{0, 0}, {499999, 0}, {500000, 1}, {799999, 1}, {800000, 2}, {999999, 5}} {
+	for _, tc := range []struct{ n, index int }{{0, 0}, {699999, 0}, {700000, 1}, {899999, 1}, {900000, 2}, {999999, 5}} {
 		p, err := policy.SelectPrize(s.Prizes, tc.n)
 		require.NoError(t, err)
 		assert.Equal(t, s.Prizes[tc.index].ID, p.ID)
@@ -187,17 +190,12 @@ func TestLuckyExactOddsAndValidation(t *testing.T) {
 		{"duplicate", func(s *policy.Settings) { s.Prizes[1].ID = s.Prizes[0].ID }},
 		{"case-insensitive stock identity", func(s *policy.Settings) { s.Prizes[1].ID = strings.ToUpper(s.Prizes[0].ID) }},
 		{"negative", func(s *policy.Settings) { s.Prizes[1].Quota = -1 }},
-		{"fake no-win", func(s *policy.Settings) { s.Prizes[0].Quota = 1 }},
+		{"no-win", func(s *policy.Settings) { s.Prizes[0].Kind = "none"; s.Prizes[0].Quota = 0 }},
 		{"excess quota", func(s *policy.Settings) { s.Prizes[1].Quota = common.MaxWalletQuota + 1 }},
 		{"unsafe group", func(s *policy.Settings) { s.AllowedGroups = "default, other" }},
 		{"schedule", func(s *policy.Settings) { s.StartsAt, s.EndsAt = 100, 99 }},
 		{"timezone", func(s *policy.Settings) { s.Timezone = "Local" }},
-		{"no real prize", func(s *policy.Settings) {
-			for i := range s.Prizes {
-				s.Prizes[i].Weight = 0
-			}
-			s.Prizes[0].Weight = policy.ProbabilityTotal
-		}},
+		{"zero threshold", func(s *policy.Settings) { s.ThresholdAmount = "0" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			candidate, _ := policy.DefaultSettings()
@@ -244,6 +242,7 @@ func TestLuckyMigrationPreservesExistingAndAwardedData(t *testing.T) {
 				user = luckyUser(t, db, common.RoleCommonUser)
 			}
 			s = luckySettings(t, db, payable)
+			giveChances(t, db, user.Id, 1)
 			result, err := policy.Draw(db, user.Id, "migration-request-01", s.Version, time.Now(), false)
 			require.NoError(t, err)
 			for range 2 {
@@ -267,12 +266,14 @@ func TestLuckyMigrationPreservesExistingAndAwardedData(t *testing.T) {
 	}
 }
 
-func TestLuckyConcurrentIdempotencyAndDailyLimits(t *testing.T) {
+func TestLuckyConcurrentIdempotencyAndAccumulatedLimits(t *testing.T) {
 	db := openLuckyDB(t, true)
 	user := luckyUser(t, db, common.RoleCommonUser)
 	other := luckyUser(t, db, common.RoleCommonUser)
 	s := luckySettings(t, db, payable)
-	now := time.Date(2026, 1, 15, 23, 59, 0, 0, time.UTC)
+	now := time.Now()
+	giveChances(t, db, user.Id, 1)
+	giveChances(t, db, other.Id, 1)
 	var wg sync.WaitGroup
 	results := make([]*policy.Result, 4)
 	errs := make([]error, 4)
@@ -308,12 +309,12 @@ func TestLuckyConcurrentIdempotencyAndDailyLimits(t *testing.T) {
 	s = luckySettings(t, db, func(s *policy.Settings) { s.Enabled = true; s.Timezone = "America/Los_Angeles" })
 	_, err = policy.Draw(db, user.Id, "timezone-request01", s.Version, now, false)
 	assert.ErrorIs(t, err, policy.ErrAttempts)
-	_, err = policy.Draw(db, user.Id, "next-day-request01", s.Version, now.Add(time.Minute), false)
-	require.NoError(t, err, "zone edits cannot reset attempts before the previously promised reset time")
+	_, err = policy.Draw(db, user.Id, "next-day-request01", s.Version, now.Add(30*24*time.Hour), false)
+	assert.ErrorIs(t, err, policy.ErrAttempts)
 	var wallet model.User
 	require.NoError(t, db.First(&wallet, user.Id).Error)
-	assert.Equal(t, 300, wallet.Quota)
-	// Multiple distinct requests compete for one remaining daily slot.
+	assert.Equal(t, 100, wallet.Quota)
+	// Multiple distinct requests compete for one accumulated chance.
 	for i := range results {
 		wg.Go(func() {
 			results[i], errs[i] = policy.Draw(db, other.Id, fmt.Sprintf("distinct-key-%016d", i), s.Version, now, false)
@@ -350,6 +351,7 @@ func TestLuckyExhaustionNeverConsumesAnAttemptOrChangesOdds(t *testing.T) {
 			// Reset the shared activity pool between independent cases.
 			require.NoError(t, db.Session(&gorm.Session{AllowGlobalUpdate: true}).Delete(&policy.Stock{}).Error)
 			require.NoError(t, db.Model(&policy.Pool{}).Where("id = ?", 1).Updates(map[string]any{"total_quota": 0, "daily_quota": 0}).Error)
+			giveChances(t, db, user.Id, 3)
 			s := luckySettings(t, db, func(s *policy.Settings) {
 				payable(s)
 				s.DailyAttempts = 3
@@ -363,12 +365,12 @@ func TestLuckyExhaustionNeverConsumesAnAttemptOrChangesOdds(t *testing.T) {
 				require.NoError(t, db.Model(&model.User{}).Where("id = ?", user.Id).UpdateColumn("quota", common.MaxWalletQuota-50).Error)
 			}
 			// Even a one-in-a-million credit prize must remain fully payable.
-			s = luckySettings(t, db, func(s *policy.Settings) { s.Prizes[0].Weight = 999999; s.Prizes[1].Weight = 1 })
+			s = luckySettings(t, db, func(s *policy.Settings) { s.Prizes[0].Weight = 999999; s.Prizes[0].Quota = 1; s.Prizes[1].Weight = 1 })
 			_, err = policy.Draw(db, user.Id, "second-request-001", s.Version, now, false)
 			assert.ErrorIs(t, err, tc.want)
 			var account policy.Account
 			require.NoError(t, db.First(&account, "user_id = ?", user.Id).Error)
-			assert.Equal(t, 1, account.Attempts)
+			assert.EqualValues(t, 1, account.SpentChances)
 			assert.Equal(t, 100, account.TotalQuota)
 			var count int64
 			require.NoError(t, db.Model(&policy.Record{}).Where("user_id = ?", user.Id).Count(&count).Error)
@@ -383,33 +385,11 @@ func TestLuckyExhaustionNeverConsumesAnAttemptOrChangesOdds(t *testing.T) {
 func TestLuckyPaymentQualificationRefundsAndAccessRules(t *testing.T) {
 	db := openLuckyDB(t, true)
 	user := luckyUser(t, db, common.RoleCommonUser)
-	now := time.Date(2026, 1, 15, 12, 0, 0, 0, time.UTC)
-	s := luckySettings(t, db, func(s *policy.Settings) { payable(s); s.ThresholdAmount = "100"; s.DailyAttempts = 100 })
-	require.NoError(t, db.Model(&user).UpdateColumn("quota", 50000).Error)
+	now := time.Now()
+	s := luckySettings(t, db, payable)
 	_, err := policy.Draw(db, user.Id, "gift-not-payment01", s.Version, now, false)
-	assert.ErrorIs(t, err, policy.ErrPayment)
-	require.NoError(t, payments.RecordPayment(db, user.Id, "real-payment", "epay", ledger.Payment{Amount: "100", Currency: "CNY", PaidAt: now.Add(-48 * time.Hour).Unix()}))
-	_, err = policy.Draw(db, user.Id, "real-payment-draw01", s.Version, now, false)
-	require.NoError(t, err)
-	require.NoError(t, payments.RefundPayment(db, "real-payment", "1", "verified refund", 1))
-	_, err = policy.Draw(db, user.Id, "refund-rejected-01", s.Version, now, false)
-	assert.ErrorIs(t, err, policy.ErrPayment)
-	require.NoError(t, payments.RecordSubscriptionPayment(db, user.Id, "subscription", "stripe", ledger.Payment{Amount: "1", Currency: "CNY", PaidAt: now.Add(-24 * time.Hour).Unix()}))
-	_, err = policy.Draw(db, user.Id, "subscription-off01", s.Version, now, false)
-	assert.ErrorIs(t, err, policy.ErrPayment)
-	s = luckySettings(t, db, func(s *policy.Settings) { s.IncludeSubscriptions = true })
-	_, err = policy.Draw(db, user.Id, "subscription-on001", s.Version, now, false)
-	require.NoError(t, err)
-	s = luckySettings(t, db, func(s *policy.Settings) { s.RechargeMode = "rolling"; s.LookbackDays = 1 })
-	_, err = policy.Draw(db, user.Id, "rolling-rejected01", s.Version, now, false)
-	assert.ErrorIs(t, err, policy.ErrPayment)
-	s = luckySettings(t, db, func(s *policy.Settings) {
-		s.RechargeMode = "lifetime"
-		s.EligibilityDays = 1
-		s.RenewOnRecharge = false
-	})
-	_, err = policy.Draw(db, user.Id, "expired-request001", s.Version, now, false)
-	assert.ErrorIs(t, err, policy.ErrExpired)
+	assert.ErrorIs(t, err, policy.ErrAttempts)
+	giveChances(t, db, user.Id, 5)
 	s = luckySettings(t, db, func(s *policy.Settings) { s.EligibilityDays = 0; s.AllowedGroups = "vip" })
 	_, err = policy.Draw(db, user.Id, "wrong-group-key001", s.Version, now, false)
 	assert.ErrorIs(t, err, policy.ErrGroup)
@@ -460,6 +440,7 @@ func TestLuckyHTTPAuthorityHistoryIsolationAndReplay(t *testing.T) {
 	root := luckyUser(t, db, common.RoleRootUser)
 	user := luckyUser(t, db, common.RoleCommonUser)
 	other := luckyUser(t, db, common.RoleCommonUser)
+	giveChances(t, db, user.Id, 1)
 	rootToken, token, otherToken := luckyToken(t, db, root), luckyToken(t, db, user), luckyToken(t, db, other)
 	router := gin.New()
 	luckydraw.RegisterRoutes(router.Group("/api"))
@@ -474,10 +455,10 @@ func TestLuckyHTTPAuthorityHistoryIsolationAndReplay(t *testing.T) {
 		router.ServeHTTP(w, r)
 		return w
 	}
-	for _, path := range []string{"dashboard", "history", "winners", "result/unknown-request01", "settings", "records", "summary", "accounts", "audit"} {
+	for _, path := range []string{"dashboard", "history", "winners", "result/unknown-request01", "settings", "records", "summary", "accounts", "audit", "chance-payments", "adjustments"} {
 		assert.NotEqual(t, 200, request("GET", path, "", nil).Code)
 	}
-	for _, path := range []string{"settings", "records", "summary", "accounts", "audit"} {
+	for _, path := range []string{"settings", "records", "summary", "accounts", "audit", "chance-payments", "adjustments"} {
 		assert.NotEqual(t, 200, request("GET", path, token, nil).Code)
 		assert.Equal(t, 200, request("GET", path, rootToken, nil).Code)
 	}
@@ -531,7 +512,7 @@ func TestLuckyHTTPAuthorityHistoryIsolationAndReplay(t *testing.T) {
 		}
 		require.Len(t, prizes, len(s.Prizes))
 		for i, prize := range prizes {
-			assert.NotContains(t, prize, "weight", "user responses must not disclose prize probabilities")
+			assert.Equal(t, float64(s.Prizes[i].Weight), prize["weight"], "published odds match settlement")
 			assert.Equal(t, s.Prizes[i].ID, prize["id"])
 			assert.Equal(t, s.Prizes[i].Name, prize["name"])
 			assert.Equal(t, s.Prizes[i].Kind, prize["kind"])
@@ -566,5 +547,235 @@ func TestLuckyHTTPAuthorityHistoryIsolationAndReplay(t *testing.T) {
 	assert.Contains(t, invalid.Body.String(), `"success":false`)
 	var a policy.Account
 	require.NoError(t, db.First(&a, "user_id = ?", user.Id).Error)
-	assert.Equal(t, 1, a.Attempts)
+	assert.EqualValues(t, 1, a.SpentChances)
+	adjustPath := fmt.Sprintf("accounts/%d/chances", user.Id)
+	adjustBody := []byte(`{"request_key":"http-adjustment01","delta":2,"reason":"verified correction"}`)
+	assert.NotEqual(t, http.StatusOK, request("POST", adjustPath, token, adjustBody).Code)
+	for range 2 {
+		response := request("POST", adjustPath, rootToken, adjustBody)
+		assert.Contains(t, response.Body.String(), `"success":true`)
+		assert.Contains(t, response.Body.String(), `"remaining_chances":2`)
+	}
+	for _, invalid := range []string{
+		`{"request_key":"http-adjustment01","delta":3,"reason":"verified correction"}`,
+		`{"request_key":"http-invalid-key1","delta":1,"reason":""}`,
+		`{"request_key":"http-remove-key01","delta":-3,"reason":"remove unused chances"}`,
+	} {
+		assert.Contains(t, request("POST", adjustPath, rootToken, []byte(invalid)).Body.String(), `"success":false`)
+	}
+	response := request("POST", fmt.Sprintf("accounts/%d", user.Id), rootToken, []byte(`{"state":"active","reason":"review complete"}`))
+	assert.Contains(t, response.Body.String(), `"remaining_chances":2`)
+}
+
+func giveChances(t *testing.T, db *gorm.DB, userID int, count int64) {
+	t.Helper()
+	_, err := policy.AdjustChances(db, userID, 1, common.GetUUID(), count, "test correction")
+	require.NoError(t, err)
+}
+
+func TestLuckyRechargeAccumulationSnapshotsAndRefunds(t *testing.T) {
+	db := openLuckyDB(t, true)
+	user := luckyUser(t, db, common.RoleCommonUser)
+	s := luckySettings(t, db, payable)
+	pay := func(trade, amount string) {
+		t.Helper()
+		require.NoError(t, payments.RecordPayment(db, user.Id, trade, "epay", ledger.Payment{Amount: amount, Currency: "CNY"}))
+	}
+	pay("part-20", "20")
+	d, err := policy.Dashboard(db, user.Id, time.Now())
+	require.NoError(t, err)
+	assert.Equal(t, 0, d.RemainingAttempts)
+	assert.Equal(t, "30", d.RemainingAmount)
+	pay("part-30", "30")
+	pay("part-30", "30")
+	pay("batch-200", "200")
+	d, err = policy.Dashboard(db, user.Id, time.Now())
+	require.NoError(t, err)
+	assert.Equal(t, 5, d.RemainingAttempts)
+	// A new threshold only applies to future receipts, retaining partial units.
+	s = luckySettings(t, db, func(s *policy.Settings) { s.ThresholdAmount = "100" })
+	pay("new-rule", "50")
+	d, err = policy.Dashboard(db, user.Id, time.Now())
+	require.NoError(t, err)
+	assert.Equal(t, 5, d.RemainingAttempts)
+	assert.Equal(t, "50", d.RemainingAmount)
+	require.NoError(t, payments.Refund(db, "epay", "batch-200", "150", "CNY"))
+	require.NoError(t, payments.Refund(db, "epay", "batch-200", "150", "CNY"))
+	d, err = policy.Dashboard(db, user.Id, time.Now())
+	require.NoError(t, err)
+	assert.Equal(t, 2, d.RemainingAttempts)
+	_, err = policy.Draw(db, user.Id, "earned-first-draw01", s.Version, time.Now(), false)
+	require.NoError(t, err)
+	_, err = policy.Draw(db, user.Id, "earned-second-draw1", s.Version, time.Now(), false)
+	require.NoError(t, err)
+	require.NoError(t, payments.Refund(db, "epay", "batch-200", "200", "CNY"))
+	d, err = policy.Dashboard(db, user.Id, time.Now())
+	require.NoError(t, err)
+	assert.Equal(t, "paused", d.Account.State)
+	assert.Zero(t, d.RemainingAttempts)
+	_, err = policy.UpdateAccount(db, user.Id, 1, "active", "review completed")
+	assert.ErrorIs(t, err, policy.ErrAttempts)
+	_, err = policy.AdjustChances(db, user.Id, 1, "refund-review-fix1", 1, "verified correction")
+	require.NoError(t, err)
+	_, err = policy.AdjustChances(db, user.Id, 1, "refund-review-fix1", 1, "verified correction")
+	require.NoError(t, err)
+	_, err = policy.UpdateAccount(db, user.Id, 1, "active", "review completed")
+	require.NoError(t, err)
+	d, err = policy.Dashboard(db, user.Id, time.Now())
+	require.NoError(t, err)
+	assert.Zero(t, d.RemainingAttempts)
+	var records int64
+	require.NoError(t, db.Model(&policy.Record{}).Count(&records).Error)
+	assert.EqualValues(t, 2, records)
+}
+
+func TestLuckyDisabledHistoricalAndRefundFirstNeverBackfill(t *testing.T) {
+	db := openLuckyDB(t, true)
+	user := luckyUser(t, db, common.RoleCommonUser)
+	require.NoError(t, payments.RecordPayment(db, user.Id, "disabled", "epay", ledger.Payment{Amount: "100", Currency: "CNY"}))
+	luckySettings(t, db, payable)
+	require.NoError(t, payments.RecordPayment(db, user.Id, "disabled", "epay", ledger.Payment{Amount: "100", Currency: "CNY"}))
+	require.NoError(t, payments.RecordPayment(db, user.Id, "historical", "epay", ledger.Payment{Amount: "100", Currency: "CNY", PaidAt: 1}))
+	require.NoError(t, payments.Refund(db, "epay", "refund-first", "50", "CNY"))
+	require.NoError(t, payments.RecordPayment(db, user.Id, "refund-first", "epay", ledger.Payment{Amount: "100", Currency: "CNY"}))
+	require.NoError(t, payments.RecordSubscriptionPayment(db, user.Id, "subscription-excluded", "stripe", ledger.Payment{Amount: "100", Currency: "CNY"}))
+	luckySettings(t, db, func(s *policy.Settings) { s.IncludeSubscriptions = true })
+	d, err := policy.Dashboard(db, user.Id, time.Now())
+	require.NoError(t, err)
+	assert.Equal(t, 1, d.RemainingAttempts)
+	require.NoError(t, payments.RecordSubscriptionPayment(db, user.Id, "subscription-included", "stripe", ledger.Payment{Amount: "100", Currency: "CNY"}))
+	d, err = policy.Dashboard(db, user.Id, time.Now())
+	require.NoError(t, err)
+	assert.Equal(t, 3, d.RemainingAttempts)
+}
+
+func TestLuckySoldRedemptionUsesSaleAmountAndRollsBackTogether(t *testing.T) {
+	db := openLuckyDB(t, true)
+	require.NoError(t, db.AutoMigrate(&model.Redemption{}))
+	user := luckyUser(t, db, common.RoleCommonUser)
+	luckySettings(t, db, payable)
+	model.CheckinRedemptionPaymentHook = payments.RecordRedemptionPayment
+	for _, tc := range []struct {
+		code, kind, amount string
+		wallet             int
+		chances            int
+	}{
+		{"sold-code-001", "sale", "50", 500000, 1},
+		{"gift-code-001", "gift", "", 500000, 1},
+	} {
+		code := model.Redemption{Key: tc.code, Name: "test", Status: common.RedemptionCodeStatusEnabled, Quota: tc.wallet, CodeType: tc.kind, RechargeAmount: tc.amount, RechargeCurrency: "CNY"}
+		require.NoError(t, db.Create(&code).Error)
+		_, err := model.Redeem(tc.code, user.Id)
+		require.NoError(t, err)
+		_, err = model.Redeem(tc.code, user.Id)
+		require.Error(t, err)
+		d, err := policy.Dashboard(db, user.Id, time.Now())
+		require.NoError(t, err)
+		assert.Equal(t, tc.chances, d.RemainingAttempts)
+	}
+	// The earning mutation is part of the host transaction, never best effort.
+	err := db.Transaction(func(tx *gorm.DB) error {
+		require.NoError(t, payments.RecordPayment(tx, user.Id, "rollback", "epay", ledger.Payment{Amount: "200", Currency: "CNY"}))
+		return fmt.Errorf("host wallet update failed")
+	})
+	require.Error(t, err)
+	d, err := policy.Dashboard(db, user.Id, time.Now())
+	require.NoError(t, err)
+	assert.Equal(t, 1, d.RemainingAttempts)
+}
+
+func TestLuckyExactFractionAndPaymentCurrencySnapshot(t *testing.T) {
+	db := openLuckyDB(t, true)
+	user := luckyUser(t, db, common.RoleCommonUser)
+	luckySettings(t, db, func(s *policy.Settings) { payable(s); s.ThresholdAmount = "3" })
+	for _, trade := range []string{"third-one", "third-two", "third-three"} {
+		require.NoError(t, payments.RecordPayment(db, user.Id, trade, "epay", ledger.Payment{Amount: "1", Currency: "CNY"}))
+	}
+	d, err := policy.Dashboard(db, user.Id, time.Now())
+	require.NoError(t, err)
+	assert.Equal(t, 1, d.RemainingAttempts, "three exact thirds earn one chance")
+	assert.Equal(t, "0", d.QualifiedAmount)
+	luckySettings(t, db, func(s *policy.Settings) { s.ThresholdAmount = "50" })
+	shared, err := payments.GetSettings(db)
+	require.NoError(t, err)
+	shared.CNYPerUSD = "10"
+	_, err = payments.UpdateSettings(db, shared, 1)
+	require.NoError(t, err)
+	require.NoError(t, payments.RecordPayment(db, user.Id, "usd-snapshot", "stripe", ledger.Payment{Amount: "5", Currency: "USD"}))
+	shared, err = payments.GetSettings(db)
+	require.NoError(t, err)
+	shared.CNYPerUSD = "20"
+	_, err = payments.UpdateSettings(db, shared, 1)
+	require.NoError(t, err)
+	require.NoError(t, payments.Refund(db, "stripe", "usd-snapshot", "2.5", "USD"))
+	d, err = policy.Dashboard(db, user.Id, time.Now())
+	require.NoError(t, err)
+	assert.Equal(t, 1, d.RemainingAttempts)
+	assert.Equal(t, "25", d.QualifiedAmount, "refund uses the original 10 CNY/USD snapshot")
+	assert.Equal(t, "25", d.RemainingAmount)
+}
+
+func TestLuckyReleasedDailySchemaUpgradePreservesHistory(t *testing.T) {
+	db := openLuckyDB(t, false)
+	user := luckyUser(t, db, common.RoleCommonUser)
+	require.NoError(t, payments.RecordPayment(db, user.Id, "old-paid-order", "epay", ledger.Payment{Amount: "200", Currency: "CNY"}))
+	require.NoError(t, db.AutoMigrate(&policy.Settings{}, &policy.Account{}, &policy.Record{}, &policy.Stock{}, &policy.Pool{}, &policy.Audit{}))
+	old, err := policy.DefaultSettings()
+	require.NoError(t, err)
+	old.SchemeVersion, old.Enabled, old.DailyAttempts, old.Version = 0, true, 1, 4
+	old.Prizes[0].Kind, old.Prizes[0].Quota, old.Prizes[0].Name = "none", 0, "No reward"
+	encoded, err := common.Marshal(old.Prizes)
+	require.NoError(t, err)
+	old.PrizeJSON = string(encoded)
+	require.NoError(t, db.Create(&old).Error)
+	require.NoError(t, db.Create(&policy.Account{UserID: user.Id, State: "active", Attempts: 1, NextResetAt: time.Now().Add(time.Hour).Unix(), TotalDraws: 7, TotalQuota: 500}).Error)
+	snapshot, err := common.Marshal(old)
+	require.NoError(t, err)
+	record := policy.Record{UserID: user.Id, RequestKey: "released-record01", PrizeID: old.Prizes[0].ID, PrizeName: "No reward", CreatedAt: 1, SettingsVersion: 4, Snapshot: string(snapshot)}
+	require.NoError(t, db.Create(&record).Error)
+	require.NoError(t, db.Create(&policy.Stock{PrizeID: old.Prizes[0].ID, Awarded: 7}).Error)
+	require.NoError(t, db.Create(&policy.Pool{ID: 1, TotalDraws: 7, TotalQuota: 500}).Error)
+	// These are precisely the columns added to the released daily-draw schema.
+	for _, column := range []string{"scheme_version", "cutover_payment_id", "cutover_at"} {
+		require.NoError(t, db.Migrator().DropColumn(&policy.Settings{}, column))
+	}
+	for _, column := range []string{"earned_units", "manual_chances", "spent_chances"} {
+		require.NoError(t, db.Migrator().DropColumn(&policy.Account{}, column))
+	}
+	for range 2 {
+		require.NoError(t, luckydraw.Migrate(db))
+	}
+	s, err := policy.GetSettings(db)
+	require.NoError(t, err)
+	assert.False(t, s.Enabled)
+	assert.Equal(t, 5, s.Version, "the one-time upgrade does not repeat on restart")
+	assert.Equal(t, "50", s.ThresholdAmount)
+	assert.Zero(t, s.DailyAttempts)
+	for _, prize := range s.Prizes {
+		assert.Equal(t, "credit", prize.Kind)
+		assert.Positive(t, prize.Quota)
+	}
+	restored, err := policy.ResultFor(db, user.Id, record.RequestKey)
+	require.NoError(t, err)
+	require.NotNil(t, restored)
+	assert.Equal(t, record, restored.Record)
+	assert.Equal(t, old.Prizes, restored.Prizes)
+	assert.Error(t, db.Create(&policy.Record{UserID: user.Id, RequestKey: record.RequestKey}).Error, "history uniqueness is preserved")
+	s = luckySettings(t, db, payable)
+	require.NoError(t, payments.RecordPayment(db, user.Id, "old-paid-order", "epay", ledger.Payment{Amount: "200", Currency: "CNY"}))
+	d, err := policy.Dashboard(db, user.Id, time.Now())
+	require.NoError(t, err)
+	assert.Zero(t, d.RemainingAttempts, "old daily attempts and re-delivered old receipts do not grant chances")
+	assert.EqualValues(t, 7, d.Account.TotalDraws)
+	assert.Equal(t, 500, d.Account.TotalQuota)
+	require.NoError(t, payments.RecordPayment(db, user.Id, "post-upgrade-order", "epay", ledger.Payment{Amount: "50", Currency: "CNY"}))
+	_, err = policy.Draw(db, user.Id, "post-upgrade-draw1", s.Version, time.Now(), false)
+	require.NoError(t, err)
+	for range 2 {
+		require.NoError(t, luckydraw.Migrate(db))
+	}
+	d, err = policy.Dashboard(db, user.Id, time.Now())
+	require.NoError(t, err)
+	assert.EqualValues(t, 8, d.Account.TotalDraws)
+	assert.Zero(t, d.RemainingAttempts)
 }
