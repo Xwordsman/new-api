@@ -39,6 +39,87 @@ type pendingSafety struct {
 
 func InstallRequestProtection() { requestProtectionInstalled.Store(true) }
 
+// AuditRequestProtection runs after authentication and before routing. It also
+// sees requests that fail validation, hit a rate limit or never find a channel.
+func AuditRequestProtection(c *gin.Context) {
+	if !requestProtectionInstalled.Load() || model.DB == nil {
+		c.Next()
+		return
+	}
+	startedAt := time.Now().Unix()
+	defer func() {
+		userID, requestID := common.GetContextKeyInt(c, constant.ContextKeyUserId), c.GetString(common.RequestIdKey)
+		if userID <= 0 || requestID == "" || c.GetInt64("request-protection-event:"+requestID) > 0 || c.GetBool("request-protection-upstream-safety") || time.Now().Unix()-startedAt >= policy.RoutineRetentionSeconds {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), time.Second)
+		defer cancel()
+		db := model.DB.WithContext(ctx)
+		value, _ := c.Get("request-protection-settings")
+		s, ok := value.(policy.Settings)
+		if !ok {
+			var err error
+			s, err = policy.GetSettings(db)
+			if err != nil {
+				common.SysError("request protection audit settings unavailable: " + err.Error())
+				return
+			}
+		}
+		if !s.Enabled {
+			return
+		}
+		input, _ := c.Get("request-protection-input")
+		in, extracted := input.(policy.Input)
+		in.UserID, in.TokenID, in.RequestID, in.IP = userID, common.GetContextKeyInt(c, constant.ContextKeyTokenId), requestID, c.ClientIP()
+		if in.Model == "" {
+			in.Model = common.GetContextKeyString(c, constant.ContextKeyOriginalModel)
+		}
+		if in.Group == "" {
+			in.Group = common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
+		}
+		if in.ChannelID == 0 {
+			in.ChannelID = common.GetContextKeyInt(c, constant.ContextKeyChannelId)
+		}
+		finding := c.GetString("request-protection-audit-finding")
+		if finding == "" {
+			finding = "not_checked"
+		}
+		if !extracted {
+			// Reuse a buffered body if available. In particular, do not start
+			// reading a rejected upload just to produce an audit record.
+			if strings.HasSuffix(c.Request.URL.Path, "/responses") || strings.HasSuffix(c.Request.URL.Path, "/responses/compact") {
+				in.Protocol = string(types.RelayFormatOpenAIResponses)
+			}
+			if value, _ := c.Get(common.KeyBodyStorage); value != nil {
+				if storage, ok := value.(common.BodyStorage); ok {
+					_ = extractRequestProtectionInput(c, s, storage, &in)
+				}
+			}
+		}
+		upstream := "not_sent"
+		if c.GetBool("request-protection-attempted") {
+			upstream = "attempted"
+			if channelID := c.GetInt("request-protection-forwarded-channel"); channelID > 0 {
+				in.ChannelID = channelID
+			}
+		}
+		if finding == "check_failed" {
+			result, err := policy.Record(db, s, in, policy.Verdict{Decision: "observe", Finding: finding, Uninspected: in.Uninspected}, common.SessionSecret, startedAt)
+			if err == nil && upstream == "attempted" {
+				err = db.Model(&policy.Event{}).Where("id = ?", result.EventID).Update("upstream", upstream).Error
+			}
+			if err != nil {
+				common.SysError("request protection inspection audit failed: " + err.Error())
+			}
+			return
+		}
+		if err := policy.RecordRoutine(db, s, in, finding, upstream, common.SessionSecret, startedAt); err != nil {
+			common.SysError("request protection audit failed: " + err.Error())
+		}
+	}()
+	c.Next()
+}
+
 // CheckRequestProtection never changes billing or credential state. The marker
 // is bound to the logical request/model/group, not a connection or retry index.
 func CheckRequestProtection(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
@@ -113,6 +194,7 @@ func CheckRequestProtection(c *gin.Context, info *relaycommon.RelayInfo) *types.
 		}
 	}
 	if !policy.InScope(s, in) {
+		c.Set("request-protection-audit-finding", "")
 		c.Set(marker, true)
 		return nil
 	}
@@ -123,70 +205,33 @@ func CheckRequestProtection(c *gin.Context, info *relaycommon.RelayInfo) *types.
 		if e != nil {
 			return requestProtectionUnavailable(c, s.FailClosed, e)
 		}
-		if storage.Size() > int64(s.MaxBodyBytes) {
-			in.Uninspected = "body_limit"
-		} else {
-			reader, e := storage.NewReader()
-			if e != nil {
-				return requestProtectionUnavailable(c, s.FailClosed, e)
-			}
-			defer reader.Close()
-			media, params, _ := mime.ParseMediaType(c.Request.Header.Get("Content-Type"))
-			if media == "multipart/form-data" {
-				parts := multipart.NewReader(reader, params["boundary"])
-				remaining := int64(s.MaxTextBytes)
-				for {
-					part, e := parts.NextPart()
-					if e == io.EOF {
-						break
-					}
-					if e != nil {
-						in.Uninspected = "unsupported_payload"
-						break
-					}
-					if part.FileName() != "" {
-						if in.Uninspected == "" {
-							in.Uninspected = "binary_media"
-						}
-						part.Close()
-						continue
-					}
-					if !slices.Contains([]string{"prompt", "negative_prompt", "input", "text"}, part.FormName()) {
-						part.Close()
-						continue
-					}
-					text, e := io.ReadAll(io.LimitReader(part, remaining+1))
-					part.Close()
-					if e != nil {
-						return requestProtectionUnavailable(c, s.FailClosed, e)
-					}
-					if int64(len(text)) > remaining {
-						in.Uninspected = "text_limit"
-						break
-					}
-					remaining -= int64(len(text))
-					in.Segments = append(in.Segments, policy.Segment{Source: "current", Text: string(text)})
-				}
-			} else {
-				body, e := io.ReadAll(io.LimitReader(reader, int64(s.MaxBodyBytes)+1))
-				if e != nil {
-					return requestProtectionUnavailable(c, s.FailClosed, e)
-				}
-				in.Segments, in.Uninspected = policy.Extract(body, in.Protocol)
-			}
+		if e = extractRequestProtectionInput(c, s, storage, &in); e != nil {
+			return requestProtectionUnavailable(c, s.FailClosed, e)
 		}
 	}
 	v := policy.Inspect(s, in, common.SessionSecret)
+	in.Uninspected = v.Uninspected
 	c.Set("request-protection-input", in)
 	if in.ChannelID > 0 {
 		v = ReviewRequestProtection(c.Request.Context(), s, in, v, businessBase)
 	}
+	logOnly := v.Decision == "allow" && len(v.Hits) == 0
+	if v.Uninspected != "" && v.Finding == "clear" {
+		v.Finding, v.Reason = "check_failed", "incomplete_input"
+	}
+	if logOnly && v.Finding == "clear" {
+		if c.GetString("request-protection-audit-finding") != "check_failed" {
+			c.Set("request-protection-audit-finding", "clear")
+		}
+		c.Set(marker, true)
+		return nil
+	}
 	result, err := policy.Record(db, s, in, v, common.SessionSecret, now)
 	if err != nil {
-		return requestProtectionUnavailable(c, s.FailClosed, err)
+		return requestProtectionUnavailable(c, s.FailClosed && !logOnly, err)
 	}
 	if result.EventID > 0 {
-		c.Set("request-protection-event:"+info.RequestId, result.EventID)
+		c.Set("request-protection-event:"+in.RequestID, result.EventID)
 	}
 	if result.Decision == "block" {
 		if result.Finding == "check_failed" || result.Finding == "review_needed" {
@@ -199,7 +244,64 @@ func CheckRequestProtection(c *gin.Context, info *relaycommon.RelayInfo) *types.
 	return nil
 }
 
+func extractRequestProtectionInput(c *gin.Context, s policy.Settings, storage common.BodyStorage, in *policy.Input) error {
+	if storage.Size() > int64(s.MaxBodyBytes) {
+		in.Uninspected = "body_limit"
+	} else {
+		reader, e := storage.NewReader()
+		if e != nil {
+			return e
+		}
+		defer reader.Close()
+		media, params, _ := mime.ParseMediaType(c.Request.Header.Get("Content-Type"))
+		if media == "multipart/form-data" {
+			parts := multipart.NewReader(reader, params["boundary"])
+			remaining := int64(s.MaxTextBytes)
+			for {
+				part, e := parts.NextPart()
+				if e == io.EOF {
+					break
+				}
+				if e != nil {
+					in.Uninspected = "unsupported_payload"
+					break
+				}
+				if part.FileName() != "" {
+					if in.Uninspected == "" {
+						in.Uninspected = "binary_media"
+					}
+					part.Close()
+					continue
+				}
+				if !slices.Contains([]string{"prompt", "negative_prompt", "input", "text"}, part.FormName()) {
+					part.Close()
+					continue
+				}
+				text, e := io.ReadAll(io.LimitReader(part, remaining+1))
+				part.Close()
+				if e != nil {
+					return e
+				}
+				if int64(len(text)) > remaining {
+					in.Uninspected = "text_limit"
+					break
+				}
+				remaining -= int64(len(text))
+				in.Segments = append(in.Segments, policy.Segment{Source: "current", Text: string(text)})
+			}
+		} else {
+			body, e := io.ReadAll(io.LimitReader(reader, int64(s.MaxBodyBytes)+1))
+			if e != nil {
+				return e
+			}
+			in.Segments, in.Uninspected = policy.Extract(body, in.Protocol)
+		}
+	}
+	return nil
+}
+
 func requestProtectionUnavailable(c *gin.Context, failClosed bool, err error) *types.NewAPIError {
+	c.Set("request-protection-audit-finding", "check_failed")
 	common.SysError("request protection check failed: " + err.Error())
 	if !failClosed {
 		return nil
@@ -212,6 +314,8 @@ func MarkRequestProtectionForwarded(c *gin.Context, info *relaycommon.RelayInfo)
 	if !requestProtectionInstalled.Load() || model.DB == nil || info == nil {
 		return
 	}
+	c.Set("request-protection-attempted", true)
+	c.Set("request-protection-forwarded-channel", info.GetChannelID())
 	value, ok := c.Get("request-protection-event:" + info.RequestId)
 	if !ok {
 		return
@@ -262,6 +366,7 @@ func RecordRequestProtectionSafety(c *gin.Context, info *relaycommon.RelayInfo, 
 	if !policy.InScope(s, in) {
 		return
 	}
+	c.Set("request-protection-upstream-safety", true)
 	item := pendingSafety{settings: s, input: in, code: code, secret: common.SessionSecret, now: time.Now().Unix()}
 	key := policy.Digest(item.secret, "pending-upstream", in.RequestID+":"+strconv.Itoa(in.UserID))
 	pendingProtectionSafety.Store(key, item)

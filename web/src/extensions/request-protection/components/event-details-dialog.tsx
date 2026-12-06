@@ -31,6 +31,7 @@ import { getEventDetails } from '../api'
 import type { ProtectionEvent } from '../types'
 import {
   InspectionCoverage,
+  InspectionResult,
   ProtectionLabel,
   SuspectedIntent,
 } from './record-label'
@@ -45,8 +46,10 @@ export function EventDetailsDialog(props: {
   const query = useQuery({
     queryKey: ['request-protection', 'event', props.event.id],
     queryFn: () => getEventDetails(props.event.id),
+    gcTime: 0,
   })
   const event = props.event
+  const isRoutine = event.review === 'not_required'
   const metadata = [
     [t('User'), `${event.username || '—'} #${event.user_id}`],
     [t('Key ID'), `${event.token_name || '—'} #${event.token_id}`],
@@ -71,54 +74,58 @@ export function EventDetailsDialog(props: {
       contentClassName='sm:max-w-5xl'
       bodyClassName='space-y-5'
       footer={
-        <>
-          {event.restrictions?.map((restriction) => (
-            <Button
-              key={restriction.id}
-              variant='outline'
-              onClick={() =>
-                props.onAction({ kind: 'release', subject: restriction.id })
-              }
-            >
-              {t('Release restriction')} ({restriction.id})
-            </Button>
-          ))}
-          {!event.restrictions?.length && (
-            <Button
-              variant='outline'
-              onClick={() => props.onAction({ kind: 'hold', event: event.id })}
-            >
-              {t('Pause this user')}
-            </Button>
-          )}
-          {event.review === 'pending' && (
-            <>
+        isRoutine ? undefined : (
+          <>
+            {event.restrictions?.map((restriction) => (
+              <Button
+                key={restriction.id}
+                variant='outline'
+                onClick={() =>
+                  props.onAction({ kind: 'release', subject: restriction.id })
+                }
+              >
+                {t('Release restriction')} ({restriction.id})
+              </Button>
+            ))}
+            {!event.restrictions?.length && (
               <Button
                 variant='outline'
                 onClick={() =>
-                  props.onAction({
-                    kind: 'review',
-                    event: event.id,
-                    verdict: 'false_positive',
-                  })
+                  props.onAction({ kind: 'hold', event: event.id })
                 }
               >
-                {t('Mark false positive')}
+                {t('Pause this user')}
               </Button>
-              <Button
-                onClick={() =>
-                  props.onAction({
-                    kind: 'review',
-                    event: event.id,
-                    verdict: 'confirmed',
-                  })
-                }
-              >
-                {t('Confirm violation')}
-              </Button>
-            </>
-          )}
-        </>
+            )}
+            {event.review === 'pending' && (
+              <>
+                <Button
+                  variant='outline'
+                  onClick={() =>
+                    props.onAction({
+                      kind: 'review',
+                      event: event.id,
+                      verdict: 'false_positive',
+                    })
+                  }
+                >
+                  {t('Mark false positive')}
+                </Button>
+                <Button
+                  onClick={() =>
+                    props.onAction({
+                      kind: 'review',
+                      event: event.id,
+                      verdict: 'confirmed',
+                    })
+                  }
+                >
+                  {t('Confirm violation')}
+                </Button>
+              </>
+            )}
+          </>
+        )
       }
     >
       <dl className='grid gap-3 sm:grid-cols-2'>
@@ -130,7 +137,7 @@ export function EventDetailsDialog(props: {
         ))}
       </dl>
       <div className='flex flex-wrap gap-3 text-sm'>
-        <ProtectionLabel value={event.decision} />
+        <InspectionResult event={event} />
         <ProtectionLabel value={event.upstream} />
         <ProtectionLabel value={event.review} />
       </div>
@@ -165,7 +172,7 @@ export function EventDetailsDialog(props: {
       </section>
       {query.isPending && <LoadingState />}
       {query.isError && <ErrorState onRetry={() => void query.refetch()} />}
-      {query.data && (
+      {!query.isError && query.data && (
         <>
           {(query.data.content_truncated || query.data.content_redacted) && (
             <Alert>
@@ -191,28 +198,29 @@ export function EventDetailsDialog(props: {
               )}
             </div>
             <pre className='bg-muted max-h-96 overflow-auto rounded-md p-4 font-mono text-sm break-all whitespace-pre-wrap'>
-              {query.data.request_content ||
-                t('Content unavailable for this older event')}
+              {query.data.request_content || t('Request content unavailable')}
             </pre>
           </section>
-          <section className='space-y-2'>
-            <h3 className='font-semibold'>{t('Review history')}</h3>
-            {(query.data.audits || []).map((audit) => (
-              <div key={audit.id} className='rounded-md border p-3 text-sm'>
-                <p>
-                  {formatTimestamp(audit.created_at)} ·{' '}
-                  <ProtectionLabel value={audit.action} /> · {t('Operator ID')}{' '}
-                  #{audit.actor_id || '—'}
+          {!isRoutine && (
+            <section className='space-y-2'>
+              <h3 className='font-semibold'>{t('Review history')}</h3>
+              {(query.data.audits || []).map((audit) => (
+                <div key={audit.id} className='rounded-md border p-3 text-sm'>
+                  <p>
+                    {formatTimestamp(audit.created_at)} ·{' '}
+                    <ProtectionLabel value={audit.action} /> ·{' '}
+                    {t('Operator ID')} #{audit.actor_id || '—'}
+                  </p>
+                  <p className='break-all whitespace-pre-wrap'>{audit.note}</p>
+                </div>
+              ))}
+              {!query.data.audits?.length && (
+                <p className='text-muted-foreground text-sm'>
+                  {t('No protection audit records')}
                 </p>
-                <p className='break-all whitespace-pre-wrap'>{audit.note}</p>
-              </div>
-            ))}
-            {!query.data.audits?.length && (
-              <p className='text-muted-foreground text-sm'>
-                {t('No protection audit records')}
-              </p>
-            )}
-          </section>
+              )}
+            </section>
+          )}
         </>
       )}
     </Dialog>

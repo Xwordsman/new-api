@@ -31,6 +31,7 @@ import { formatNumber, formatTimestamp } from '@/lib/format'
 import type { ProtectionEvent } from '../types'
 import {
   InspectionCoverage,
+  InspectionResult,
   ProtectionLabel,
   SuspectedIntent,
 } from './record-label'
@@ -93,8 +94,7 @@ export function useEventColumns(props: {
             onClick={() => onDetails(row.original)}
           >
             <TruncatedCell className='max-w-60'>
-              {row.original.preview ||
-                t('Content unavailable for this older event')}
+              {row.original.preview || t('Request content unavailable')}
             </TruncatedCell>
           </Button>
         ),
@@ -155,7 +155,7 @@ export function useEventColumns(props: {
                 row.original.decision === 'block' ? 'destructive' : 'secondary'
               }
             >
-              <ProtectionLabel value={row.original.decision} />
+              <InspectionResult event={row.original} />
             </Badge>
             <TruncatedCell
               className='text-muted-foreground text-xs'
@@ -243,18 +243,19 @@ export function useEventColumns(props: {
             >
               <Eye aria-hidden='true' />
             </Button>
-            {!row.original.restrictions?.length && (
-              <DataTableRowActionMenu ariaLabel={t('Actions')}>
-                <DropdownMenuItem
-                  onClick={() =>
-                    onAction({ kind: 'hold', event: row.original.id })
-                  }
-                >
-                  <UserRoundX aria-hidden='true' />
-                  {t('Pause this user')}
-                </DropdownMenuItem>
-              </DataTableRowActionMenu>
-            )}
+            {row.original.review !== 'not_required' &&
+              !row.original.restrictions?.length && (
+                <DataTableRowActionMenu ariaLabel={t('Actions')}>
+                  <DropdownMenuItem
+                    onClick={() =>
+                      onAction({ kind: 'hold', event: row.original.id })
+                    }
+                  >
+                    <UserRoundX aria-hidden='true' />
+                    {t('Pause this user')}
+                  </DropdownMenuItem>
+                </DataTableRowActionMenu>
+              )}
           </div>
         ),
       },

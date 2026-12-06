@@ -96,6 +96,30 @@ type Result struct {
 // clears a safety hold; ordinary score expiry and false-positive scoring do not.
 const ManualHoldUntil int64 = 253402300799
 
+const (
+	RoutineReview                 = "not_required"
+	RoutineRetentionSeconds int64 = 86400
+)
+
+// RecordRoutine runs after the final attempt and never affects violation scores.
+func RecordRoutine(db *gorm.DB, s Settings, in Input, finding, upstream, secret string, startedAt int64) error {
+	e := newEvent(s, in, Verdict{Decision: "allow", Finding: finding, Uninspected: in.Uninspected}, secret, startedAt)
+	e.Review, e.Upstream, e.Hits = RoutineReview, upstream, "[]"
+	return db.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "request_hash"}}, DoNothing: true}).Create(&e).Error
+}
+
+func VisibleEvents(q *gorm.DB, now int64) *gorm.DB {
+	return q.Where("(review <> ? OR review IS NULL OR created_at > ?)", RoutineReview, now-RoutineRetentionSeconds)
+}
+
+func newEvent(s Settings, in Input, v Verdict, secret string, now int64) Event {
+	hash := Digest(secret, "request-id", fmt.Sprintf("%d:%d:%s", in.UserID, in.TokenID, in.RequestID))
+	e := Event{ChannelID: in.ChannelID, IP: bounded(in.IP, 64), Finding: v.Finding, Reason: v.Reason, RequestHash: hash, RequestID: bounded(in.RequestID, 100), UserID: in.UserID, TokenID: in.TokenID, CreatedAt: now, Revision: s.Revision,
+		GroupName: bounded(in.Group, 191), Model: bounded(in.Model, 191), Protocol: bounded(in.Protocol, 40), Decision: v.Decision, Digest: v.Digest, Review: "pending", Uninspected: v.Uninspected, Upstream: "not_sent"}
+	e.RequestContent, e.Preview, e.ContentTruncated, e.ContentRedacted = RequestEvidence(in)
+	return e
+}
+
 // RecordSafety atomically records provider evidence and protective holds. A hold
 // is not a finding of user misconduct and never increments violation scores.
 func RecordSafety(db *gorm.DB, s Settings, in Input, code, secret string, now int64) (Result, error) {
@@ -156,7 +180,7 @@ func LockAccount(tx *gorm.DB, userID int) error {
 
 func Record(db *gorm.DB, s Settings, in Input, v Verdict, secret string, now int64) (Result, error) {
 	result := Result{Verdict: v}
-	if len(v.Hits) == 0 && v.Decision == "allow" {
+	if len(v.Hits) == 0 && v.Decision == "allow" && v.Uninspected == "" && v.Finding != "check_failed" {
 		return result, nil
 	}
 	err := db.Transaction(func(tx *gorm.DB) error {
@@ -170,7 +194,7 @@ func Record(db *gorm.DB, s Settings, in Input, v Verdict, secret string, now int
 			result.EventID = old.ID
 			// A later resolved model/group may strengthen an earlier observation.
 			// Never let idempotency turn a current block into an allow.
-			if v.Decision != "block" || old.Decision == "block" {
+			if old.Review != RoutineReview && (v.Decision != "block" || old.Decision == "block") {
 				return nil
 			}
 		}
@@ -203,9 +227,8 @@ func Record(db *gorm.DB, s Settings, in Input, v Verdict, secret string, now int
 				return err
 			}
 		}
-		e := Event{ChannelID: in.ChannelID, IP: bounded(in.IP, 64), Finding: v.Finding, Reason: v.Reason, RequestHash: hash, RequestID: bounded(in.RequestID, 100), UserID: in.UserID, TokenID: in.TokenID, CreatedAt: now, Revision: s.Revision,
-			GroupName: bounded(in.Group, 191), Model: bounded(in.Model, 191), Protocol: bounded(in.Protocol, 40), Decision: v.Decision, Hits: string(hits), Digest: v.Digest, Counted: counted, Review: "pending", Uninspected: v.Uninspected, Upstream: "not_sent"}
-		e.RequestContent, e.Preview, e.ContentTruncated, e.ContentRedacted = RequestEvidence(in)
+		e := newEvent(s, in, v, secret, now)
+		e.Hits, e.Counted = string(hits), counted
 		if old.ID > 0 {
 			e.ID = old.ID
 			if err = tx.Model(&Event{}).Where("id = ?", old.ID).Updates(map[string]any{"request_content": e.RequestContent, "preview": e.Preview, "content_truncated": e.ContentTruncated, "content_redacted": e.ContentRedacted}).Error; err != nil {
@@ -263,7 +286,7 @@ func Record(db *gorm.DB, s Settings, in Input, v Verdict, secret string, now int
 				// restriction was active. Start a fresh score after expiry rather
 				// than immediately suspending again on that historical evidence.
 				var previous int64
-				if err = tx.Model(&Event{}).Where("user_id = ? AND id <> ?", in.UserID, e.ID).Select("COALESCE(MAX(id),0)").Scan(&previous).Error; err != nil {
+				if err = tx.Model(&Event{}).Where("user_id = ? AND id <> ? AND (review <> ? OR review IS NULL)", in.UserID, e.ID, RoutineReview).Select("COALESCE(MAX(id),0)").Scan(&previous).Error; err != nil {
 					return err
 				}
 				state.Watermark = max(state.Watermark, state.CauseEventID, previous)
@@ -320,7 +343,7 @@ func HoldUser(db *gorm.DB, eventID int64, actor int, note string, now int64) err
 		if err := tx.Where("id = ?", eventID).Take(&event).Error; err != nil {
 			return err
 		}
-		if event.UserID <= 0 {
+		if event.UserID <= 0 || event.Review == RoutineReview {
 			return ErrInvalid
 		}
 		if err := LockAccount(tx, event.UserID); err != nil {
@@ -363,7 +386,7 @@ func Release(db *gorm.DB, id string, actor int, note string, now int64) error {
 			}
 			q = tx.Model(&Event{}).Where("group_name = ?", cause.GroupName)
 		}
-		if err := q.Select("COALESCE(MAX(id),0)").Scan(&watermark).Error; err != nil {
+		if err := q.Where("review <> ? OR review IS NULL", RoutineReview).Select("COALESCE(MAX(id),0)").Scan(&watermark).Error; err != nil {
 			return err
 		}
 		if err := tx.Model(&Subject{}).Where("id = ? AND user_id = ?", id, initial.UserID).Updates(map[string]any{"expires_at": 0, "watermark": watermark, "cause_event_id": 0}).Error; err != nil {
@@ -380,6 +403,9 @@ func Review(db *gorm.DB, id int64, actor int, verdict, note string, now int64) e
 	var initial Event
 	if err := db.Where("id = ?", id).Take(&initial).Error; err != nil {
 		return err
+	}
+	if initial.Review == RoutineReview {
+		return ErrInvalid
 	}
 	return db.Transaction(func(tx *gorm.DB) error {
 		if err := LockAccount(tx, initial.UserID); err != nil {

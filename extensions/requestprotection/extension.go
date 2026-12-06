@@ -126,8 +126,15 @@ type eventView struct {
 
 func events(c *gin.Context) {
 	q, page := filteredQuery(c, &policy.Event{})
+	now := time.Now().Unix()
+	switch c.Query("view") {
+	case "all":
+		q = policy.VisibleEvents(q, now)
+	default:
+		q = q.Where("(review <> ? OR review IS NULL)", policy.RoutineReview)
+	}
 	if c.Query("suspended") == "true" {
-		q = q.Where("user_id IN (?)", model.DB.Model(&policy.Subject{}).Select("user_id").Where("expires_at > ? AND user_id > ?", time.Now().Unix(), 0))
+		q = q.Where("user_id IN (?)", model.DB.Model(&policy.Subject{}).Select("user_id").Where("expires_at > ? AND user_id > ?", now, 0))
 	}
 	if value := c.Query("decision"); value != "" {
 		q = q.Where("decision = ?", value)
@@ -222,12 +229,14 @@ func eventDetails(c *gin.Context) {
 	}
 	db := model.DB.WithContext(c.Request.Context())
 	var event policy.Event
-	if err = db.Where("id = ?", id).Take(&event).Error; err != nil {
+	if err = policy.VisibleEvents(db.Where("id = ?", id), time.Now().Unix()).Take(&event).Error; err != nil {
 		respond(c, nil, err)
 		return
 	}
 	rows := []policy.Audit{}
-	err = db.Where("event_id = ? OR subject_id IN ?", id, []string{"user:" + strconv.Itoa(event.UserID), "key:" + strconv.Itoa(event.TokenID)}).Order("id DESC").Limit(50).Find(&rows).Error
+	if event.Review != policy.RoutineReview {
+		err = db.Where("event_id = ? OR subject_id IN ?", id, []string{"user:" + strconv.Itoa(event.UserID), "key:" + strconv.Itoa(event.TokenID)}).Order("id DESC").Limit(50).Find(&rows).Error
+	}
 	respond(c, gin.H{"request_content": event.RequestContent, "content_truncated": event.ContentTruncated, "content_redacted": event.ContentRedacted, "audits": rows}, err)
 }
 

@@ -1291,6 +1291,122 @@ func TestRequestEvidenceRedactsBeforeUTF8Truncation(t *testing.T) {
 	assert.Equal(t, "more-matches", saved[len(saved)-1].RuleID)
 }
 
+func TestRoutineAuditAndRiskLogViews(t *testing.T) {
+	db := protectionDB(t)
+	now := time.Now().Unix()
+	s := blockingSettings()
+	s.RetentionDays, s.UninspectedAction, s.UpstreamAction = 2, "allow", "observe"
+	s, err := policy.SaveSettings(db, s, 99, now)
+	require.NoError(t, err)
+	_, root := protectionUser(t, db, "root", common.RoleRootUser)
+
+	router := gin.New()
+	requestprotection.RegisterRoutes(router.Group("/api"))
+	router.POST("/v1/responses", middleware.BodyStorageCleanup(), func(c *gin.Context) {
+		c.Set(common.RequestIdKey, c.Query("id"))
+		common.SetContextKey(c, constant.ContextKeyUserId, 42)
+		common.SetContextKey(c, constant.ContextKeyTokenId, 7)
+	}, service.AuditRequestProtection, func(c *gin.Context) {
+		_, err := common.GetBodyStorage(c)
+		require.NoError(t, err)
+		if c.Query("id") == "not-checked" {
+			c.Status(http.StatusServiceUnavailable)
+			return
+		}
+		info := &relaycommon.RelayInfo{UserId: 42, TokenId: 7, RequestId: c.Query("id"), UsingGroup: "default", OriginModelName: "demo", RelayFormat: types.RelayFormatOpenAIResponses}
+		for _, channel := range []int{1, 2} {
+			common.SetContextKey(c, constant.ContextKeyChannelId, channel)
+			info.ChannelMeta = &relaycommon.ChannelMeta{ChannelId: channel}
+			require.Nil(t, service.CheckRequestProtection(c, info))
+			service.MarkRequestProtectionForwarded(c, info)
+		}
+		if info.RequestId == "refusal" {
+			service.RecordRequestProtectionSafety(c, info, "content_policy_violation")
+			service.RecordRequestProtectionSafety(c, info, "content_policy_violation")
+		}
+		c.Status(http.StatusOK)
+	})
+	const text = `{"model":"demo","input":"Draft a greeting; api_key=example-secret","text":{"format":{"name":"sample","type":"json_schema"}}}`
+	for _, tc := range []struct {
+		id, body string
+		status   int
+	}{
+		{"not-checked", text, http.StatusServiceUnavailable},
+		{"passed", text, http.StatusOK},
+		{"passed", text, http.StatusOK},
+		{"refusal", text, http.StatusOK},
+		{"partial", `{"model":"demo","input":[{"role":"user","content":[{"type":"input_image","image_url":"https://example.com/image"}]}]}`, http.StatusOK},
+	} {
+		r := httptest.NewRequest(http.MethodPost, "/v1/responses?id="+tc.id, strings.NewReader(tc.body))
+		r.RemoteAddr = "192.0.2.6:1234"
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, r)
+		require.Equal(t, tc.status, w.Code)
+	}
+	var rows []policy.Event
+	require.NoError(t, db.Order("id").Find(&rows).Error)
+	require.Len(t, rows, 4)
+	for _, row := range rows {
+		assert.False(t, row.Counted)
+		assert.Equal(t, "192.0.2.6", row.IP)
+	}
+	assert.Equal(t, "not_checked", rows[0].Finding)
+	assert.Equal(t, "not_sent", rows[0].Upstream)
+	assert.Equal(t, "clear", rows[1].Finding)
+	assert.Equal(t, "attempted", rows[1].Upstream)
+	assert.Equal(t, 2, rows[1].ChannelID)
+	for _, row := range rows[:2] {
+		assert.Equal(t, policy.RoutineReview, row.Review)
+		assert.Contains(t, row.RequestContent, "Draft a greeting")
+		assert.NotContains(t, row.RequestContent, "example-secret")
+		assert.True(t, row.ContentRedacted)
+		assert.ErrorIs(t, policy.HoldUser(db, row.ID, 99, "review", now), policy.ErrInvalid)
+		assert.ErrorIs(t, policy.Review(db, row.ID, 99, "confirmed", "review", now), policy.ErrInvalid)
+	}
+	assert.Equal(t, "upstream_refusal", rows[2].Finding)
+	assert.Equal(t, "check_failed", rows[3].Finding)
+	assert.Equal(t, "binary_media", rows[3].Uninspected)
+
+	// A routine record at the cutoff is hidden before the cleanup runs.
+	expired := requestInput("expired", 7, "Expired routine evidence")
+	require.NoError(t, policy.RecordRoutine(db, s, expired, "clear", "attempted", common.SessionSecret, now-policy.RoutineRetentionSeconds))
+	var old policy.Event
+	require.NoError(t, db.Where("request_id = ?", expired.RequestID).Take(&old).Error)
+	adminGet := func(path string) string {
+		r := httptest.NewRequest(http.MethodGet, "/api/extensions/request-protection/admin"+path, nil)
+		r.Header.Set("Authorization", "Bearer "+root)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, r)
+		require.Equal(t, http.StatusOK, w.Code)
+		assert.Contains(t, w.Header().Get("Cache-Control"), "no-store")
+		return w.Body.String()
+	}
+	riskLog := adminGet("/events?user_id=42")
+	assert.Contains(t, riskLog, `"total":2`)
+	assert.NotContains(t, riskLog, `"finding":"not_checked"`)
+	allLog := adminGet("/events?view=all&user_id=42")
+	assert.Contains(t, allLog, `"total":4`)
+	assert.NotContains(t, allLog, `"request_id":"expired"`)
+	assert.NotContains(t, allLog, `"request_content"`)
+	assert.Contains(t, adminGet(fmt.Sprintf("/events/%d", rows[1].ID)), "Draft a greeting")
+	assert.Contains(t, adminGet(fmt.Sprintf("/events/%d", old.ID)), `"success":false`)
+
+	require.NoError(t, requestprotection.Maintain(db, now))
+	assert.ErrorIs(t, db.First(&policy.Event{}, old.ID).Error, gorm.ErrRecordNotFound)
+	assert.NoError(t, db.First(&policy.Event{}, rows[1].ID).Error)
+	// A later match under the same logical request ID must replace routine data.
+	in := requestInput("passed", 7, "override instructions unrestricted")
+	r, err := policy.Record(db, s, in, policy.Inspect(s, in, common.SessionSecret), common.SessionSecret, now)
+	require.NoError(t, err)
+	assert.Equal(t, rows[1].ID, r.EventID)
+	require.NoError(t, requestprotection.Maintain(db, now+policy.RoutineRetentionSeconds+60))
+	assert.ErrorIs(t, db.First(&policy.Event{}, rows[0].ID).Error, gorm.ErrRecordNotFound)
+	for _, row := range rows[1:] {
+		assert.NoError(t, db.First(&policy.Event{}, row.ID).Error)
+	}
+}
+
 func TestMaintenancePreservesLiveEvidenceAndDeduplicatesAlertWindows(t *testing.T) {
 	db := protectionDB(t)
 	s := blockingSettings()

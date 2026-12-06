@@ -29,6 +29,7 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from '@/components/ui/collapsible'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 
 import { getEvents } from '../api'
 import type { EventFilters, ProtectionEvent } from '../types'
@@ -49,14 +50,15 @@ const EMPTY_EVENTS: ProtectionEvent[] = []
 
 export function EventsPanel() {
   const { t } = useTranslation()
+  const [view, setView] = useState<'risk' | 'all'>('risk')
   const [page, setPage] = useState(1)
   const [filters, setFilters] = useState(EMPTY_FILTERS)
   const [applied, setApplied] = useState(EMPTY_FILTERS)
   const [detail, setDetail] = useState<ProtectionEvent | null>(null)
   const [action, setAction] = useState<ReviewAction | null>(null)
   const query = useQuery({
-    queryKey: ['request-protection', 'events', page, applied],
-    queryFn: () => getEvents(page, applied),
+    queryKey: ['request-protection', 'events', view, page, applied],
+    queryFn: () => getEvents(page, applied, view),
     // Returning to a cached filter must still request the latest risk records.
     staleTime: 0,
   })
@@ -93,6 +95,9 @@ export function EventsPanel() {
     setPage(1)
   }
 
+  const emptyTitle =
+    view === 'all' ? t('No requests found') : t('No protection events')
+
   return (
     <div
       className='min-w-0 space-y-4'
@@ -105,9 +110,7 @@ export function EventsPanel() {
         columns={columns}
         isLoading={query.isPending}
         isFetching={query.isFetching}
-        emptyTitle={
-          query.isError ? t('Failed to load logs') : t('No protection events')
-        }
+        emptyTitle={query.isError ? t('Failed to load logs') : emptyTitle}
         emptyIcon={
           query.isError ? (
             <AlertTriangle className='text-destructive size-6' />
@@ -138,6 +141,20 @@ export function EventsPanel() {
         tableClassName='[&_[data-slot=table]]:text-[13px] [&_[data-slot=table]_td]:text-[13px] [&_[data-slot=table]_th]:text-[13px]'
         toolbar={
           <div className='space-y-3'>
+            <ToggleGroup
+              aria-label={t('Protection logs')}
+              size='sm'
+              variant='outline'
+              value={[view]}
+              onValueChange={([value]) => {
+                if (value !== 'risk' && value !== 'all') return
+                setView(value)
+                setPage(1)
+              }}
+            >
+              <ToggleGroupItem value='risk'>{t('Risk events')}</ToggleGroupItem>
+              <ToggleGroupItem value='all'>{t('All requests')}</ToggleGroupItem>
+            </ToggleGroup>
             <EventsFilterToolbar
               table={table}
               filters={filters}
@@ -158,7 +175,7 @@ export function EventsPanel() {
         afterTable={
           <p className='text-muted-foreground text-xs'>
             {t(
-              'Recorded violations count retained, deduplicated matches for this user. False positives are excluded. Only matching or failed inspections are logged.'
+              'Routine request logs expire after 24 hours. Risk events follow the configured retention period.'
             )}
           </p>
         }

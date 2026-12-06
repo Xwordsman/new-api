@@ -39,6 +39,9 @@ func (taskHandler) Run(ctx context.Context, task *model.SystemTask, runnerID str
 }
 
 func Maintain(db *gorm.DB, now int64) error {
+	if err := db.Where("review = ? AND created_at <= ?", policy.RoutineReview, now-policy.RoutineRetentionSeconds).Delete(&policy.Event{}).Error; err != nil {
+		return err
+	}
 	s, err := policy.GetSettings(db)
 	if err != nil {
 		return err
@@ -54,7 +57,11 @@ func Maintain(db *gorm.DB, now int64) error {
 		cutoff = min(cutoff, state.StartedAt-int64(state.WindowMinutes)*60)
 	}
 	for _, table := range []any{&policy.Event{}, &policy.Audit{}, &policy.Alert{}} {
-		if err = db.Where("created_at < ?", cutoff).Delete(table).Error; err != nil {
+		q := db.Where("created_at < ?", cutoff)
+		if _, ok := table.(*policy.Event); ok {
+			q = q.Where("review <> ? OR review IS NULL", policy.RoutineReview)
+		}
+		if err = q.Delete(table).Error; err != nil {
 			return err
 		}
 	}

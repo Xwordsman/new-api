@@ -97,13 +97,14 @@ export async function dryRun(input: {
 }
 export async function getEvents(
   page: number,
-  filters: EventFilters
+  filters: EventFilters,
+  view: 'risk' | 'all'
 ): Promise<ProtectionPage<ProtectionEvent>> {
   return requireServerSuccess(
     (
       await api.get<Envelope<ProtectionPage<ProtectionEvent>>>(
         `${base}/events`,
-        { params: { page, ...filters } }
+        { params: { page, ...filters, ...(view === 'all' ? { view } : {}) } }
       )
     ).data
   ).data

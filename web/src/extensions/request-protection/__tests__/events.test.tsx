@@ -95,6 +95,59 @@ it('refreshes the event list when the administrator submits unchanged filters', 
   expect(get).toHaveBeenCalledTimes(2)
 })
 
+it('shows risk events by default and lets administrators inspect routine requests without review actions', async () => {
+  const user = userEvent.setup()
+  const routine = {
+    ...event,
+    decision: 'allow',
+    review: 'not_required',
+    counted: false,
+    violation_count: 0,
+  }
+  const get = vi
+    .spyOn(api, 'get')
+    .mockResolvedValueOnce({
+      data: { success: true, data: { items: [], total: 0, page: 1 } },
+    })
+    .mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: {
+          items: [
+            { ...routine, finding: 'clear' },
+            { ...routine, id: 72, finding: 'not_checked' },
+          ],
+          total: 2,
+          page: 1,
+        },
+      },
+    })
+    .mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: { request_content: 'Routine input', audits: [] },
+      },
+    })
+  renderEvents()
+  await screen.findByText('No protection events')
+  expect(get.mock.calls[0]?.[1]?.params).not.toHaveProperty('view')
+  await user.click(screen.getByRole('button', { name: 'All requests' }))
+  const passed = await screen.findByRole('row', { name: /Passed/ })
+  expect(get).toHaveBeenLastCalledWith(expect.any(String), {
+    params: expect.objectContaining({ page: 1, view: 'all' }),
+  })
+  expect(screen.getByRole('cell', { name: /Not checked/ })).toBeVisible()
+  await user.click(within(passed).getByRole('button', { name: 'View details' }))
+  const details = await screen.findByRole('dialog')
+  expect(await within(details).findByText('Routine input')).toBeVisible()
+  expect(
+    within(details).queryByRole('button', { name: 'Pause this user' })
+  ).not.toBeInTheDocument()
+  expect(
+    within(details).queryByRole('button', { name: 'Confirm violation' })
+  ).not.toBeInTheDocument()
+})
+
 it('applies all selected filters from page one and preserves them when paging with an unsaved draft', async () => {
   const user = userEvent.setup()
   const get = vi.spyOn(api, 'get').mockResolvedValue({

@@ -29,6 +29,7 @@ export function ProtectionLabel(props: { value: string }) {
     attack: t('Malicious cyberattacks'),
     sexual: t('Pornography and sexual exploitation'),
     clear: t('No risk detected'),
+    not_checked: t('Not checked'),
     violation: t('Clear violation'),
     rule_match: t('Custom rule match'),
     keyword_match: t('Keyword match'),
@@ -36,6 +37,7 @@ export function ProtectionLabel(props: { value: string }) {
     custom_keyword: t('Custom keyword'),
     review_needed: t('Needs manual review'),
     check_failed: t('Inspection failed'),
+    not_required: '—',
     upstream_refusal: t('Upstream refusal'),
     legacy_event: t('Legacy event'),
     custom_rule: t('Custom local rule matched'),
@@ -84,6 +86,15 @@ export function ProtectionLabel(props: { value: string }) {
     realtime_uninspected: t('Realtime frames are not inspected'),
   }
   return <span>{labels[props.value] || props.value || '—'}</span>
+}
+
+export function InspectionResult({ event }: { event: ProtectionEvent }) {
+  const { t } = useTranslation()
+  if (event.finding === 'not_checked') return <span>{t('Not checked')}</span>
+  if (event.finding === 'clear' && event.review === 'not_required') {
+    return <span>{t('Passed')}</span>
+  }
+  return <ProtectionLabel value={event.decision} />
 }
 
 export function SuspectedIntent(props: { event: ProtectionEvent }) {
