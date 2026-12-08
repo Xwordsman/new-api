@@ -1,5 +1,3 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Plus, Sparkles, Trash2 } from 'lucide-react'
 /*
 Copyright (C) 2023-2026 QuantumNous
 
@@ -18,6 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { Plus, Sparkles, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -25,11 +25,17 @@ import { toast } from 'sonner'
 import { EmptyState } from '@/components/empty-state'
 import { SectionPageLayout } from '@/components/layout/components/section-page-layout'
 import { Button } from '@/components/ui/button'
-import { Checkbox } from '@/components/ui/checkbox'
+import { Combobox } from '@/components/ui/combobox'
+import { Field, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
-import { getServerErrorMessage } from '@/lib/server-error-message'
+import { getEnabledModels } from '@/features/channels/api'
+import {
+  getServerErrorMessage,
+  requireServerSuccess,
+} from '@/lib/server-error-message'
 
 import {
   studio,
@@ -40,7 +46,6 @@ import {
   type Settings,
   type Template,
 } from './api'
-import { supportedVideoModes, videoModes } from './video-modes'
 
 const modelKinds = {
   image: 'Image',
@@ -55,7 +60,7 @@ const templateKinds = {
   note: 'Illustrated note',
   cover: 'Cover design',
 } as const
-const newProfile: Profile = { model: '', kind: 'image', max_images: 1 }
+const newProfile: Profile = { model: '', kind: 'image', automatic: true }
 const newTemplate: Template = {
   kind: 'image',
   title: '',
@@ -114,17 +119,31 @@ function withRowIDs(settings: Settings) {
 function SettingsForm({ initial }: { initial: Settings }) {
   const { t } = useTranslation()
   const client = useQueryClient()
+  const models = useQuery({
+    queryKey: ['enabled-models'],
+    queryFn: async () => requireServerSuccess(await getEnabledModels()),
+  })
   const [form, setForm] = useState(() => withRowIDs(initial))
   const [saving, setSaving] = useState(false)
   const profiles = form.profiles ?? []
   const templates = form.templates ?? []
+  const modelOptions = [...new Set(models.data?.data ?? [])]
+    .sort((a, b) => a.localeCompare(b))
+    .map((model) => ({ value: model, label: model }))
+  const canPick =
+    !models.isPending && !models.isError && modelOptions.length > 0
+  const picked = profiles.filter((profile) => profile.model)
+  const hasDuplicate =
+    new Set(picked.map(({ kind, model }) => `${kind}:${model}`)).size !==
+    picked.length
+  const canSave = !hasDuplicate && picked.length === profiles.length
 
-  function updateProfile(index: number, patch: Partial<Profile>) {
+  function updateProfile(index: number, profile: Profile) {
     setForm((prev) => ({
       ...prev,
       profiles:
         prev.profiles?.map((entry, i) =>
-          i === index ? { ...entry, ...patch } : entry
+          i === index ? { ...profile, rowID: entry.rowID } : entry
         ) ?? [],
     }))
   }
@@ -143,7 +162,7 @@ function SettingsForm({ initial }: { initial: Settings }) {
       className='max-w-5xl space-y-5'
       onSubmit={async (e) => {
         e.preventDefault()
-        if (saving) return
+        if (saving || !canSave) return
         setSaving(true)
         try {
           const saved = await studio.saveSettings({
@@ -182,16 +201,17 @@ function SettingsForm({ initial }: { initial: Settings }) {
         <section className='bg-card space-y-4 rounded-xl border p-4'>
           <div className='flex flex-wrap items-start justify-between gap-3'>
             <div>
-              <h2 className='font-semibold'>{t('Model capabilities')}</h2>
+              <h2 className='font-semibold'>{t('Models')}</h2>
               <p className='text-muted-foreground text-sm'>
                 {t(
-                  'Compatible models are discovered from active channels. Add a profile to configure supported parameters, vision or speech.'
+                  'Choose from enabled site models. Users select supported generation settings in the gallery.'
                 )}
               </p>
             </div>
             <Button
               type='button'
               variant='outline'
+              disabled={!canPick}
               onClick={() =>
                 setForm((prev) => ({
                   ...prev,
@@ -206,48 +226,81 @@ function SettingsForm({ initial }: { initial: Settings }) {
               {t('Add model')}
             </Button>
           </div>
+          {models.isPending && (
+            <p role='status' className='text-muted-foreground text-sm'>
+              {t('Loading…')}
+            </p>
+          )}
+          {models.isError && (
+            <div className='flex items-center gap-2'>
+              <p role='status' className='text-muted-foreground text-sm'>
+                {t('Could not load studio models')}
+              </p>
+              <Button
+                type='button'
+                variant='outline'
+                size='sm'
+                onClick={() => void models.refetch()}
+              >
+                {t('Retry')}
+              </Button>
+            </div>
+          )}
+          {!models.isPending && !models.isError && !modelOptions.length && (
+            <p role='status' className='text-muted-foreground text-sm'>
+              {t('No models available')}
+            </p>
+          )}
           {profiles.map((profile, index) => (
             <div
               key={profile.rowID}
               className='space-y-3 rounded-xl border p-3'
             >
-              <div className='flex items-end gap-2'>
-                <label className='min-w-0 flex-1 space-y-1 text-sm'>
-                  {t('Model name')}
-                  <Input
-                    required
-                    maxLength={255}
+              <div className='flex flex-wrap items-end gap-2'>
+                <Field className='min-w-40 flex-1 gap-1'>
+                  <FieldLabel htmlFor={`studio-model-${profile.rowID}`}>
+                    {t('Model name')}
+                  </FieldLabel>
+                  <Combobox
+                    id={`studio-model-${profile.rowID}`}
+                    options={modelOptions}
                     value={profile.model}
-                    onChange={(e) =>
-                      updateProfile(index, { model: e.target.value })
-                    }
+                    placeholder={t('Search models...')}
+                    emptyText={t('No model found.')}
+                    disabled={saving || !canPick}
+                    onValueChange={(model) => {
+                      if (model && model !== profile.model) {
+                        updateProfile(index, {
+                          ...newProfile,
+                          model,
+                          kind: profile.kind,
+                        })
+                      }
+                    }}
                   />
-                </label>
-                <label className='space-y-1 text-sm'>
-                  {t('Type')}
-                  <select
-                    className='bg-background block h-9 rounded-md border px-2'
+                </Field>
+                <Field className='w-auto gap-1'>
+                  <FieldLabel htmlFor={`studio-kind-${profile.rowID}`}>
+                    {t('Type')}
+                  </FieldLabel>
+                  <NativeSelect
+                    id={`studio-kind-${profile.rowID}`}
                     value={profile.kind}
                     onChange={(e) => {
-                      const kind = e.target.value as Kind
                       updateProfile(index, {
                         ...newProfile,
                         model: profile.model,
-                        kind,
-                        references: kind === 'vision' ? 1 : 0,
-                        video_modes: kind === 'video' ? ['text'] : undefined,
-                        max_images: kind === 'image' ? 1 : 0,
-                        voices: kind === 'speech' ? ['alloy'] : [],
+                        kind: e.target.value as Kind,
                       })
                     }}
                   >
                     {Object.entries(modelKinds).map(([value, label]) => (
-                      <option key={value} value={value}>
+                      <NativeSelectOption key={value} value={value}>
                         {t(label)}
-                      </option>
+                      </NativeSelectOption>
                     ))}
-                  </select>
-                </label>
+                  </NativeSelect>
+                </Field>
                 <Button
                   type='button'
                   size='icon'
@@ -263,104 +316,13 @@ function SettingsForm({ initial }: { initial: Settings }) {
                   <Trash2 />
                 </Button>
               </div>
-              <div className='grid gap-3 sm:grid-cols-3'>
-                {(profile.kind === 'image' || profile.kind === 'video') && (
-                  <CommaField
-                    key='size'
-                    label={t('Supported sizes')}
-                    values={profile.sizes}
-                    onChange={(sizes) => updateProfile(index, { sizes })}
-                  />
-                )}
-                {profile.kind === 'image' && (
-                  <CommaField
-                    key='quality'
-                    label={t('Supported qualities')}
-                    values={profile.qualities}
-                    onChange={(qualities) =>
-                      updateProfile(index, { qualities })
-                    }
-                  />
-                )}
-                {profile.kind === 'video' && (
-                  <CommaField
-                    key='seconds'
-                    label={t('Supported durations (seconds)')}
-                    values={profile.seconds}
-                    onChange={(seconds) => updateProfile(index, { seconds })}
-                  />
-                )}
-                {profile.kind === 'video' && (
-                  <fieldset className='space-y-1 text-sm'>
-                    <legend className='mb-1'>{t('Video modes')}</legend>
-                    {videoModes.map(({ id, label }) => {
-                      const selected = supportedVideoModes(profile)
-                      return (
-                        <label key={id} className='flex items-center gap-2'>
-                          <Checkbox
-                            checked={selected.includes(id)}
-                            disabled={
-                              selected.length === 1 && selected.includes(id)
-                            }
-                            onCheckedChange={(checked) => {
-                              updateProfile(index, {
-                                video_modes: checked
-                                  ? [...selected, id]
-                                  : selected.filter((mode) => mode !== id),
-                              })
-                            }}
-                          />
-                          {t(label)}
-                        </label>
-                      )
-                    })}
-                  </fieldset>
-                )}
-                {profile.kind === 'speech' && (
-                  <CommaField
-                    key='voices'
-                    label={t('Supported voices')}
-                    values={profile.voices}
-                    onChange={(voices) => updateProfile(index, { voices })}
-                  />
-                )}
-                {['image', 'vision'].includes(profile.kind) && (
-                  <label className='space-y-1 text-sm'>
-                    {t('Maximum reference images')}
-                    <Input
-                      type='number'
-                      min={profile.kind === 'vision' ? 1 : 0}
-                      max={profile.kind === 'image' ? 4 : 2}
-                      step={1}
-                      value={profile.references ?? 0}
-                      onChange={(e) =>
-                        updateProfile(index, {
-                          references: e.target.valueAsNumber || 0,
-                        })
-                      }
-                    />
-                  </label>
-                )}
-                {profile.kind === 'image' && (
-                  <label className='space-y-1 text-sm'>
-                    {t('Maximum images per request')}
-                    <Input
-                      type='number'
-                      min={1}
-                      max={4}
-                      step={1}
-                      value={profile.max_images ?? 1}
-                      onChange={(e) =>
-                        updateProfile(index, {
-                          max_images: e.target.valueAsNumber || 1,
-                        })
-                      }
-                    />
-                  </label>
-                )}
-              </div>
             </div>
           ))}
+          {hasDuplicate && (
+            <p role='alert' className='text-destructive text-sm'>
+              {t('A model can only be added once per type.')}
+            </p>
+          )}
         </section>
         <section className='bg-card space-y-4 rounded-xl border p-4'>
           <div className='flex flex-wrap items-start justify-between gap-3'>
@@ -482,40 +444,10 @@ function SettingsForm({ initial }: { initial: Settings }) {
             </div>
           ))}
         </section>
-        <Button type='submit' disabled={saving}>
+        <Button type='submit' disabled={saving || !canSave}>
           {t('Save changes')}
         </Button>
       </fieldset>
     </form>
-  )
-}
-
-function CommaField({
-  label,
-  values,
-  onChange,
-}: {
-  label: string
-  values?: string[]
-  onChange: (values: string[]) => void
-}) {
-  return (
-    <label className='space-y-1 text-sm'>
-      {label}
-      <Input
-        key={values?.join(', ')}
-        defaultValue={values?.join(', ')}
-        onBlur={(e) =>
-          onChange([
-            ...new Set(
-              e.target.value
-                .split(',')
-                .map((item) => item.trim())
-                .filter(Boolean)
-            ),
-          ])
-        }
-      />
-    </label>
   )
 }

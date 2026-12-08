@@ -92,14 +92,14 @@ func TestStudioSessionWalletAndWorkOwnership(t *testing.T) {
 		_ = model.DB.Where("user_id IN ?", []int{user.Id, other.Id}).Delete(&model.UserSession{}).Error
 		_ = model.DB.Delete(&model.User{}, []int{user.Id, other.Id}).Error
 	})
-	channel := model.Channel{Type: constant.ChannelTypeOpenAI, Name: "studio-validation", Key: "simulated-upstream", Status: common.ChannelStatusEnabled, Models: "gpt-image-1,gpt-4o-mini", Group: "default", BaseURL: &upstream.URL}
+	channel := model.Channel{Type: constant.ChannelTypeOpenAI, Name: "studio-validation", Key: "simulated-upstream", Status: common.ChannelStatusEnabled, Models: "gpt-image-1,gpt-image-2,gpt-4o-mini", Group: "default", BaseURL: &upstream.URL}
 	require.NoError(t, channel.Insert())
 	t.Cleanup(func() {
 		_ = model.DB.Where("channel_id = ?", channel.Id).Delete(&model.Ability{}).Error
 		_ = model.DB.Delete(&channel).Error
 	})
 	model.InitChannelCache()
-	require.NoError(t, model.DB.Save(&model.Option{Key: "CreationStudioSettings", Value: `{"enabled":true,"profiles":[{"model":"gpt-image-1","kind":"image","sizes":["1024x1024"],"max_images":2,"references":1}]}`}).Error)
+	require.NoError(t, model.DB.Save(&model.Option{Key: "CreationStudioSettings", Value: `{"enabled":true,"profiles":[{"model":"gpt-image-1","kind":"image","sizes":["1024x1024"],"max_images":2,"references":1},{"model":"gpt-image-2","kind":"image","automatic":true}]}`}).Error)
 	access, err := service.CreateLoginSession(user.Id, "studio-test", "127.0.0.1", "studio-test")
 	require.NoError(t, err)
 	viewer, err := service.CreateLoginSession(other.Id, "studio-test", "127.0.0.1", "studio-test")
@@ -318,15 +318,16 @@ func TestStudioSessionWalletAndWorkOwnership(t *testing.T) {
 		model.InitChannelCache()
 		option := model.Option{Key: "CreationStudioSettings"}
 		require.NoError(t, model.DB.First(&option).Error)
-		t.Cleanup(func() { require.NoError(t, model.DB.Save(&option).Error) })
-		require.NoError(t, model.DB.Model(&option).Update("value", `{"enabled":true,"profiles":[{"model":"wan2.2-kf2v-flash","kind":"video","video_modes":["frames"],"sizes":["1280x720"],"seconds":["5"]}]}`).Error)
+		previousSettings := option.Value
+		t.Cleanup(func() { require.NoError(t, model.DB.Model(&option).Update("value", previousSettings).Error) })
+		require.NoError(t, model.DB.Model(&option).Update("value", `{"enabled":true,"profiles":[{"model":"wan2.2-kf2v-flash","kind":"video","automatic":true}]}`).Error)
 		catalog := send(http.MethodGet, "/catalog", access.AccessToken, nil)
 		require.Equal(t, http.StatusOK, catalog.Code, catalog.Body.String())
 		var available struct {
 			Data struct{ Models []studio.Choice }
 		}
 		require.NoError(t, common.Unmarshal(catalog.Body.Bytes(), &available))
-		assert.Contains(t, available.Data.Models, studio.Choice{Profile: studio.Profile{Model: name, Kind: "video", VideoModes: []string{"frames"}, Sizes: []string{"1280x720"}, Seconds: []string{"5"}}, Group: "default", Label: service.GetUserUsableGroups("default")["default"], Operation: "video"})
+		require.Contains(t, available.Data.Models, studio.Choice{Profile: studio.Profile{Model: name, Kind: "video", Automatic: true, MaxImages: 1, References: 2, VideoModes: []string{"frames"}, Sizes: []string{"832x480", "1280x720", "1920x1080"}, Seconds: []string{"5"}}, Group: "default", Label: service.GetUserUsableGroups("default")["default"], Operation: "video"})
 		ids := make([]string, 0, 2)
 		encoded := make([]string, 0, 2)
 		for _, pixel := range []color.RGBA{{R: 255, A: 255}, {B: 255, A: 255}} {
@@ -386,6 +387,41 @@ func TestStudioSessionWalletAndWorkOwnership(t *testing.T) {
 		assert.Equal(t, project.State, saved.Data.State)
 		assert.Equal(t, http.StatusOK, send(http.MethodDelete, path, access.AccessToken, nil).Code)
 		assert.Equal(t, http.StatusNotFound, send(http.MethodGet, path, access.AccessToken, nil).Code)
+	})
+
+	t.Run("gallery parameters come from the selected model", func(t *testing.T) {
+		response := send(http.MethodGet, "/catalog", access.AccessToken, nil)
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		var available struct {
+			Data struct{ Models []studio.Choice }
+		}
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &available))
+		profiles := make(map[string]studio.Profile)
+		for _, choice := range available.Data.Models {
+			if choice.Kind == "image" && choice.Group == "default" {
+				profiles[choice.Model] = choice.Profile
+			}
+		}
+		assert.Equal(t, []string{"1024x1024"}, profiles["gpt-image-1"].Sizes)
+		assert.Equal(t, 2, profiles["gpt-image-1"].MaxImages)
+		automatic := profiles["gpt-image-2"]
+		assert.Contains(t, automatic.Sizes, "2048x1152")
+		assert.Contains(t, automatic.Qualities, "high")
+		assert.Equal(t, 4, automatic.MaxImages)
+		request := map[string]any{"id": uuid.NewString(), "model": "gpt-image-2", "group": "default", "source": "image", "prompt": "A teacup on a table", "size": "2048x1152", "quality": "unsupported"}
+		before := len(upstream.captured())
+		response = send(http.MethodPost, "/generate/image", access.AccessToken, request)
+		assert.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
+		assert.Len(t, upstream.captured(), before)
+		request["quality"] = "high"
+		response = send(http.MethodPost, "/generate/image", access.AccessToken, request)
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		requests := upstream.captured()
+		require.Len(t, requests, before+1)
+		var submitted map[string]any
+		require.NoError(t, common.Unmarshal([]byte(requests[before].Body), &submitted))
+		assert.Equal(t, "2048x1152", submitted["size"])
+		assert.Equal(t, "high", submitted["quality"])
 	})
 
 	t.Run("archive a video and compose with subtitles", func(t *testing.T) {

@@ -28,7 +28,12 @@ import { StudioQueueBadge } from './studio-queue-badge'
 import { styles, type StudioStyleTemplate } from './style-data'
 import { StylePicker } from './style-picker'
 import { supportedVideoModes, videoModes } from './video-modes'
-import { defaultVideoSize, resolveVideoSize, videoSize } from './video-options'
+import {
+  defaultVideoSize,
+  resolveVideoSize,
+  videoSize,
+  type VideoSize,
+} from './video-options'
 import { VideoParameters } from './video-parameters'
 
 const videoStyles = styles.filter((style) => style.target === 'video')
@@ -77,8 +82,8 @@ export function VideoComposer({
   const [busy, setBusy] = useState(false)
   const [prompt, setPrompt] = useState(initial.prompt)
   const [preferred, setPreferred] = useState(initial.choice)
-  const [size, setSize] = useState(() =>
-    initial.size ? videoSize(initial.size) : defaultVideoSize
+  const [size, setSize] = useState<VideoSize | undefined>(() =>
+    initial.size ? videoSize(initial.size) : undefined
   )
   const [seconds, setSeconds] = useState(initial.seconds ?? '')
   const [count, setCount] = useState(1)
@@ -97,7 +102,12 @@ export function VideoComposer({
   const textModel =
     textModels.find((entry) => entry.group === model?.group) ?? textModels[0]
   const sizes = (model?.sizes ?? []).map(videoSize)
-  const currentSize = model ? resolveVideoSize(sizes, size) : size
+  let currentSize: VideoSize | undefined
+  if (!model) {
+    currentSize = size ?? defaultVideoSize
+  } else if (size || !model.automatic) {
+    currentSize = resolveVideoSize(sizes, size ?? defaultVideoSize)
+  }
   const currentSeconds = model?.seconds?.includes(seconds) ? seconds : ''
   const refs = frames
     .slice(0, references)
@@ -285,6 +295,10 @@ export function VideoComposer({
             <VideoParameters
               sizes={sizes}
               size={currentSize}
+              onDefaultSize={
+                model?.automatic ? () => setSize(undefined) : undefined
+              }
+              ratioFromFrames={Boolean(model?.automatic && modeID === 'frames')}
               durations={model?.seconds ?? []}
               seconds={currentSeconds}
               count={count}

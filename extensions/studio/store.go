@@ -24,6 +24,7 @@ const optionKey = "CreationStudioSettings"
 type Profile struct {
 	Model      string   `json:"model"`
 	Kind       string   `json:"kind"`
+	Automatic  bool     `json:"automatic,omitempty"`
 	Sizes      []string `json:"sizes"`
 	Qualities  []string `json:"qualities"`
 	Seconds    []string `json:"seconds"`
@@ -195,8 +196,16 @@ func putSettings(c *gin.Context) {
 		fail(c, 400, "Invalid studio settings")
 		return
 	}
-	for _, p := range settings.Profiles {
-		if !slices.Contains([]string{"image", "video", "text", "vision", "speech"}, p.Kind) || strings.TrimSpace(p.Model) == "" || len(p.Model) > 255 || p.References < 0 || p.References > 4 || (p.Kind == "video" && p.References > 2) || (p.Kind == "vision" && (p.References < 1 || p.References > 2)) || (p.Kind == "speech" && len(p.Voices) == 0) || p.MaxImages < 0 || p.MaxImages > 4 {
+	for i, p := range settings.Profiles {
+		if !slices.Contains([]string{"image", "video", "text", "vision", "speech"}, p.Kind) || strings.TrimSpace(p.Model) == "" || len(p.Model) > 255 {
+			fail(c, 400, "Invalid studio settings")
+			return
+		}
+		if p.Automatic {
+			settings.Profiles[i] = Profile{Model: p.Model, Kind: p.Kind, Automatic: true}
+			continue
+		}
+		if p.References < 0 || p.References > 4 || (p.Kind == "video" && p.References > 2) || (p.Kind == "vision" && (p.References < 1 || p.References > 2)) || (p.Kind == "speech" && len(p.Voices) == 0) || p.MaxImages < 0 || p.MaxImages > 4 {
 			fail(c, 400, "Invalid studio settings")
 			return
 		}

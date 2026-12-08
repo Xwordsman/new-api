@@ -95,11 +95,11 @@ func choices(c *gin.Context, onlyGroup, onlyModel string) ([]Choice, map[string]
 		videoBindings := taskBindings(generation, operations["video"].path, key.model)
 		for _, kind := range []string{"image", "video", "text", "vision", "speech"} {
 			profile, explicit := configured[key.model][kind]
-			if !explicit {
-				if kind == "vision" || kind == "speech" {
-					continue
-				}
-				profile = Profile{Model: key.model, Kind: kind, MaxImages: 1}
+			if !explicit && (kind == "vision" || kind == "speech") {
+				continue
+			}
+			if !explicit || profile.Automatic {
+				profile = automaticProfile(key.model, kind, groupChannels, videoBindings)
 			}
 			var operation string
 			var supported int

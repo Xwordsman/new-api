@@ -27,6 +27,7 @@ export type VideoMode = 'text' | 'image' | 'frames'
 export type Profile = {
   model: string
   kind: Kind
+  automatic?: boolean
   sizes?: string[]
   qualities?: string[]
   seconds?: string[]

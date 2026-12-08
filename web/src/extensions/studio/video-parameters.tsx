@@ -21,6 +21,8 @@ import {
 export function VideoParameters({
   sizes,
   size,
+  onDefaultSize,
+  ratioFromFrames,
   durations,
   seconds,
   count,
@@ -31,6 +33,8 @@ export function VideoParameters({
 }: {
   sizes: VideoSize[]
   size?: VideoSize
+  onDefaultSize?: () => void
+  ratioFromFrames: boolean
   durations: string[]
   seconds: string
   count: number
@@ -41,7 +45,10 @@ export function VideoParameters({
 }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage ?? i18n.language)
-  const forRatio = sizes.filter((option) => option.ratio === size?.ratio)
+  const forRatio =
+    size && !ratioFromFrames
+      ? sizes.filter((option) => option.ratio === size.ratio)
+      : sizes
   const supportedRatios = [
     ...new Set([...videoRatios, ...sizes.map((option) => option.ratio)]),
   ]
@@ -62,7 +69,7 @@ export function VideoParameters({
       ? t('{{number}} s', { number: formatNumber(Number(value), locale) })
       : defaultLabel
   const summary = [
-    size?.ratio,
+    !ratioFromFrames && size?.ratio,
     size?.resolution,
     durationLabel(seconds),
     countLabel(count),
@@ -92,45 +99,58 @@ export function VideoParameters({
         className='studio-picker studio-parameter-picker'
         aria-label={t('Parameters')}
       >
-        {size ? (
+        {size || sizes.length > 0 ? (
           <>
-            <AspectRatioOptions
-              label={t('Aspect ratio')}
-              options={supportedRatios.map((value) => ({
-                value,
-                label: value,
-                disabled:
-                  sizes.length > 0 &&
-                  !sizes.some((option) => option.ratio === value),
-              }))}
-              value={size.ratio}
-              onChange={(ratio) => {
-                if (ratio === size.ratio) return
-                const preferred = {
-                  ratio,
-                  resolution: size.resolution,
-                  value: '',
-                }
-                onSize(resolveVideoSize(sizes, preferred) ?? preferred)
-              }}
-            />
+            {!ratioFromFrames && (
+              <AspectRatioOptions
+                label={t('Aspect ratio')}
+                options={supportedRatios.map((value) => ({
+                  value,
+                  label: value,
+                  disabled:
+                    sizes.length > 0 &&
+                    !sizes.some((option) => option.ratio === value),
+                }))}
+                value={size?.ratio ?? ''}
+                onChange={(ratio) => {
+                  if (ratio === size?.ratio) return
+                  const preferred = {
+                    ratio,
+                    resolution: size?.resolution ?? '',
+                    value: '',
+                  }
+                  onSize(resolveVideoSize(sizes, preferred) ?? preferred)
+                }}
+              />
+            )}
             <ParameterOptions
               label={t('Resolution')}
-              options={supportedResolutions.map((value) => ({
-                value,
-                label: value,
-                disabled:
-                  sizes.length > 0 &&
-                  !forRatio.some((option) => option.resolution === value),
-              }))}
-              value={size.resolution}
+              options={[
+                ...(onDefaultSize ? [{ value: '', label: defaultLabel }] : []),
+                ...supportedResolutions.map((value) => ({
+                  value,
+                  label: value,
+                  disabled:
+                    sizes.length > 0 &&
+                    !forRatio.some((option) => option.resolution === value),
+                })),
+              ]}
+              value={size?.resolution ?? ''}
               onChange={(resolution) => {
-                if (resolution === size.resolution) return
-                const preferred = { ratio: size.ratio, resolution, value: '' }
+                if (!resolution) {
+                  onDefaultSize?.()
+                  return
+                }
+                if (resolution === size?.resolution) return
+                const preferred = {
+                  ratio: size?.ratio ?? '',
+                  resolution,
+                  value: '',
+                }
                 onSize(resolveVideoSize(forRatio, preferred) ?? preferred)
               }}
             />
-            {matchingSizes.length > 1 && (
+            {size && matchingSizes.length > 1 && (
               <ParameterOptions
                 label={t('Size')}
                 options={matchingSizes.map(({ value }) => ({
