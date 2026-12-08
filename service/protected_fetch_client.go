@@ -29,6 +29,7 @@ type ssrfProtectedRoundTripper struct {
 	dialContext   func(ctx context.Context, network, address string) (net.Conn, error)
 	getProtection func() (*common.SSRFProtection, bool, error)
 	proxy         func(*http.Request) (*url.URL, error)
+	verifyTLS     bool
 
 	mutex      sync.Mutex
 	transports map[string]*http.Transport
@@ -57,6 +58,22 @@ func currentFetchProtection() (*common.SSRFProtection, bool, error) {
 
 func newProtectedFetchHTTPClient() *http.Client {
 	return newProtectedFetchHTTPClientWithDialer(nil, nil, nil)
+}
+
+// NewPublicHTTPSFetchClient only downloads public HTTPS resources, even if
+// the global fetch settings allow private addresses or plain HTTP.
+func NewPublicHTTPSFetchClient() *http.Client {
+	client := newProtectedFetchHTTPClientWithProxy(nil, nil, func() (*common.SSRFProtection, bool, error) {
+		protection, err := common.NewSSRFProtectionFromFetchSetting(false, false, false, nil, nil, []string{"443"}, true)
+		return protection, true, err
+	}, func(req *http.Request) (*url.URL, error) {
+		if req.URL.Scheme != "https" || req.URL.User != nil {
+			return nil, fmt.Errorf("only credential-free HTTPS URLs are allowed")
+		}
+		return nil, nil
+	})
+	client.Transport.(*ssrfProtectedRoundTripper).verifyTLS = true
+	return client
 }
 
 func newProtectedFetchHTTPClientWithDialer(resolver ssrfResolver, dialContext func(ctx context.Context, network, address string) (net.Conn, error), getProtection func() (*common.SSRFProtection, bool, error)) *http.Client {
@@ -161,7 +178,7 @@ func (t *ssrfProtectedRoundTripper) newTransport(proxyURL *url.URL) *http.Transp
 		Proxy:               proxyFunc,
 		DialContext:         dialContext,
 	}
-	if common.TLSInsecureSkipVerify {
+	if common.TLSInsecureSkipVerify && !t.verifyTLS {
 		transport.TLSClientConfig = common.InsecureTLSConfig.Clone()
 	}
 	return transport

@@ -19,6 +19,11 @@ For commercial licensing, please contact support@quantumnous.com
 // Static translation keys that don't get picked up by the t('...') regex.
 // These cover dynamic labels (e.g. constants, configs) that are passed into t at runtime.
 export const STATIC_I18N_KEYS = [
+  // Illustrated note examples are selected by writing scene.
+  'studio.note.examples.topic',
+  'studio.note.examples.article',
+  'studio.note.examples.remix',
+  'studio.note.examples.materials',
   'Invalid group appearance settings',
   'Group appearance changed. Reload before saving.',
   'Unable to save group appearance settings',

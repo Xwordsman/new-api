@@ -1,0 +1,975 @@
+{
+  "version": 1,
+  "categories": [
+    {
+      "id": "ecommerce",
+      "label": "电商"
+    },
+    {
+      "id": "beauty",
+      "label": "美妆个护"
+    },
+    {
+      "id": "food",
+      "label": "美食探店"
+    },
+    {
+      "id": "fashion",
+      "label": "服饰穿搭"
+    },
+    {
+      "id": "home",
+      "label": "家居家装"
+    },
+    {
+      "id": "education",
+      "label": "教育培训"
+    },
+    {
+      "id": "career",
+      "label": "职场生活"
+    },
+    {
+      "id": "travel",
+      "label": "户外旅行"
+    },
+    {
+      "id": "digital",
+      "label": "3C数码"
+    },
+    {
+      "id": "baby",
+      "label": "母婴"
+    },
+    {
+      "id": "fitness",
+      "label": "健身减肥"
+    },
+    {
+      "id": "general",
+      "label": "通用"
+    }
+  ],
+  "tags": [
+    {
+      "id": "trend",
+      "label": "全网爆款"
+    },
+    {
+      "id": "hot",
+      "label": "热门"
+    },
+    {
+      "id": "bigtext",
+      "label": "大字报"
+    },
+    {
+      "id": "poster",
+      "label": "版式海报"
+    },
+    {
+      "id": "magazine",
+      "label": "杂志"
+    },
+    {
+      "id": "collage",
+      "label": "拼贴"
+    },
+    {
+      "id": "handdrawn",
+      "label": "手绘"
+    },
+    {
+      "id": "chibi",
+      "label": "Q版漫画"
+    },
+    {
+      "id": "minimal",
+      "label": "极简"
+    },
+    {
+      "id": "movie",
+      "label": "电影海报"
+    },
+    {
+      "id": "memo",
+      "label": "备忘录"
+    },
+    {
+      "id": "product",
+      "label": "产品摄影"
+    },
+    {
+      "id": "portrait",
+      "label": "写实人像"
+    },
+    {
+      "id": "illustration",
+      "label": "插画"
+    }
+  ],
+  "styles": [
+    {
+      "id": "img-trend-figure",
+      "title": "收藏级手办",
+      "target": "image",
+      "category": "general",
+      "tags": [
+        "trend",
+        "hot",
+        "product"
+      ],
+      "description": "把角色、宠物或商品做成 1/7 树脂手办，配亚克力底座、包装盒与建模屏幕的桌面实拍，适合头像、晒图与潮玩概念图。",
+      "defaults": {
+        "ratio": "3:4",
+        "resolution": "2k",
+        "count": 2
+      },
+      "image": "img-trend-figure.webp"
+    },
+    {
+      "id": "img-trend-miniature",
+      "title": "微缩小世界",
+      "target": "image",
+      "category": "general",
+      "tags": [
+        "trend",
+        "hot",
+        "product"
+      ],
+      "description": "拇指小人在放大的日常物件里生活探险，移轴微距带来夸张的尺度反差，适合创意种草图与治愈系配图。",
+      "defaults": {
+        "ratio": "3:4",
+        "resolution": "2k",
+        "count": 2
+      },
+      "image": "img-trend-miniature.webp"
+    },
+    {
+      "id": "img-trend-felt",
+      "title": "毛毡手作",
+      "target": "image",
+      "category": "general",
+      "tags": [
+        "trend",
+        "hot",
+        "handdrawn"
+      ],
+      "description": "羊毛毡或黏土手作质感的微距实拍，纤维与指纹压痕清晰可见，适合萌系角色、头像与节日小物。",
+      "defaults": {
+        "ratio": "3:4",
+        "resolution": "2k",
+        "count": 2
+      },
+      "image": "img-trend-felt.webp"
+    },
+    {
+      "id": "img-trend-chibi",
+      "title": "Q版萌物",
+      "target": "image",
+      "category": "general",
+      "tags": [
+        "trend",
+        "hot",
+        "chibi"
+      ],
+      "description": "两三头身的软胶质感 Q 版形象，大眼腮红、居中留白，适合头像、表情包与 IP 形象草图。",
+      "defaults": {
+        "ratio": "1:1",
+        "resolution": "2k",
+        "count": 2
+      },
+      "image": "img-trend-chibi.webp"
+    },
+    {
+      "id": "img-trend-film",
+      "title": "胶片 CCD",
+      "target": "image",
+      "category": "general",
+      "tags": [
+        "trend",
+        "hot",
+        "portrait"
+      ],
+      "description": "直闪过曝、颗粒漏光的胶片与 CCD 随手拍质感，适合怀旧氛围图、朋友圈与小红书日常。",
+      "defaults": {
+        "ratio": "3:4",
+        "resolution": "2k",
+        "count": 2
+      },
+      "image": "img-trend-film.webp"
+    },
+    {
+      "id": "img-trend-cinema",
+      "title": "电影三宫格",
+      "target": "image",
+      "category": "general",
+      "tags": [
+        "trend",
+        "hot",
+        "movie"
+      ],
+      "description": "三格宽银幕剧照上下拼接并配中文字幕，用三个镜头讲一个小故事，适合抖音、小红书的氛围叙事图。",
+      "defaults": {
+        "ratio": "9:16",
+        "resolution": "2k",
+        "count": 2
+      },
+      "image": "img-trend-cinema.webp"
+    },
+    {
+      "id": "img-trend-pet",
+      "title": "萌宠拟人",
+      "target": "image",
+      "category": "general",
+      "tags": [
+        "trend",
+        "hot",
+        "portrait"
+      ],
+      "description": "让猫狗穿上戏服或职业装的写实抓拍，表情认真反差萌，适合宠物号、头像与节日整活图。",
+      "defaults": {
+        "ratio": "3:4",
+        "resolution": "2k",
+        "count": 2
+      },
+      "image": "img-trend-pet.webp"
+    },
+    {
+      "id": "img-trend-animefilm",
+      "title": "手绘动画电影",
+      "target": "image",
+      "category": "general",
+      "tags": [
+        "trend",
+        "hot",
+        "illustration"
+      ],
+      "description": "水彩背景美术配赛璐璐角色的治愈系动画电影画面，适合壁纸、头像与插画配图。",
+      "defaults": {
+        "ratio": "3:4",
+        "resolution": "2k",
+        "count": 2
+      },
+      "image": "img-trend-animefilm.webp"
+    },
+    {
+      "id": "img-ecom-white",
+      "title": "电商白底主图",
+      "target": "image",
+      "category": "ecommerce",
+      "tags": [
+        "hot",
+        "product",
+        "minimal"
+      ],
+      "description": "纯白背景、商品居中、柔光棚拍，适合电商平台主图与详情页首图。",
+      "defaults": {
+        "ratio": "1:1",
+        "resolution": "2k",
+        "count": 4
+      },
+      "image": "img-ecom-white.webp"
+    },
+    {
+      "id": "img-ecom-scene",
+      "title": "电商场景图",
+      "target": "image",
+      "category": "ecommerce",
+      "tags": [
+        "hot",
+        "product"
+      ],
+      "description": "把商品放进真实使用场景，道具点缀、自然窗光，适合主图第二张与种草配图。",
+      "defaults": {
+        "ratio": "1:1",
+        "resolution": "2k",
+        "count": 4
+      },
+      "image": "img-ecom-scene.webp"
+    },
+    {
+      "id": "img-ecom-studio",
+      "title": "棚拍质感大片",
+      "target": "image",
+      "category": "ecommerce",
+      "tags": [
+        "product"
+      ],
+      "description": "同色系渐变背景加几何展台与戏剧光，适合新品首发、详情页头图与海报底图。",
+      "defaults": {
+        "ratio": "3:4",
+        "resolution": "2k",
+        "count": 2
+      },
+      "image": "img-ecom-studio.webp"
+    },
+    {
+      "id": "img-food-closeup",
+      "title": "美食特写",
+      "target": "image",
+      "category": "food",
+      "tags": [
+        "hot",
+        "product"
+      ],
+      "description": "近景特写突出油润光泽、热气与食材纹理，适合探店配图与菜品图。",
+      "defaults": {
+        "ratio": "3:4",
+        "resolution": "2k",
+        "count": 4
+      },
+      "image": "img-food-closeup.webp"
+    },
+    {
+      "id": "img-fashion-ootd",
+      "title": "穿搭街拍",
+      "target": "image",
+      "category": "fashion",
+      "tags": [
+        "portrait",
+        "magazine"
+      ],
+      "description": "全身入镜的街拍抓拍，版型与面料清晰，适合穿搭分享与服装上新。",
+      "defaults": {
+        "ratio": "3:4",
+        "resolution": "2k",
+        "count": 4
+      },
+      "image": "img-fashion-ootd.webp"
+    },
+    {
+      "id": "img-home-interior",
+      "title": "家居空间",
+      "target": "image",
+      "category": "home",
+      "tags": [
+        "minimal"
+      ],
+      "description": "广角平视的空间实景，线条端正、自然光充足，适合家居好物与装修分享。",
+      "defaults": {
+        "ratio": "4:3",
+        "resolution": "2k",
+        "count": 2
+      },
+      "image": "img-home-interior.webp"
+    },
+    {
+      "id": "img-beauty-texture",
+      "title": "美妆质地",
+      "target": "image",
+      "category": "beauty",
+      "tags": [
+        "product"
+      ],
+      "description": "产品与膏体质地同框的微距特写，突出水润光泽，适合护肤彩妆种草。",
+      "defaults": {
+        "ratio": "3:4",
+        "resolution": "2k",
+        "count": 4
+      },
+      "image": "img-beauty-texture.webp"
+    },
+    {
+      "id": "img-digital-tech",
+      "title": "3C 科技感",
+      "target": "image",
+      "category": "digital",
+      "tags": [
+        "product"
+      ],
+      "description": "深色背景、冷色轮廓光与悬浮展示，适合耳机、键盘、手机配件等数码产品。",
+      "defaults": {
+        "ratio": "1:1",
+        "resolution": "2k",
+        "count": 2
+      },
+      "image": "img-digital-tech.webp"
+    },
+    {
+      "id": "img-baby-warm",
+      "title": "母婴温馨",
+      "target": "image",
+      "category": "baby",
+      "tags": [
+        "product"
+      ],
+      "description": "奶白与浅杏色调的柔光生活场景，安心温柔，适合母婴用品与育儿分享。",
+      "defaults": {
+        "ratio": "3:4",
+        "resolution": "2k",
+        "count": 4
+      },
+      "image": "img-baby-warm.webp"
+    },
+    {
+      "id": "img-travel-scenery",
+      "title": "旅行风光",
+      "target": "image",
+      "category": "travel",
+      "tags": [
+        "hot"
+      ],
+      "description": "黄金时刻的开阔风景与引导线构图，适合旅行攻略配图与目的地种草。",
+      "defaults": {
+        "ratio": "3:4",
+        "resolution": "2k",
+        "count": 2
+      },
+      "image": "img-travel-scenery.webp"
+    },
+    {
+      "id": "img-edu-flat",
+      "title": "扁平知识插画",
+      "target": "image",
+      "category": "education",
+      "tags": [
+        "illustration",
+        "minimal"
+      ],
+      "description": "干净的扁平矢量插画，适合课程配图、知识科普与流程说明。",
+      "defaults": {
+        "ratio": "4:3",
+        "resolution": "2k",
+        "count": 2
+      },
+      "image": "img-edu-flat.webp"
+    },
+    {
+      "id": "img-career-portrait",
+      "title": "职场形象照",
+      "target": "image",
+      "category": "career",
+      "tags": [
+        "portrait"
+      ],
+      "description": "干净背景、自然自信的半身形象照，适合职场分享、个人简介与讲师介绍。",
+      "defaults": {
+        "ratio": "3:4",
+        "resolution": "2k",
+        "count": 2
+      },
+      "image": "img-career-portrait.webp"
+    },
+    {
+      "id": "cover-magazine",
+      "title": "时尚杂志",
+      "target": "cover",
+      "category": "fashion",
+      "tags": [
+        "magazine",
+        "hot"
+      ],
+      "description": "杂志封面式排版，大刊头加精致主视觉，适合穿搭、美妆、生活方式类笔记。",
+      "defaults": {
+        "ratio": "3:4",
+        "resolution": "2k",
+        "count": 2
+      },
+      "image": "cover-magazine.webp"
+    },
+    {
+      "id": "cover-collage",
+      "title": "手账拼贴",
+      "target": "cover",
+      "category": "general",
+      "tags": [
+        "collage",
+        "hot"
+      ],
+      "description": "纸胶带、贴纸、撕纸与照片拼贴，温柔有生活感，适合日常、旅行、好物合集。",
+      "defaults": {
+        "ratio": "3:4",
+        "resolution": "2k",
+        "count": 2
+      },
+      "image": "cover-collage.webp"
+    },
+    {
+      "id": "cover-chibi",
+      "title": "Q版漫画",
+      "target": "cover",
+      "category": "general",
+      "tags": [
+        "chibi",
+        "illustration"
+      ],
+      "description": "原创 Q 版大头小人加漫画气泡，俏皮有趣，适合吐槽、日常、经验分享。",
+      "defaults": {
+        "ratio": "3:4",
+        "resolution": "2k",
+        "count": 2
+      },
+      "image": "cover-chibi.webp"
+    },
+    {
+      "id": "cover-movie",
+      "title": "电影海报",
+      "target": "cover",
+      "category": "travel",
+      "tags": [
+        "movie"
+      ],
+      "description": "电影感调色与大片构图，标题像片名，适合旅行、vlog、故事型笔记。",
+      "defaults": {
+        "ratio": "3:4",
+        "resolution": "2k",
+        "count": 2
+      },
+      "image": "cover-movie.webp"
+    },
+    {
+      "id": "cover-handdrawn",
+      "title": "手绘涂鸦",
+      "target": "cover",
+      "category": "education",
+      "tags": [
+        "handdrawn"
+      ],
+      "description": "白底马克笔手写与彩色简笔涂鸦，轻松可爱，适合学习方法、教程、知识科普。",
+      "defaults": {
+        "ratio": "3:4",
+        "resolution": "2k",
+        "count": 2
+      },
+      "image": "cover-handdrawn.webp"
+    },
+    {
+      "id": "cover-memo",
+      "title": "备忘录",
+      "target": "cover",
+      "category": "career",
+      "tags": [
+        "memo",
+        "hot"
+      ],
+      "description": "手机备忘录界面式封面，像随手记下的干货，真实感强，适合职场、学习、清单。",
+      "defaults": {
+        "ratio": "3:4",
+        "resolution": "2k",
+        "count": 2
+      },
+      "image": "cover-memo.webp"
+    },
+    {
+      "id": "cover-redblack",
+      "title": "红黑榜",
+      "target": "cover",
+      "category": "beauty",
+      "tags": [
+        "poster",
+        "hot"
+      ],
+      "description": "左红右黑对比分栏，一眼看出推荐与避雷，适合测评、好物对比、避坑。",
+      "defaults": {
+        "ratio": "3:4",
+        "resolution": "2k",
+        "count": 2
+      },
+      "image": "cover-redblack.webp"
+    },
+    {
+      "id": "cover-minimal",
+      "title": "极简留白",
+      "target": "cover",
+      "category": "home",
+      "tags": [
+        "minimal"
+      ],
+      "description": "大面积留白、小字号标题与单一主体，高级克制，适合家居、生活方式、品牌感内容。",
+      "defaults": {
+        "ratio": "3:4",
+        "resolution": "2k",
+        "count": 2
+      },
+      "image": "cover-minimal.webp"
+    },
+    {
+      "id": "cover-poster-swiss",
+      "title": "版式海报·网格",
+      "target": "cover",
+      "category": "general",
+      "tags": [
+        "poster",
+        "minimal"
+      ],
+      "description": "瑞士网格版式，大字号与细线条秩序感强，适合知识、设计、读书类内容。",
+      "defaults": {
+        "ratio": "3:4",
+        "resolution": "2k",
+        "count": 2
+      },
+      "image": "cover-poster-swiss.webp"
+    },
+    {
+      "id": "cover-checklist",
+      "title": "清单卡片",
+      "target": "cover",
+      "category": "education",
+      "tags": [
+        "poster",
+        "memo"
+      ],
+      "description": "圆角卡片加勾选清单，结构清楚好收藏，适合清单、攻略、必备合集。",
+      "defaults": {
+        "ratio": "3:4",
+        "resolution": "2k",
+        "count": 2
+      },
+      "image": "cover-checklist.webp"
+    },
+    {
+      "id": "cover-compare",
+      "title": "改造对比·示意插画",
+      "target": "cover",
+      "category": "home",
+      "tags": [
+        "illustration",
+        "bigtext"
+      ],
+      "description": "扁平插画左右分栏，展示房间、书桌、收纳或学习计划改造前后的变化，适合整理收纳、家居改造与学习进步；不用于身材、皮肤等身体效果对比。",
+      "defaults": {
+        "ratio": "3:4",
+        "resolution": "2k",
+        "count": 2
+      },
+      "image": "cover-compare.webp"
+    },
+    {
+      "id": "cover-fitness-plan",
+      "title": "健身打卡·计划卡",
+      "target": "cover",
+      "category": "fitness",
+      "tags": [
+        "illustration",
+        "poster"
+      ],
+      "description": "清爽的打卡日历与运动小图标，强调坚持与计划，适合健身打卡、运动计划与习惯养成；不做身材前后对比。",
+      "defaults": {
+        "ratio": "3:4",
+        "resolution": "2k",
+        "count": 2
+      },
+      "image": "cover-fitness-plan.webp"
+    },
+    {
+      "id": "cover-food-bigtext",
+      "title": "探店大字",
+      "target": "cover",
+      "category": "food",
+      "tags": [
+        "bigtext",
+        "product"
+      ],
+      "description": "满版美食实拍加描边大字，食欲感与信息量兼顾，适合探店、菜谱、外卖测评。",
+      "defaults": {
+        "ratio": "3:4",
+        "resolution": "2k",
+        "count": 2
+      },
+      "image": "cover-food-bigtext.webp"
+    },
+    {
+      "id": "cover-tech-review",
+      "title": "数码测评",
+      "target": "cover",
+      "category": "digital",
+      "tags": [
+        "product",
+        "bigtext"
+      ],
+      "description": "深色科技背景加产品主图与参数式标题，专业感强，适合数码测评与选购指南。",
+      "defaults": {
+        "ratio": "3:4",
+        "resolution": "2k",
+        "count": 2
+      },
+      "image": "cover-tech-review.webp"
+    },
+    {
+      "id": "cover-bigtext-red",
+      "title": "大字报·红色",
+      "target": "cover",
+      "category": "general",
+      "tags": [
+        "bigtext"
+      ],
+      "description": "正红底超大白字，冲击力最强，适合干货、避坑、观点类笔记。",
+      "defaults": {
+        "ratio": "3:4",
+        "resolution": "2k",
+        "count": 2
+      },
+      "image": "cover-bigtext-red.webp"
+    },
+    {
+      "id": "cover-bigtext-yellow",
+      "title": "大字报·黄黑撞色",
+      "target": "cover",
+      "category": "general",
+      "tags": [
+        "bigtext"
+      ],
+      "description": "明黄底黑字加警示条纹，适合避坑、提醒、红线清单类内容。",
+      "defaults": {
+        "ratio": "3:4",
+        "resolution": "2k",
+        "count": 2
+      },
+      "image": "cover-bigtext-yellow.webp"
+    },
+    {
+      "id": "cover-ecom-promo",
+      "title": "电商活动海报",
+      "target": "cover",
+      "category": "ecommerce",
+      "tags": [
+        "poster",
+        "product"
+      ],
+      "description": "商品主图加醒目活动标题，热闹不杂乱，适合店铺上新、活动预告与详情页头图。",
+      "defaults": {
+        "ratio": "3:4",
+        "resolution": "2k",
+        "count": 2
+      },
+      "image": "cover-ecom-promo.webp"
+    },
+    {
+      "id": "note-cream-diary",
+      "title": "奶油手账·日常分享",
+      "target": "note",
+      "category": "general",
+      "tags": [
+        "collage",
+        "hot"
+      ],
+      "description": "文案语气温柔治愈，像和闺蜜聊天；封面是奶油色手账拼贴，内页延续纸胶带与照片拼贴。适合日常记录、好物分享与生活方式。",
+      "defaults": {
+        "ratio": "3:4",
+        "resolution": "2k",
+        "count": 3
+      },
+      "image": "note-cream-diary.webp"
+    },
+    {
+      "id": "note-knowledge-card",
+      "title": "干货知识卡",
+      "target": "note",
+      "category": "education",
+      "tags": [
+        "poster",
+        "bigtext"
+      ],
+      "description": "文案语气干脆利落、条理清楚，结论先行、多用编号；封面是高对比大字知识卡，内页是统一配色的要点卡片。适合干货、教程与学习方法。",
+      "defaults": {
+        "ratio": "3:4",
+        "resolution": "2k",
+        "count": 3
+      },
+      "image": "note-knowledge-card.webp"
+    },
+    {
+      "id": "note-explore-shop",
+      "title": "探店实拍",
+      "target": "note",
+      "category": "food",
+      "tags": [
+        "product",
+        "hot"
+      ],
+      "description": "文案语气热情真实、像朋友安利，信息具体到点单与价格；封面是满版美食实拍加描边大字，内页是菜品近景与店内环境实拍。适合探店、美食与咖啡馆。",
+      "defaults": {
+        "ratio": "3:4",
+        "resolution": "2k",
+        "count": 3
+      },
+      "image": "note-explore-shop.webp"
+    },
+    {
+      "id": "note-beauty-review",
+      "title": "美妆测评",
+      "target": "note",
+      "category": "beauty",
+      "tags": [
+        "magazine",
+        "product"
+      ],
+      "description": "文案语气专业但亲切，按维度给结论、不夸大功效；封面是雾粉色杂志感产品排列，内页是质地特写与色号、包装的并排对比卡片，不做上脸前后对比。适合护肤彩妆测评与好物推荐。",
+      "defaults": {
+        "ratio": "3:4",
+        "resolution": "2k",
+        "count": 3
+      },
+      "image": "note-beauty-review.webp"
+    },
+    {
+      "id": "note-outfit",
+      "title": "穿搭分享",
+      "target": "note",
+      "category": "fashion",
+      "tags": [
+        "portrait",
+        "magazine"
+      ],
+      "description": "文案语气轻松自信，具体写身高体型、尺码与搭配思路；封面是全身街拍加杂志感标题，内页是单品平铺与细节特写。适合穿搭、上新与身材分享。",
+      "defaults": {
+        "ratio": "3:4",
+        "resolution": "2k",
+        "count": 3
+      },
+      "image": "note-outfit.webp"
+    },
+    {
+      "id": "note-home-reno",
+      "title": "家居改造",
+      "target": "note",
+      "category": "home",
+      "tags": [
+        "minimal"
+      ],
+      "description": "文案语气踏实耐心，写清预算、尺寸与踩坑；封面是明亮的空间实景加极简标题，内页是改造前后与好物细节。适合装修、收纳与家居好物。",
+      "defaults": {
+        "ratio": "3:4",
+        "resolution": "2k",
+        "count": 3
+      },
+      "image": "note-home-reno.webp"
+    },
+    {
+      "id": "note-travel-guide",
+      "title": "旅行攻略",
+      "target": "note",
+      "category": "travel",
+      "tags": [
+        "movie",
+        "hot"
+      ],
+      "description": "文案语气有画面感又实用，路线、交通与预算写清楚；封面是电影感风光大片加片名式标题，内页是路线地图卡与景点实拍。适合旅行攻略与周末出游。",
+      "defaults": {
+        "ratio": "3:4",
+        "resolution": "2k",
+        "count": 3
+      },
+      "image": "note-travel-guide.webp"
+    },
+    {
+      "id": "note-career-memo",
+      "title": "职场成长",
+      "target": "note",
+      "category": "career",
+      "tags": [
+        "memo"
+      ],
+      "description": "文案语气真诚克制，像前辈分享经验，结论先行、少说教；封面是备忘录界面式大标题，内页是统一的编号要点页。适合职场经验、学习规划与自我成长。",
+      "defaults": {
+        "ratio": "3:4",
+        "resolution": "2k",
+        "count": 3
+      },
+      "image": "note-career-memo.webp"
+    },
+    {
+      "id": "video-product-360",
+      "title": "产品 360° 展示",
+      "target": "video",
+      "category": "ecommerce",
+      "tags": [
+        "hot",
+        "product",
+        "minimal"
+      ],
+      "description": "商品立在匀速旋转的展台上，固定机位完整转一圈，适合电商主图视频与详情页首屏。",
+      "defaults": {
+        "ratio": "9:16",
+        "resolution": "720p",
+        "count": 1
+      },
+      "image": "video-product-360.webp"
+    },
+    {
+      "id": "video-unboxing",
+      "title": "开箱特写",
+      "target": "video",
+      "category": "digital",
+      "tags": [
+        "hot",
+        "product"
+      ],
+      "description": "只出镜双手，俯拍与斜侧特写交替拆箱取物，节奏舒缓真实，适合新品开箱与种草视频。",
+      "defaults": {
+        "ratio": "9:16",
+        "resolution": "720p",
+        "count": 1
+      },
+      "image": "video-unboxing.webp"
+    },
+    {
+      "id": "video-talking-bg",
+      "title": "口播背景",
+      "target": "video",
+      "category": "general",
+      "tags": [
+        "minimal"
+      ],
+      "description": "不出现人物的虚化背景画面，中间留出站位、后景带轻微动态，适合抠像口播与知识分享视频。",
+      "defaults": {
+        "ratio": "9:16",
+        "resolution": "720p",
+        "count": 1
+      },
+      "image": "video-talking-bg.webp"
+    },
+    {
+      "id": "video-food-steam",
+      "title": "美食蒸汽特写",
+      "target": "video",
+      "category": "food",
+      "tags": [
+        "hot",
+        "product"
+      ],
+      "description": "微距慢推，热气在逆光里升腾，酱汁流淌或芝士拉丝，适合美食探店与菜品展示视频。",
+      "defaults": {
+        "ratio": "9:16",
+        "resolution": "720p",
+        "count": 1
+      },
+      "image": "video-food-steam.webp"
+    },
+    {
+      "id": "video-fashion-walk",
+      "title": "穿搭走秀",
+      "target": "video",
+      "category": "fashion",
+      "tags": [
+        "portrait",
+        "magazine"
+      ],
+      "description": "原创模特迎面走来再转身，镜头后退跟拍并推近细节，适合服饰上新与穿搭分享视频。",
+      "defaults": {
+        "ratio": "9:16",
+        "resolution": "720p",
+        "count": 1
+      },
+      "image": "video-fashion-walk.webp"
+    },
+    {
+      "id": "video-scenery-timelapse",
+      "title": "风景延时",
+      "target": "video",
+      "category": "travel",
+      "tags": [
+        "hot",
+        "movie"
+      ],
+      "description": "固定机位大远景，云层流动、光影推移、天色渐变，适合旅行记录与片头空镜。",
+      "defaults": {
+        "ratio": "16:9",
+        "resolution": "720p",
+        "count": 1
+      },
+      "image": "video-scenery-timelapse.webp"
+    }
+  ]
+}

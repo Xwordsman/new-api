@@ -555,6 +555,7 @@ export interface ModelGroupSelectorProps {
   // Common props
   className?: string
   disabled?: boolean
+  emptyMessage?: string
 }
 
 /**
@@ -570,8 +571,10 @@ export const ModelGroupSelector: React.FC<ModelGroupSelectorProps> = ({
   onGroupChange,
   className,
   disabled = false,
+  emptyMessage,
 }) => {
   const { t } = useTranslation()
+  const empty = Boolean(emptyMessage && !groups.length && !models.length)
   const [open, setOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const isMobile = useIsMobile()
@@ -655,17 +658,20 @@ export const ModelGroupSelector: React.FC<ModelGroupSelectorProps> = ({
         className
       )}
       disabled={disabled}
-      role='combobox'
+      role={empty ? undefined : 'combobox'}
       size='sm'
+      type='button'
       variant='outline'
     >
       <CpuIcon className='text-muted-foreground size-4 shrink-0' />
       <span className='min-w-0 truncate text-xs'>
-        {currentModel?.label || t('Model')}
+        {empty ? t('Select model') : currentModel?.label || t('Model')}
       </span>
-      <span className='bg-muted text-muted-foreground hidden max-w-20 shrink-0 rounded px-1.5 py-0.5 text-[10px] sm:inline-flex'>
-        {currentGroup?.label || t('Group')}
-      </span>
+      {!empty && (
+        <span className='bg-muted text-muted-foreground hidden max-w-20 shrink-0 rounded px-1.5 py-0.5 text-[10px] sm:inline-flex'>
+          {currentGroup?.label || t('Group')}
+        </span>
+      )}
       <ChevronsUpDown className='text-muted-foreground ml-auto size-3.5 shrink-0 opacity-60' />
     </Button>
   )
@@ -806,6 +812,22 @@ export const ModelGroupSelector: React.FC<ModelGroupSelectorProps> = ({
       </div>
     </div>
   )
+
+  if (empty) {
+    return (
+      <Popover open={open} onOpenChange={setOpen}>
+        <PopoverTrigger disabled={disabled} render={renderTrigger()} />
+        <PopoverContent
+          align='start'
+          aria-label={t('Select model')}
+          className='max-w-[calc(100vw-20px)] rounded-xl px-3.5 py-3'
+          sideOffset={8}
+        >
+          <p className='text-muted-foreground text-xs'>{emptyMessage}</p>
+        </PopoverContent>
+      </Popover>
+    )
+  }
 
   return isMobile ? (
     <Drawer open={open} onOpenChange={setOpen}>

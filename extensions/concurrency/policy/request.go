@@ -46,6 +46,32 @@ type Request struct {
 	lost      bool
 }
 
+type UserQueueStatus struct {
+	Enabled   bool `json:"enabled"`
+	Running   int  `json:"running"`
+	Queued    int  `json:"queued"`
+	UserLimit int  `json:"user_limit"`
+}
+
+func CurrentUserQueue(ctx context.Context, userID int, group string) (UserQueueStatus, error) {
+	s, err := CachedSettings()
+	if err != nil || !s.Enabled {
+		return UserQueueStatus{}, err
+	}
+	store, err := CurrentStore()
+	if err != nil {
+		return UserQueueStatus{}, err
+	}
+	resource := "user:" + strconv.Itoa(userID)
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	counts, err := store.ActiveCounts(ctx, resource, "wait:"+resource)
+	if err != nil {
+		return UserQueueStatus{}, err
+	}
+	return UserQueueStatus{Enabled: true, Running: counts[0], Queued: counts[1], UserLimit: s.UserLimit(userID, group)}, nil
+}
+
 // Admit uses the account group, never the key's routing group. Every API key
 // and transport owned by the same user competes for the same user resource.
 func Admit(ctx context.Context, store Store, s Settings, userID int, group string) (*Request, error) {

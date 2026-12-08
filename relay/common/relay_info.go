@@ -144,7 +144,7 @@ type RelayInfo struct {
 	// BillingSource identifies wallet, subscription, or isolated promotional funding.
 	BillingSource string
 	// Finalized promotional requests expose both shares for reconciliation.
-	PromotionalConsumed int
+	PromotionalConsumed       int
 	PromotionalWalletConsumed int
 	// SubscriptionId is the user_subscriptions.id used when BillingSource == "subscription"
 	SubscriptionId int
@@ -686,6 +686,9 @@ func genBaseRelayInfo(c *gin.Context, request dto.Request) *RelayInfo {
 		info.IsPlayground = true
 		info.RequestURLPath = strings.TrimPrefix(info.RequestURLPath, "/pg")
 		info.RequestURLPath = "/v1" + info.RequestURLPath
+	}
+	if common.GetContextKeyBool(c, constant.ContextKeySessionRelay) {
+		info.IsPlayground = true
 	}
 
 	userSetting, ok := common.GetContextKeyType[dto.UserSetting](c, constant.ContextKeyUserSetting)

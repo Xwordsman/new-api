@@ -9,6 +9,7 @@ import (
 	"github.com/QuantumNous/new-api/controller"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/gin-contrib/gzip"
+	"github.com/gin-contrib/static"
 	"github.com/gin-gonic/gin"
 )
 
@@ -18,8 +19,18 @@ type WebAssets struct {
 	IndexPage []byte
 }
 
+type dashboardStaticFiles struct{ static.ServeFileSystem }
+
+func (files dashboardStaticFiles) Exists(prefix, path string) bool {
+	// The studio page shares a path with the directory containing its media.
+	if path == "/studio" || path == "/studio/" {
+		return false
+	}
+	return files.ServeFileSystem.Exists(prefix, path)
+}
+
 func SetWebRouter(router *gin.Engine, assets WebAssets, pluginDispatcher gin.HandlerFunc) {
-	frontendFS := common.EmbedFolder(assets.BuildFS, "web/dist")
+	frontendFS := dashboardStaticFiles{common.EmbedFolder(assets.BuildFS, "web/dist")}
 	compress := gzip.Gzip(gzip.DefaultCompression)
 
 	router.NoRoute(

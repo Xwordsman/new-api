@@ -138,6 +138,7 @@ const URL_TO_CONFIG_MAP: Record<string, { section: string; module: string }> = {
 }
 
 const URL_TO_FEATURE_MAP: Record<string, keyof ExtensionFeatures> = {
+  '/studio': 'studio',
   '/checkin': 'checkin',
   '/lucky-draw': 'lucky_draw',
   '/channel-monitor': 'channel_monitor',

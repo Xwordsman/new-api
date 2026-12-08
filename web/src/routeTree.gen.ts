@@ -27,6 +27,7 @@ import { Route as errors404RouteImport } from './routes/(errors)/404'
 import { Route as errors500RouteImport } from './routes/(errors)/500'
 import { Route as errors503RouteImport } from './routes/(errors)/503'
 import { Route as AuthenticatedChat2linkRouteImport } from './routes/_authenticated/chat2link'
+import { Route as AuthenticatedStudioRouteImport } from './routes/_authenticated/studio'
 import { Route as AuthenticatedSystemSettingsRouteRouteImport } from './routes/_authenticated/system-settings/route'
 import { Route as AboutIndexRouteImport } from './routes/about/index'
 import { Route as DocsIndexRouteImport } from './routes/docs/index'
@@ -71,6 +72,7 @@ import { Route as AuthenticatedSystemSettingsRedemptionStoresRouteImport } from 
 import { Route as AuthenticatedSystemSettingsReferralsRouteImport } from './routes/_authenticated/system-settings/referrals'
 import { Route as AuthenticatedSystemSettingsRegistrationRiskRouteImport } from './routes/_authenticated/system-settings/registration-risk'
 import { Route as AuthenticatedSystemSettingsRequestProtectionRouteImport } from './routes/_authenticated/system-settings/request-protection'
+import { Route as AuthenticatedSystemSettingsStudioRouteImport } from './routes/_authenticated/system-settings/studio'
 import { Route as AuthenticatedTaskPluginsIndexRouteImport } from './routes/_authenticated/task-plugins/index'
 import { Route as AuthenticatedTicketsIndexRouteImport } from './routes/_authenticated/tickets/index'
 import { Route as AuthenticatedUsageLogsIndexRouteImport } from './routes/_authenticated/usage-logs/index'
@@ -186,6 +188,11 @@ const errors503Route = errors503RouteImport.update({
 const AuthenticatedChat2linkRoute = AuthenticatedChat2linkRouteImport.update({
   id: '/chat2link',
   path: '/chat2link',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
+const AuthenticatedStudioRoute = AuthenticatedStudioRouteImport.update({
+  id: '/studio',
+  path: '/studio',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
 const AuthenticatedSystemSettingsRouteRoute =
@@ -443,6 +450,12 @@ const AuthenticatedSystemSettingsRequestProtectionRoute =
     path: '/request-protection',
     getParentRoute: () => AuthenticatedSystemSettingsRouteRoute,
   } as any)
+const AuthenticatedSystemSettingsStudioRoute =
+  AuthenticatedSystemSettingsStudioRouteImport.update({
+    id: '/studio',
+    path: '/studio',
+    getParentRoute: () => AuthenticatedSystemSettingsRouteRoute,
+  } as any)
 const AuthenticatedTaskPluginsIndexRoute =
   AuthenticatedTaskPluginsIndexRouteImport.update({
     id: '/task-plugins/',
@@ -627,6 +640,7 @@ export interface FileRoutesByFullPath {
   '/500': typeof errors500Route
   '/503': typeof errors503Route
   '/chat2link': typeof AuthenticatedChat2linkRoute
+  '/studio': typeof AuthenticatedStudioRoute
   '/oauth/$provider': typeof OauthProviderRoute
   '/about/': typeof AboutIndexRoute
   '/docs/': typeof DocsIndexRoute
@@ -652,6 +666,7 @@ export interface FileRoutesByFullPath {
   '/system-settings/referrals': typeof AuthenticatedSystemSettingsReferralsRoute
   '/system-settings/registration-risk': typeof AuthenticatedSystemSettingsRegistrationRiskRoute
   '/system-settings/request-protection': typeof AuthenticatedSystemSettingsRequestProtectionRoute
+  '/system-settings/studio': typeof AuthenticatedSystemSettingsStudioRoute
   '/usage-logs/$section': typeof AuthenticatedUsageLogsSectionRoute
   '/usage-logs/audit': typeof AuthenticatedUsageLogsAuditRoute
   '/docs/guides/$slug': typeof DocsGuidesSlugRoute
@@ -716,6 +731,7 @@ export interface FileRoutesByTo {
   '/500': typeof errors500Route
   '/503': typeof errors503Route
   '/chat2link': typeof AuthenticatedChat2linkRoute
+  '/studio': typeof AuthenticatedStudioRoute
   '/oauth/$provider': typeof OauthProviderRoute
   '/about': typeof AboutIndexRoute
   '/docs': typeof DocsIndexRoute
@@ -741,6 +757,7 @@ export interface FileRoutesByTo {
   '/system-settings/referrals': typeof AuthenticatedSystemSettingsReferralsRoute
   '/system-settings/registration-risk': typeof AuthenticatedSystemSettingsRegistrationRiskRoute
   '/system-settings/request-protection': typeof AuthenticatedSystemSettingsRequestProtectionRoute
+  '/system-settings/studio': typeof AuthenticatedSystemSettingsStudioRoute
   '/usage-logs/$section': typeof AuthenticatedUsageLogsSectionRoute
   '/usage-logs/audit': typeof AuthenticatedUsageLogsAuditRoute
   '/docs/guides/$slug': typeof DocsGuidesSlugRoute
@@ -809,6 +826,7 @@ export interface FileRoutesById {
   '/(errors)/500': typeof errors500Route
   '/(errors)/503': typeof errors503Route
   '/_authenticated/chat2link': typeof AuthenticatedChat2linkRoute
+  '/_authenticated/studio': typeof AuthenticatedStudioRoute
   '/oauth/$provider': typeof OauthProviderRoute
   '/about/': typeof AboutIndexRoute
   '/docs/': typeof DocsIndexRoute
@@ -834,6 +852,7 @@ export interface FileRoutesById {
   '/_authenticated/system-settings/referrals': typeof AuthenticatedSystemSettingsReferralsRoute
   '/_authenticated/system-settings/registration-risk': typeof AuthenticatedSystemSettingsRegistrationRiskRoute
   '/_authenticated/system-settings/request-protection': typeof AuthenticatedSystemSettingsRequestProtectionRoute
+  '/_authenticated/system-settings/studio': typeof AuthenticatedSystemSettingsStudioRoute
   '/_authenticated/usage-logs/$section': typeof AuthenticatedUsageLogsSectionRoute
   '/_authenticated/usage-logs/audit': typeof AuthenticatedUsageLogsAuditRoute
   '/docs/guides/$slug': typeof DocsGuidesSlugRoute
@@ -901,6 +920,7 @@ export interface FileRouteTypes {
     | '/500'
     | '/503'
     | '/chat2link'
+    | '/studio'
     | '/oauth/$provider'
     | '/about/'
     | '/docs/'
@@ -926,6 +946,7 @@ export interface FileRouteTypes {
     | '/system-settings/referrals'
     | '/system-settings/registration-risk'
     | '/system-settings/request-protection'
+    | '/system-settings/studio'
     | '/usage-logs/$section'
     | '/usage-logs/audit'
     | '/docs/guides/$slug'
@@ -990,6 +1011,7 @@ export interface FileRouteTypes {
     | '/500'
     | '/503'
     | '/chat2link'
+    | '/studio'
     | '/oauth/$provider'
     | '/about'
     | '/docs'
@@ -1015,6 +1037,7 @@ export interface FileRouteTypes {
     | '/system-settings/referrals'
     | '/system-settings/registration-risk'
     | '/system-settings/request-protection'
+    | '/system-settings/studio'
     | '/usage-logs/$section'
     | '/usage-logs/audit'
     | '/docs/guides/$slug'
@@ -1082,6 +1105,7 @@ export interface FileRouteTypes {
     | '/(errors)/500'
     | '/(errors)/503'
     | '/_authenticated/chat2link'
+    | '/_authenticated/studio'
     | '/oauth/$provider'
     | '/about/'
     | '/docs/'
@@ -1107,6 +1131,7 @@ export interface FileRouteTypes {
     | '/_authenticated/system-settings/referrals'
     | '/_authenticated/system-settings/registration-risk'
     | '/_authenticated/system-settings/request-protection'
+    | '/_authenticated/system-settings/studio'
     | '/_authenticated/usage-logs/$section'
     | '/_authenticated/usage-logs/audit'
     | '/docs/guides/$slug'
@@ -1302,6 +1327,13 @@ declare module '@tanstack/react-router' {
       path: '/chat2link'
       fullPath: '/chat2link'
       preLoaderRoute: typeof AuthenticatedChat2linkRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/studio': {
+      id: '/_authenticated/studio'
+      path: '/studio'
+      fullPath: '/studio'
+      preLoaderRoute: typeof AuthenticatedStudioRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/system-settings': {
@@ -1612,6 +1644,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedSystemSettingsRequestProtectionRouteImport
       parentRoute: typeof AuthenticatedSystemSettingsRouteRoute
     }
+    '/_authenticated/system-settings/studio': {
+      id: '/_authenticated/system-settings/studio'
+      path: '/studio'
+      fullPath: '/system-settings/studio'
+      preLoaderRoute: typeof AuthenticatedSystemSettingsStudioRouteImport
+      parentRoute: typeof AuthenticatedSystemSettingsRouteRoute
+    }
     '/_authenticated/task-plugins/': {
       id: '/_authenticated/task-plugins/'
       path: '/task-plugins'
@@ -1852,6 +1891,7 @@ interface AuthenticatedSystemSettingsRouteRouteChildren {
   AuthenticatedSystemSettingsReferralsRoute: typeof AuthenticatedSystemSettingsReferralsRoute
   AuthenticatedSystemSettingsRegistrationRiskRoute: typeof AuthenticatedSystemSettingsRegistrationRiskRoute
   AuthenticatedSystemSettingsRequestProtectionRoute: typeof AuthenticatedSystemSettingsRequestProtectionRoute
+  AuthenticatedSystemSettingsStudioRoute: typeof AuthenticatedSystemSettingsStudioRoute
   AuthenticatedSystemSettingsIndexRoute: typeof AuthenticatedSystemSettingsIndexRoute
   AuthenticatedSystemSettingsAuthSectionRoute: typeof AuthenticatedSystemSettingsAuthSectionRoute
   AuthenticatedSystemSettingsBillingSectionRoute: typeof AuthenticatedSystemSettingsBillingSectionRoute
@@ -1903,6 +1943,8 @@ const AuthenticatedSystemSettingsRouteRouteChildren: AuthenticatedSystemSettings
       AuthenticatedSystemSettingsRegistrationRiskRoute,
     AuthenticatedSystemSettingsRequestProtectionRoute:
       AuthenticatedSystemSettingsRequestProtectionRoute,
+    AuthenticatedSystemSettingsStudioRoute:
+      AuthenticatedSystemSettingsStudioRoute,
     AuthenticatedSystemSettingsIndexRoute:
       AuthenticatedSystemSettingsIndexRoute,
     AuthenticatedSystemSettingsAuthSectionRoute:
@@ -1951,6 +1993,7 @@ const AuthenticatedSystemSettingsRouteRouteWithChildren =
 interface AuthenticatedRouteRouteChildren {
   AuthenticatedSystemSettingsRouteRoute: typeof AuthenticatedSystemSettingsRouteRouteWithChildren
   AuthenticatedChat2linkRoute: typeof AuthenticatedChat2linkRoute
+  AuthenticatedStudioRoute: typeof AuthenticatedStudioRoute
   AuthenticatedChatChatIdRoute: typeof AuthenticatedChatChatIdRoute
   AuthenticatedDashboardSectionRoute: typeof AuthenticatedDashboardSectionRoute
   AuthenticatedErrorsErrorRoute: typeof AuthenticatedErrorsErrorRoute
@@ -1986,6 +2029,7 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedSystemSettingsRouteRoute:
     AuthenticatedSystemSettingsRouteRouteWithChildren,
   AuthenticatedChat2linkRoute: AuthenticatedChat2linkRoute,
+  AuthenticatedStudioRoute: AuthenticatedStudioRoute,
   AuthenticatedChatChatIdRoute: AuthenticatedChatChatIdRoute,
   AuthenticatedDashboardSectionRoute: AuthenticatedDashboardSectionRoute,
   AuthenticatedErrorsErrorRoute: AuthenticatedErrorsErrorRoute,

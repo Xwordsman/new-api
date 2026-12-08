@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import type { TFunction } from 'i18next'
 
 const EXTENSION_NAV_ITEMS = [
+  { titleKey: 'Creation studio', url: '/system-settings/studio' },
   {
     titleKey: 'Third-party signup rewards',
     url: '/system-settings/oauth-rewards',

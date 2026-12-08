@@ -83,7 +83,36 @@ end
 return result
 `)
 
+var activeCountsScript = redis.NewScript(`
+local t = redis.call('TIME')
+local now = t[1] * 1000 + math.floor(t[2] / 1000)
+local counts = {}
+for i, k in ipairs(KEYS) do
+  counts[i] = redis.call('ZCOUNT', k, '(' .. now, '+inf')
+end
+return counts
+`)
+
 type RedisStore struct{ Client *redis.Client }
+
+func (r *RedisStore) ActiveCounts(ctx context.Context, names ...string) ([]int, error) {
+	keys := make([]string, len(names))
+	for i, name := range names {
+		keys[i] = redisPrefix + "slots:" + name
+	}
+	values, err := activeCountsScript.Run(ctx, r.Client, keys).Int64Slice()
+	if err != nil {
+		return nil, err
+	}
+	if len(values) != len(keys) {
+		return nil, fmt.Errorf("invalid concurrency count response")
+	}
+	counts := make([]int, len(values))
+	for i, value := range values {
+		counts[i] = int(value)
+	}
+	return counts, nil
+}
 
 func (r *RedisStore) Acquire(ctx context.Context, resources []Resource, id string, ttl time.Duration) (bool, error) {
 	keys, args := make([]string, 0, len(resources)*2+1), []any{id, ttl.Milliseconds()}

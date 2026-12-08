@@ -205,6 +205,12 @@ func UserCriticalRateLimit(scope string) func(c *gin.Context) {
 	)
 }
 
+// StudioWorkflowRateLimit bounds authenticated workflow requests separately
+// from low-frequency administration actions.
+func StudioWorkflowRateLimit(scope string, requestsPerMinute int) func(c *gin.Context) {
+	return userRateLimitFactory(requestsPerMinute, 60, "studio:"+scope)
+}
+
 func DownloadRateLimit() func(c *gin.Context) {
 	return rateLimitFactory(common.DownloadRateLimitNum, common.DownloadRateLimitDuration, "DW")
 }

@@ -24,6 +24,7 @@ import (
 	"github.com/QuantumNous/new-api/extensions/registrationrisk"
 	"github.com/QuantumNous/new-api/extensions/requestprotection"
 	requestpolicy "github.com/QuantumNous/new-api/extensions/requestprotection/policy"
+	"github.com/QuantumNous/new-api/extensions/studio"
 	"github.com/QuantumNous/new-api/extensions/tickets"
 	"github.com/QuantumNous/new-api/service"
 
@@ -72,7 +73,10 @@ func Migrate(db *gorm.DB) error {
 	if err := registrationrisk.Migrate(db); err != nil {
 		return err
 	}
-	return oauthreward.Migrate(db)
+	if err := oauthreward.Migrate(db); err != nil {
+		return err
+	}
+	return studio.Migrate(db)
 }
 
 func Initialize(db *gorm.DB) {
@@ -105,6 +109,7 @@ func RegisterRoutes(apiRouter *gin.RouterGroup) {
 	leaderboard.RegisterRoutes(apiRouter)
 	registrationrisk.RegisterRoutes(apiRouter)
 	oauthreward.RegisterRoutes(apiRouter)
+	studio.RegisterRoutes(apiRouter)
 }
 
 // FeatureStatus publishes only the switches needed for console navigation.
@@ -124,6 +129,7 @@ func FeatureStatus(db *gorm.DB) (map[string]bool, error) {
 		{"lucky_draw", luckydraw.Enabled},
 		{"leaderboard", leaderboard.Enabled},
 		{"documentation", documentation.Enabled},
+		{"studio", studio.Enabled},
 	} {
 		features[feature.key] = false
 		if db == nil {

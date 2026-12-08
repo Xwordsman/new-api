@@ -19,6 +19,7 @@ func SetRouter(router *gin.Engine, assets WebAssets) {
 	router.GET("/llms-full.txt", middleware.RouteTag("api"), gzip.Gzip(gzip.DefaultCompression), middleware.GlobalAPIRateLimit(), middleware.DisableCache(), extensions.ExportDocumentation)
 	SetDashboardRouter(router)
 	SetRelayRouter(router)
+	SetStudioRouter(router)
 	SetTaskPluginProtocolRouter(router)
 	SetVideoRouter(router)
 	SetTaskRouter(router)

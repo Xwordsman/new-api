@@ -89,6 +89,7 @@ export interface ApiResponse<T = unknown> {
 // ============================================================================
 
 export interface ExtensionFeatures {
+  studio?: boolean
   checkin?: boolean
   lucky_draw?: boolean
   documentation?: boolean

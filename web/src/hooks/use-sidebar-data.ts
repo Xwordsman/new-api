@@ -36,6 +36,7 @@ import {
   ServerCog,
   Settings,
   ShieldCheck,
+  Sparkles,
   Ticket,
   Trophy,
   User,
@@ -68,6 +69,7 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             url: '/playground',
             icon: FlaskConical,
           },
+          { title: t('Gallery'), url: '/studio', icon: Sparkles },
           {
             title: t('Chat'),
             icon: MessageSquare,

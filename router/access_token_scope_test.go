@@ -95,6 +95,7 @@ func newAccessTokenScopeTestEngine(t *testing.T) *gin.Engine {
 		SetRelayRouter(engine)
 		SetTaskPluginProtocolRouter(engine)
 		SetVideoRouter(engine)
+		SetStudioRouter(engine)
 		SetTaskRouter(engine)
 	})
 	return engine

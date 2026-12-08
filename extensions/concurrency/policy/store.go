@@ -28,6 +28,7 @@ type Store interface {
 	Release(context.Context, []Resource, string) error
 	Reject(context.Context, Resource) error
 	Snapshot(context.Context) ([]Occupancy, error)
+	ActiveCounts(context.Context, ...string) ([]int, error)
 }
 
 type memoryEntry struct {
@@ -167,4 +168,24 @@ func (m *MemoryStore) Snapshot(ctx context.Context) ([]Occupancy, error) {
 		return rows[i].Resource < rows[j].Resource
 	})
 	return rows[:min(len(rows), 1000)], nil
+}
+
+func (m *MemoryStore) ActiveCounts(ctx context.Context, names ...string) ([]int, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := m.now()
+	counts := make([]int, len(names))
+	for i, name := range names {
+		if entry := m.entries[name]; entry != nil {
+			for _, expires := range entry.leases {
+				if expires.After(now) {
+					counts[i]++
+				}
+			}
+		}
+	}
+	return counts, nil
 }

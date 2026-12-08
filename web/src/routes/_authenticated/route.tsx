@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { createFileRoute, redirect } from '@tanstack/react-router'
+import { createFileRoute, Outlet, redirect, useRouterState } from '@tanstack/react-router'
 
 import { AuthenticatedLayout } from '@/components/layout'
 import { resolveAuthentication } from '@/lib/auth-session'
@@ -39,5 +39,12 @@ export const Route = createFileRoute('/_authenticated')({
       })
     }
   },
-  component: AuthenticatedLayout,
+  component: AuthenticatedRoute,
 })
+
+function AuthenticatedRoute() {
+  const standaloneStudio = useRouterState({
+    select: ({ matches }) => matches.some((match) => match.routeId === '/_authenticated/studio' && match.search.workspace === true),
+  })
+  return standaloneStudio ? <Outlet /> : <AuthenticatedLayout />
+}
