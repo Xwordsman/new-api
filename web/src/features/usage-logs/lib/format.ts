@@ -355,11 +355,18 @@ export function isUsageBillingPathLocal(
   return adminInfo?.local_count_tokens === true
 }
 
+const CACHE_HIT_RATE_COLORS = [
+  { minRate: 0.9, className: 'text-green-700 dark:text-green-400' },
+  { minRate: 0.8, className: 'text-cyan-700 dark:text-cyan-400' },
+  { minRate: 0.7, className: 'text-blue-700 dark:text-blue-400' },
+  { minRate: 0.5, className: 'text-amber-700 dark:text-amber-400' },
+]
+
 export function formatLogCacheHitRate(
   promptTokens: number,
   other: LogOtherData | null,
   locale?: string
-): string | null {
+): { text: string; className: string } | null {
   const cacheRead = other?.cache_tokens
   if (
     typeof cacheRead !== 'number' ||
@@ -392,10 +399,16 @@ export function formatLogCacheHitRate(
   }
 
   if (!Number.isFinite(input) || input <= 0 || cacheRead > input) return null
-  return Intl.NumberFormat(locale, {
-    style: 'percent',
-    maximumFractionDigits: 1,
-  }).format(cacheRead / input)
+  // Match the color to the displayed percentage, including rounded boundaries.
+  const rate = Math.round((cacheRead / input) * 1000) / 1000
+  const color = CACHE_HIT_RATE_COLORS.find(({ minRate }) => rate >= minRate)
+  return {
+    text: Intl.NumberFormat(locale, {
+      style: 'percent',
+      maximumFractionDigits: 1,
+    }).format(rate),
+    className: color?.className ?? 'text-red-700 dark:text-red-400',
+  }
 }
 
 export function getTieredBillingSummary(

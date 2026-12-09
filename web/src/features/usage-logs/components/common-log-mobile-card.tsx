@@ -30,6 +30,7 @@ import { toIntlLocale } from '@/i18n/languages'
 import { getUserAvatarFallback, getUserAvatarStyle } from '@/lib/avatar'
 import dayjs from '@/lib/dayjs'
 import { formatLogQuota, formatTimestampToDate } from '@/lib/format'
+import { cn } from '@/lib/utils'
 
 import type { UsageLog } from '../data/schema'
 import {
@@ -319,10 +320,13 @@ export function CommonLogMobileCard<TData>(props: {
               {t('Cache')} ↓ {cacheRead.toLocaleString()}
               {hitRate != null && (
                 <span
-                  className='text-foreground ml-1 font-medium tabular-nums'
+                  className={cn(
+                    'ml-1 font-medium tabular-nums',
+                    hitRate.className
+                  )}
                   title={t('Cache hit rate')}
                 >
-                  ({hitRate})
+                  ({hitRate.text})
                 </span>
               )}
             </span>

@@ -338,6 +338,73 @@ it.each([false, true])(
 )
 
 it.each([false, true])(
+  'colors the displayed cache hit rate at each threshold (desktop: %s)',
+  (desktop) => {
+    const cases = [
+      {
+        cacheTokens: 4990,
+        text: '(49.9%)',
+        colors: ['text-red-700', 'dark:text-red-400'],
+      },
+      {
+        cacheTokens: 5000,
+        text: '(50%)',
+        colors: ['text-amber-700', 'dark:text-amber-400'],
+      },
+      {
+        cacheTokens: 6990,
+        text: '(69.9%)',
+        colors: ['text-amber-700', 'dark:text-amber-400'],
+      },
+      {
+        cacheTokens: 7000,
+        text: '(70%)',
+        colors: ['text-blue-700', 'dark:text-blue-400'],
+      },
+      {
+        cacheTokens: 7990,
+        text: '(79.9%)',
+        colors: ['text-blue-700', 'dark:text-blue-400'],
+      },
+      {
+        cacheTokens: 8000,
+        text: '(80%)',
+        colors: ['text-cyan-700', 'dark:text-cyan-400'],
+      },
+      {
+        cacheTokens: 8990,
+        text: '(89.9%)',
+        colors: ['text-cyan-700', 'dark:text-cyan-400'],
+      },
+      {
+        cacheTokens: 8996,
+        text: '(90%)',
+        colors: ['text-green-700', 'dark:text-green-400'],
+      },
+    ]
+    renderLogs({
+      desktop,
+      logs: cases.map(({ cacheTokens }, index) => ({
+        ...log,
+        id: index + 1,
+        other: JSON.stringify({
+          cache_tokens: cacheTokens,
+          input_tokens_total: 10000,
+        }),
+      })),
+    })
+
+    const rates = screen.getAllByTitle('Cache hit rate')
+    expect(rates.map((rate) => rate.textContent)).toEqual(
+      cases.map(({ text }) => text)
+    )
+    cases.forEach(({ colors }, index) => {
+      expect(rates[index]).toHaveClass(...colors)
+    })
+  }
+)
+
+it.each([false, true])(
   'uses the appropriate denominator for legacy OpenAI and Anthropic logs (desktop: %s)',
   (desktop) => {
     renderLogs({

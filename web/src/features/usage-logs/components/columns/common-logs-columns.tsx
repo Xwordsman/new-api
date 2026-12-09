@@ -940,10 +940,13 @@ export function useCommonLogsColumns(
                       {t('Cache')}↓ {cacheReadTokens.toLocaleString()}
                       {hitRate != null && (
                         <span
-                          className='text-foreground ml-1 font-medium tabular-nums'
+                          className={cn(
+                            'ml-1 font-medium tabular-nums',
+                            hitRate.className
+                          )}
                           title={t('Cache hit rate')}
                         >
-                          ({hitRate})
+                          ({hitRate.text})
                         </span>
                       )}
                     </span>
