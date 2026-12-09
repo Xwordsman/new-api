@@ -66,7 +66,11 @@ function makeLog(other: LogOtherData): UsageLog {
   }
 }
 
-function renderDetails(other: LogOtherData, promptTokens = 0): QueryClient {
+function renderDetails(
+  other: LogOtherData,
+  promptTokens = 0,
+  isAdmin = false
+): QueryClient {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
@@ -82,7 +86,7 @@ function renderDetails(other: LogOtherData, promptTokens = 0): QueryClient {
     <QueryClientProvider client={queryClient}>
       <DetailsDialog
         log={{ ...makeLog(other), prompt_tokens: promptTokens }}
-        isAdmin={false}
+        isAdmin={isAdmin}
         isRoot={false}
         open
         onOpenChange={() => undefined}
@@ -124,7 +128,8 @@ test('splits OpenAI cache writes into 30-minute and 12-hour rows with their pric
       cache_creation_tokens_12h: 1000,
       cache_creation_ratio_12h: 2.5,
     },
-    4000
+    4000,
+    true
   )
   expect(screen.getByText('500').previousElementSibling).toHaveTextContent(
     'Cache Write (30m)'
@@ -153,7 +158,8 @@ test('keeps one cache write row and no cache prices for OpenAI logs without 12-h
       cache_creation_tokens: 1500,
       cache_creation_ratio: 1.25,
     },
-    4000
+    4000,
+    true
   )
   expect(rowValue('Cache Write')).toBe('1,500')
   expect(screen.queryByText('Cache Write (30m)')).toBeNull()
@@ -175,7 +181,8 @@ test('shows matching GPT cache duration labels in billing details and the tier t
       billing_tokens: { p: 3, c: 972, cr: 1418, cc: 2133, cc12h: 0 },
       group_ratio: 1,
     },
-    3554
+    3554,
+    true
   )
   expect(
     screen.getByRole('columnheader', { name: 'Cache Write (30m)' })
@@ -207,7 +214,8 @@ test('shows explicitly free cache writes as zero in the tier table', () => {
       matched_tier: 'base',
       cache_creation_tokens: 100,
     },
-    200
+    200,
+    true
   )
   const table = within(screen.getByRole('table'))
   expect(
@@ -220,6 +228,30 @@ test('shows explicitly free cache writes as zero in the tier table', () => {
     expect.objectContaining({ textContent: '$0.0000' }),
     expect.objectContaining({ textContent: '$0.0000' }),
   ])
+  queryClient.clear()
+})
+
+test('hides cache quantities and prices in self-view log details', () => {
+  const queryClient = renderDetails(
+    {
+      billing_mode: 'tiered_expr',
+      expr_b64: btoa('tier("base", p * 4 + c * 20 + cr * 0.4 + cc * 5)'),
+      matched_tier: 'base',
+      cache_tokens: 800,
+      cache_creation_tokens: 150,
+      image_cache_tokens: 100,
+      billing_tokens: { p: 50, cr: 800, cc: 150, img_cr: 100 },
+    },
+    1000
+  )
+
+  expect(rowValue('Input Tokens')).toBe('1,000')
+  expect(screen.getByText('Total Cost')).toBeVisible()
+  expect(screen.getByRole('table')).toBeVisible()
+  expect(screen.queryByText(/Cache Read|Cache Write|Image Cache/)).toBeNull()
+  expect(
+    screen.queryByRole('group', { name: 'Billable token breakdown' })
+  ).toBeNull()
   queryClient.clear()
 })
 
@@ -254,7 +286,8 @@ describe('usage facts billing details', () => {
           image_cache_tokens: 200,
           billing_tokens: { p: 300, cr: 100, img: 400, img_cr: 200, c: 100 },
         },
-        1000
+        1000,
+        true
       )
     )
     const billable = within(

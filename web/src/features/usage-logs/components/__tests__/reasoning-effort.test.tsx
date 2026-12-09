@@ -55,6 +55,7 @@ function ModelLog(props: { log: UsageLog; mobile: boolean }) {
     <CommonLogMobileCard
       log={props.log}
       cells={new Map([['model_name', cell]])}
+      isAdmin={false}
     />
   ) : (
     flexRender(cell.column.columnDef.cell, cell.getContext())

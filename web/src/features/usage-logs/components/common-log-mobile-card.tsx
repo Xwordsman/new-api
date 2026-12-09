@@ -23,16 +23,21 @@ import { useTranslation } from 'react-i18next'
 
 import { CopyButton } from '@/components/copy-button'
 import { Dialog } from '@/components/dialog'
-import { GroupBadge } from '@/components/group-badge'
 import { StatusBadge, type StatusVariant } from '@/components/status-badge'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
+import { toIntlLocale } from '@/i18n/languages'
 import { getUserAvatarFallback, getUserAvatarStyle } from '@/lib/avatar'
 import dayjs from '@/lib/dayjs'
 import { formatLogQuota, formatTimestampToDate } from '@/lib/format'
 
 import type { UsageLog } from '../data/schema'
-import { formatModelName, logTokenName, parseLogOther } from '../lib/format'
+import {
+  formatLogCacheHitRate,
+  formatModelName,
+  logTokenName,
+  parseLogOther,
+} from '../lib/format'
 import {
   getLogTypeConfig,
   isDisplayableLogType,
@@ -40,6 +45,7 @@ import {
 } from '../lib/utils'
 import { ModelBadge, ResponseModelDetails } from './model-badge'
 import { StreamTpsCell, TimingMetricsCell } from './timing-metrics-cell'
+import { UsageLogGroupBadge } from './usage-log-group-badge'
 import { useUsageLogsContext } from './usage-logs-provider'
 
 type FieldName =
@@ -61,8 +67,9 @@ type LogField = {
 export function CommonLogMobileCard<TData>(props: {
   log: UsageLog
   cells: Map<string, Cell<TData, unknown>>
+  isAdmin: boolean
 }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const context = useUsageLogsContext()
   const [selectedField, setSelectedField] = useState<FieldName | null>(null)
   const log = props.log
@@ -128,6 +135,13 @@ export function CommonLogMobileCard<TData>(props: {
   const contentCell = props.cells.get('content')
   const channelCell = props.cells.get('channel')
   const cacheRead = other?.cache_tokens || 0
+  const hitRate = props.isAdmin
+    ? formatLogCacheHitRate(
+        log.prompt_tokens,
+        other,
+        toIntlLocale(i18n.resolvedLanguage || i18n.language)
+      )
+    : null
   const cacheWrite =
     (other?.cache_creation_tokens_5m || 0) +
       (other?.cache_creation_tokens_1h || 0) ||
@@ -138,8 +152,7 @@ export function CommonLogMobileCard<TData>(props: {
     props.cells.has('prompt_tokens') &&
     (log.prompt_tokens > 0 ||
       log.completion_tokens > 0 ||
-      cacheRead > 0 ||
-      cacheWrite > 0)
+      (props.isAdmin && (cacheRead > 0 || cacheWrite > 0 || hitRate != null)))
 
   return (
     <div className='min-w-0 space-y-2.5 text-sm leading-5'>
@@ -224,9 +237,8 @@ export function CommonLogMobileCard<TData>(props: {
             let fieldContent = <span className='truncate'>{field.value}</span>
             if (id === 'group') {
               fieldContent = (
-                <GroupBadge
+                <UsageLogGroupBadge
                   group={field.value}
-                  type='text'
                   className='max-w-full text-sm'
                 />
               )
@@ -302,12 +314,20 @@ export function CommonLogMobileCard<TData>(props: {
               {log.completion_tokens.toLocaleString()}
             </span>
           </span>
-          {cacheRead > 0 && (
-            <span>
+          {props.isAdmin && (cacheRead > 0 || hitRate != null) && (
+            <span className='whitespace-nowrap'>
               {t('Cache')} ↓ {cacheRead.toLocaleString()}
+              {hitRate != null && (
+                <span
+                  className='text-foreground ml-1 font-medium tabular-nums'
+                  title={t('Cache hit rate')}
+                >
+                  ({hitRate})
+                </span>
+              )}
             </span>
           )}
-          {cacheWrite > 0 && (
+          {props.isAdmin && cacheWrite > 0 && (
             <span>
               {t('Cache')} ↑ {cacheWrite.toLocaleString()}
             </span>

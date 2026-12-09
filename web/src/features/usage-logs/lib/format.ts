@@ -31,7 +31,7 @@ import {
 import { translateServerText } from '@/lib/server-error-message'
 
 import type { UsageLog } from '../data/schema'
-import type { LogOtherData } from '../types'
+import { USAGE_BILLING_PATH, type LogOtherData } from '../types'
 import { buildQuotaAuditOperation } from './quota-audit-operation'
 
 export { normalizeTierLabel }
@@ -346,9 +346,62 @@ export function hasAnyCacheTokens(
   )
 }
 
+export function isUsageBillingPathLocal(
+  adminInfo: LogOtherData['admin_info']
+): boolean {
+  if (adminInfo?.usage_billing_path) {
+    return adminInfo.usage_billing_path === USAGE_BILLING_PATH.LOCAL
+  }
+  return adminInfo?.local_count_tokens === true
+}
+
+export function formatLogCacheHitRate(
+  promptTokens: number,
+  other: LogOtherData | null,
+  locale?: string
+): string | null {
+  const cacheRead = other?.cache_tokens
+  if (
+    typeof cacheRead !== 'number' ||
+    !Number.isFinite(cacheRead) ||
+    cacheRead < 0 ||
+    isUsageBillingPathLocal(other?.admin_info)
+  ) {
+    return null
+  }
+
+  let input = other?.input_tokens_total ?? 0
+  if (input === 0) {
+    if (!Number.isFinite(promptTokens) || promptTokens < 0) return null
+    input = promptTokens
+    const isAnthropic = other?.usage_semantic
+      ? other.usage_semantic === 'anthropic'
+      : other?.claude === true
+    if (isAnthropic) {
+      // Anthropic reports uncached input, cache reads, and cache writes separately.
+      const splitWrite =
+        (other?.cache_creation_tokens_5m ?? 0) +
+        (other?.cache_creation_tokens_1h ?? 0) +
+        (other?.cache_creation_tokens_12h ?? 0)
+      const cacheWrite =
+        other?.cache_write_tokens ??
+        Math.max(other?.cache_creation_tokens ?? 0, splitWrite)
+      if (cacheWrite < 0) return null
+      input += cacheRead + cacheWrite
+    }
+  }
+
+  if (!Number.isFinite(input) || input <= 0 || cacheRead > input) return null
+  return Intl.NumberFormat(locale, {
+    style: 'percent',
+    maximumFractionDigits: 1,
+  }).format(cacheRead / input)
+}
+
 export function getTieredBillingSummary(
   other: LogOtherData | null,
-  modelName?: string
+  modelName?: string,
+  showCachePrices = true
 ): TieredBillingSummary | null {
   if (!other || other.billing_mode !== 'tiered_expr') return null
   const exprStr = decodeBillingExprB64(other.expr_b64)
@@ -406,13 +459,13 @@ export function getTieredBillingSummary(
     }
   }
 
-  const cacheTokensPresent = hasAnyCacheTokens(other)
+  const showCache = showCachePrices && hasAnyCacheTokens(other)
   const cacheMode = getTierCachePricingMode(tiers, modelName)
 
   const priceEntries: TieredBillingSummary['priceEntries'] = []
   for (const v of BILLING_PRICING_VARS) {
     if (!v.field) continue
-    if (v.group === 'cache' && !cacheTokensPresent) continue
+    if (v.group === 'cache' && !showCache) continue
     const raw = tier[v.field as keyof ParsedTier]
     const price = Number(raw)
     if (Number.isFinite(price) && price >= 0) {

@@ -89,6 +89,7 @@ import {
   getFirstResponseTimeColor,
   getResponseTimeColor,
   getReasoningEffortVariant,
+  isUsageBillingPathLocal,
   logTokenName,
   renderAuditContent,
   renderLogContent,
@@ -160,15 +161,6 @@ function getUsageBillingPathLabel(
   }
 }
 
-function isUsageBillingPathLocal(
-  adminInfo: LogOtherData['admin_info']
-): boolean {
-  if (adminInfo?.usage_billing_path) {
-    return adminInfo.usage_billing_path === USAGE_BILLING_PATH.LOCAL
-  }
-  return adminInfo?.local_count_tokens === true
-}
-
 function quotaSaturationKindLabel(
   kind: 'overflow' | 'underflow' | 'nan',
   t: (key: string) => string
@@ -190,7 +182,7 @@ function BillingBreakdown(props: {
   // OpenAI 12-hour cache writes have their own price, listed like Claude's.
   const hasCacheWrite12h = (other.cache_creation_tokens_12h || 0) > 0
   const isTieredExpr = other.billing_mode === 'tiered_expr'
-  const tieredSummary = getTieredBillingSummary(other, log.model_name)
+  const tieredSummary = getTieredBillingSummary(other, log.model_name, isAdmin)
 
   const rows: Array<{ label: string; value: string }> = []
   const priceOpts = { digitsLarge: 4, digitsSmall: 6, abbreviate: false }
@@ -258,6 +250,7 @@ function BillingBreakdown(props: {
   }
 
   if (
+    isAdmin &&
     !isTieredExpr &&
     (isClaude || hasCacheWrite12h) &&
     hasAnyCacheTokens(other)
@@ -403,9 +396,13 @@ function BillingBreakdown(props: {
   )
 }
 
-function TokenBreakdown(props: { log: UsageLog; other: LogOtherData }) {
+function TokenBreakdown(props: {
+  log: UsageLog
+  other: LogOtherData
+  isAdmin: boolean
+}) {
   const { t } = useTranslation()
-  const { log, other } = props
+  const { log, other, isAdmin } = props
 
   const promptTokens = log.prompt_tokens || 0
   const completionTokens = log.completion_tokens || 0
@@ -437,14 +434,14 @@ function TokenBreakdown(props: { log: UsageLog; other: LogOtherData }) {
     value: completionTokens.toLocaleString(),
   })
 
-  if (cacheRead > 0) {
+  if (isAdmin && cacheRead > 0) {
     rows.push({
       label: t('Cache Read'),
       value: cacheRead.toLocaleString(),
     })
   }
 
-  if (other.image_cache_tokens !== undefined) {
+  if (isAdmin && other.image_cache_tokens !== undefined) {
     rows.push({
       label: t('Image Cache'),
       value: other.image_cache_tokens.toLocaleString(),
@@ -452,6 +449,7 @@ function TokenBreakdown(props: { log: UsageLog; other: LogOtherData }) {
   }
 
   if (
+    isAdmin &&
     cacheWrite > 0 &&
     cacheWrite5m === 0 &&
     cacheWrite1h === 0 &&
@@ -463,28 +461,28 @@ function TokenBreakdown(props: { log: UsageLog; other: LogOtherData }) {
     })
   }
 
-  if (cacheWrite5m > 0) {
+  if (isAdmin && cacheWrite5m > 0) {
     rows.push({
       label: t('Cache Write (5m)'),
       value: cacheWrite5m.toLocaleString(),
     })
   }
 
-  if (cacheWrite1h > 0) {
+  if (isAdmin && cacheWrite1h > 0) {
     rows.push({
       label: t('Cache Write (1h)'),
       value: cacheWrite1h.toLocaleString(),
     })
   }
 
-  if (cacheWrite30m > 0) {
+  if (isAdmin && cacheWrite30m > 0) {
     rows.push({
       label: t('Cache Write (30m)'),
       value: cacheWrite30m.toLocaleString(),
     })
   }
 
-  if (cacheWrite12h > 0) {
+  if (isAdmin && cacheWrite12h > 0) {
     rows.push({
       label: t('Cache Write (12h)'),
       value: cacheWrite12h.toLocaleString(),
@@ -503,7 +501,7 @@ function TokenBreakdown(props: { log: UsageLog; other: LogOtherData }) {
       {rows.map((row) => (
         <DetailRow key={row.label} label={row.label} value={row.value} mono />
       ))}
-      {other.billing_tokens && (
+      {isAdmin && other.billing_tokens && (
         <div
           role='group'
           aria-label={t('Billable token breakdown')}
@@ -1234,7 +1232,11 @@ export function DetailsDialog(props: DetailsDialogProps) {
 
         {/* Token breakdown (for consume/error types with token data) */}
         {isDisplayableType(props.log.type) && other && (
-          <TokenBreakdown log={props.log} other={other} />
+          <TokenBreakdown
+            log={props.log}
+            other={other}
+            isAdmin={props.isAdmin}
+          />
         )}
 
         {/* Billing breakdown (consume type) */}
@@ -1263,7 +1265,7 @@ export function DetailsDialog(props: DetailsDialogProps) {
               matchedBillingUnit={other.billing_unit}
               matchedFixedPrice={other.fixed_price}
               requestRules={other.request_rules}
-              hideCacheColumns={!hasAnyCacheTokens(other)}
+              hideCacheColumns={!props.isAdmin || !hasAnyCacheTokens(other)}
               usageSchema={billingUsageSchema}
               usageFacts={other.usage_facts}
             />

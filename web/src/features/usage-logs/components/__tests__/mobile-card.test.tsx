@@ -18,16 +18,21 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
+  flexRender,
   getCoreRowModel,
   useReactTable,
   type VisibilityState,
 } from '@tanstack/react-table'
-import { render, screen, within, waitFor } from '@testing-library/react'
+import { act, render, screen, within, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import i18next from 'i18next'
 import { expect, it, vi } from 'vitest'
+
+import fr from '@/i18n/locales/fr.json'
 
 import { usageLogSchema, type UsageLog } from '../../data/schema'
 import { useCommonLogsColumns } from '../columns/common-logs-columns'
+import { UsageLogGroupColors } from '../usage-log-group-badge'
 import { UsageLogsMobileList } from '../usage-logs-mobile-card'
 import { UsageLogsProvider, useUsageLogsContext } from '../usage-logs-provider'
 
@@ -60,6 +65,7 @@ function Fixture(props: {
   visibility?: VisibilityState
   logs?: UsageLog[]
   loading?: boolean
+  desktop?: boolean
 }) {
   const columns = useCommonLogsColumns(props.admin ?? true, false)
   const context = useUsageLogsContext()
@@ -74,11 +80,29 @@ function Fixture(props: {
       <button type='button' onClick={() => context.setSensitiveVisible(false)}>
         Hide sensitive data
       </button>
-      <UsageLogsMobileList
-        table={table}
-        logCategory='common'
-        isLoading={props.loading}
-      />
+      {props.desktop ? (
+        table.getRowModel().rows.map((row) => (
+          <div key={row.id}>
+            {row
+              .getVisibleCells()
+              .filter(({ column }) =>
+                ['token_name', 'prompt_tokens'].includes(column.id)
+              )
+              .map((cell) => (
+                <div key={cell.id}>
+                  {flexRender(cell.column.columnDef.cell, cell.getContext())}
+                </div>
+              ))}
+          </div>
+        ))
+      ) : (
+        <UsageLogsMobileList
+          table={table}
+          isAdmin={props.admin ?? true}
+          logCategory='common'
+          isLoading={props.loading}
+        />
+      )}
     </>
   )
 }
@@ -91,11 +115,48 @@ function renderLogs(props: Parameters<typeof Fixture>[0] = {}) {
       }
     >
       <UsageLogsProvider>
-        <Fixture {...props} />
+        <UsageLogGroupColors
+          groups={['【GPT】Pro企业', '【GPT】PLUS']}
+          logs={props.logs ?? [log]}
+        >
+          <Fixture {...props} />
+        </UsageLogGroupColors>
       </UsageLogsProvider>
     </QueryClientProvider>
   )
 }
+
+it.each([false, true])(
+  'uses distinct colors for different groups and reuses the same color across rows (desktop: %s)',
+  (desktop) => {
+    const plus = '【GPT】PLUS'
+    const pro = '【GPT】Pro企业'
+    const legacy = 'retired-group'
+    renderLogs({
+      desktop,
+      logs: [
+        { ...log, id: 1, group: plus },
+        { ...log, id: 2, group: pro },
+        { ...log, id: 3, group: '', other: JSON.stringify({ group: plus }) },
+        { ...log, id: 4, group: '', other: JSON.stringify({ group: legacy }) },
+      ],
+    })
+
+    const color = (label: HTMLElement) =>
+      label
+        .closest<HTMLElement>('[data-slot="status-badge"]')
+        ?.style.getPropertyValue('--log-group-hue')
+    const plusColors = screen.getAllByText(plus).map(color)
+    expect(plusColors).toHaveLength(2)
+    expect(plusColors[0]).toBe(plusColors[1])
+    const colors = [
+      plusColors[0],
+      ...[pro, legacy].map((name) => color(screen.getByText(name))),
+    ]
+    expect(colors.every(Boolean)).toBe(true)
+    expect(new Set(colors).size).toBe(3)
+  }
+)
 
 it('shows model mismatch evidence when tapping the mobile model badge', async () => {
   const user = userEvent.setup()
@@ -225,6 +286,124 @@ it('keeps input, output and cache quantities readable without empty metric cells
   expect(screen.getByText(/300/)).toBeVisible()
   expect(screen.getByText('Cache ↑ 200')).toBeVisible()
 })
+
+it.each([false, true])(
+  'shows the cache hit rate next to cache reads using the recorded total input (desktop: %s)',
+  async (desktop) => {
+    renderLogs({
+      desktop,
+      logs: [
+        {
+          ...log,
+          prompt_tokens: 68,
+          other: JSON.stringify({
+            cache_tokens: 932,
+            input_tokens_total: 1000,
+          }),
+        },
+      ],
+    })
+
+    const rate = screen.getByTitle('Cache hit rate')
+    expect(rate).toHaveTextContent('(93.2%)')
+    expect(rate.parentElement).toHaveTextContent(/Cache\s*↓\s*932/)
+
+    try {
+      i18next.addResourceBundle('fr', 'translation', fr.translation)
+      await act(async () => {
+        await i18next.changeLanguage('fr')
+      })
+      expect(screen.getByTitle('Taux de cache')).toHaveTextContent(/93,2\s%/)
+    } finally {
+      await act(async () => {
+        await i18next.changeLanguage('en')
+      })
+    }
+  }
+)
+
+it.each([false, true])(
+  'uses the appropriate denominator for legacy OpenAI and Anthropic logs (desktop: %s)',
+  (desktop) => {
+    renderLogs({
+      desktop,
+      logs: [
+        { ...log, id: 1, other: JSON.stringify({ cache_tokens: 0 }) },
+        {
+          ...log,
+          id: 2,
+          prompt_tokens: 1000,
+          other: JSON.stringify({
+            cache_tokens: 950,
+            cache_creation_tokens: 100,
+          }),
+        },
+        {
+          ...log,
+          id: 3,
+          prompt_tokens: 60,
+          other: JSON.stringify({
+            claude: true,
+            cache_tokens: 900,
+            cache_creation_tokens: 40,
+            cache_creation_tokens_5m: 30,
+            cache_creation_tokens_1h: 10,
+          }),
+        },
+      ],
+    })
+
+    expect(
+      screen.getAllByTitle('Cache hit rate').map((rate) => rate.textContent)
+    ).toEqual(['(0%)', '(95%)', '(90%)'])
+  }
+)
+
+it.each([false, true])(
+  'omits the rate for missing, inconsistent or locally counted usage (desktop: %s)',
+  (desktop) => {
+    renderLogs({
+      desktop,
+      logs: [
+        { ...log, id: 1, other: '{}' },
+        { ...log, id: 2, other: JSON.stringify({ cache_tokens: 1201 }) },
+        {
+          ...log,
+          id: 3,
+          other: JSON.stringify({
+            cache_tokens: 0,
+            admin_info: { usage_billing_path: 'local' },
+          }),
+        },
+        {
+          ...log,
+          id: 4,
+          other: JSON.stringify({
+            cache_tokens: 0,
+            admin_info: { local_count_tokens: true },
+          }),
+        },
+      ],
+    })
+
+    expect(screen.queryByTitle('Cache hit rate')).not.toBeInTheDocument()
+  }
+)
+
+it.each([false, true])(
+  'shows input and output but hides cache details in the self view (desktop: %s)',
+  (desktop) => {
+    renderLogs({ desktop, admin: false })
+    if (desktop) {
+      expect(screen.getByText('1,200 / 800')).toBeVisible()
+    } else {
+      expect(screen.getByText('1,200')).toBeVisible()
+      expect(screen.getByText('800')).toBeVisible()
+    }
+    expect(screen.queryByText(/Cache\s*↓|↑\s*200/)).not.toBeInTheDocument()
+    expect(screen.queryByTitle('Cache hit rate')).not.toBeInTheDocument()
+  }
+)
 
 it('shows the established empty state when no logs exist', () => {
   renderLogs({ logs: [] })

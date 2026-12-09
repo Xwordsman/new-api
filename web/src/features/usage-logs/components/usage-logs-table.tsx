@@ -42,18 +42,24 @@ import {
   LOG_TYPE_ALL_VALUE,
   LOG_TYPE_ENUM,
 } from '../constants'
+import type { UsageLog } from '../data/schema'
+import { shouldShowBillingSource } from '../lib/billing-source'
 import { useColumnsByCategory } from '../lib/columns'
 import { parseLogOther } from '../lib/format'
 import {
   fetchLogsByCategory,
   getDefaultCommonLogsTimeRange,
 } from '../lib/utils'
-import { shouldShowBillingSource } from '../lib/billing-source'
 import type { LogCategory, UsageLogsSearchParams } from '../types'
 import { CommonLogsFilterBar } from './common-logs-filter-bar'
 import { TaskLogsFilterBar } from './task-logs-filter-bar'
+import { UsageLogGroupColors } from './usage-log-group-badge'
 import { UsageLogsMobileList } from './usage-logs-mobile-card'
-import { useLogsViewScope, type LogsViewAccess } from './usage-logs-provider'
+import {
+  useLogsViewScope,
+  useUsageLogGroupNames,
+  type LogsViewAccess,
+} from './usage-logs-provider'
 
 const route = getRouteApi('/_authenticated/usage-logs/$section')
 
@@ -121,6 +127,7 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
   })
   const routeSearchParams = route.useSearch()
   const isCommon = logCategory === 'common'
+  const groups = useUsageLogGroupNames(isAdmin, isCommon)
   const [commonSearchParams, setCommonSearchParams] =
     useState<UsageLogsSearchParams>(() => ({
       startTime: getDefaultCommonLogsTimeRange().start.getTime(),
@@ -240,7 +247,7 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
     ensurePageInRange,
   })
 
-  return (
+  const page = (
     <DataTablePage
       table={table}
       compactPagination={isMobile && isCommon}
@@ -259,6 +266,7 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
       mobile={
         <UsageLogsMobileList
           table={table}
+          isAdmin={isAdmin}
           isLoading={isLoadingData}
           logCategory={logCategory}
         />
@@ -300,5 +308,16 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
         )
       }}
     />
+  )
+
+  return isCommon ? (
+    <UsageLogGroupColors
+      groups={groups}
+      logs={data?.items as UsageLog[] | undefined}
+    >
+      {page}
+    </UsageLogGroupColors>
+  ) : (
+    page
   )
 }

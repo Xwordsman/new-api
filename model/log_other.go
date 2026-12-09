@@ -256,6 +256,16 @@ func formatLogOtherJSON(value string, visibility logOtherVisibility) string {
 				changed = true
 			}
 		}
+		// The normalized input total and billable breakdown can also reveal
+		// cache quantities when compared with the logged prompt token count.
+		for key := range values {
+			switch {
+			case strings.HasPrefix(key, "cache_"), key == "image_cache_tokens",
+				key == "input_tokens_total", key == "billing_tokens":
+				delete(values, key)
+				changed = true
+			}
+		}
 	} else {
 		changed = normalizeLegacyRejectReason(values)
 		if visibility == logOtherVisibilityAdmin {

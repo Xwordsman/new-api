@@ -45,6 +45,7 @@ const logTypeRowTint: Record<number, string> = {
 
 interface UsageLogsMobileListProps<TData> {
   table: Table<TData>
+  isAdmin: boolean
   isLoading?: boolean
   emptyTitle?: string
   emptyDescription?: string
@@ -238,6 +239,7 @@ function DrawingLogsCard<TData>({
 
 export function UsageLogsMobileList<TData>({
   table,
+  isAdmin,
   isLoading = false,
   emptyTitle,
   emptyDescription,
@@ -304,6 +306,7 @@ export function UsageLogsMobileList<TData>({
               <CommonLogMobileCard
                 log={row.original as UsageLog}
                 cells={cells}
+                isAdmin={isAdmin}
               />
             )}
             {logCategory === 'task' && <TaskLogsCard cells={cells} />}

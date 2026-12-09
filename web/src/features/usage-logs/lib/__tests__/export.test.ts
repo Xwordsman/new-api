@@ -74,7 +74,7 @@ async function chineseTranslator() {
 }
 
 describe('usage log CSV export', () => {
-  test('header in the user view has no user or channel column', async () => {
+  test('header in the user view omits administrator columns', async () => {
     const t = await chineseTranslator()
 
     const header = getLogCsvHeader(false, t)
@@ -82,6 +82,8 @@ describe('usage log CSV export', () => {
     expect(header[0]).toBe('时间')
     expect(header).not.toContain('用户')
     expect(header).not.toContain('渠道')
+    expect(header).not.toContain('Cache Read')
+    expect(header).not.toContain('Cache Write')
   })
 
   test('administrator row shows the user and channel next to the matching header', async () => {
@@ -93,6 +95,8 @@ describe('usage log CSV export', () => {
     expect(row).toHaveLength(header.length)
     expect(row[header.indexOf('用户')]).toBe('alice')
     expect(row[header.indexOf('渠道')]).toBe('#162 azure')
+    expect(row[header.indexOf('Cache Read')]).toBe('1906')
+    expect(row[header.indexOf('Cache Write')]).toBe('15')
   })
 
   test('consume log row matches the log table values', async () => {
@@ -107,8 +111,6 @@ describe('usage log CSV export', () => {
       '是',
       '2008',
       '16',
-      '1906',
-      '15',
       '$0.5',
       '3s',
       '203.0.113.9',
@@ -119,7 +121,7 @@ describe('usage log CSV export', () => {
 
   test('cache write cell counts OpenAI 12-hour writes once as part of the total', async () => {
     const t = await chineseTranslator()
-    const header = getLogCsvHeader(false, t)
+    const header = getLogCsvHeader(true, t)
 
     const row = getLogCsvRow(
       {
@@ -132,7 +134,7 @@ describe('usage log CSV export', () => {
           cache_creation_ratio_12h: 2.5,
         }),
       },
-      false,
+      true,
       t
     )
 
@@ -155,7 +157,7 @@ describe('usage log CSV export', () => {
     const row = getLogCsvRow(topup, false, t)
 
     expect(row.slice(1, 2)).toEqual(['充值'])
-    expect(row.slice(5, 12)).toEqual(['', '', '', '', '', '', ''])
+    expect(row.slice(5, 10)).toEqual(['', '', '', '', ''])
     expect(row.at(-1)).toBe('充值 $5')
   })
 

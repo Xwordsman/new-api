@@ -17,9 +17,19 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 /* eslint-disable react-refresh/only-export-components */
-import { createContext, useContext, useState, type ReactNode } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import {
+  createContext,
+  useContext,
+  useMemo,
+  useState,
+  type ReactNode,
+} from 'react'
 
+import { getGroups } from '@/features/users/api'
+import { getUserGroups } from '@/lib/api'
 import { ROLE } from '@/lib/roles'
+import { requireServerSuccess } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
 import type { ChannelAffinityInfo } from '../types'
@@ -117,4 +127,23 @@ export function useLogsViewScope() {
     isRootView,
     viewAccess,
   }
+}
+
+export function useUsageLogGroupNames(isAdmin: boolean, enabled = true) {
+  const { data: adminGroups } = useQuery({
+    queryKey: ['groups'],
+    queryFn: async () => requireServerSuccess(await getGroups()),
+    enabled: enabled && isAdmin,
+  })
+  const { data: userGroups } = useQuery({
+    queryKey: ['user-groups'],
+    queryFn: async () => requireServerSuccess(await getUserGroups()),
+    enabled: enabled && !isAdmin,
+  })
+
+  return useMemo(
+    () =>
+      isAdmin ? (adminGroups?.data ?? []) : Object.keys(userGroups?.data ?? {}),
+    [isAdmin, adminGroups, userGroups]
+  )
 }

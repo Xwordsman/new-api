@@ -29,8 +29,7 @@ import {
 type Translate = (key: string, options?: Record<string, unknown>) => string
 
 /**
- * Column titles of the exported log file. User and channel columns are only
- * in the administrator view, matching the log table.
+ * Column titles of the exported log file, matching the log table's visibility.
  */
 export function getLogCsvHeader(isAdmin: boolean, t: Translate): string[] {
   return [
@@ -44,8 +43,7 @@ export function getLogCsvHeader(isAdmin: boolean, t: Translate): string[] {
     t('Stream'),
     t('Input Tokens'),
     t('Output Tokens'),
-    t('Cache Read'),
-    t('Cache Write'),
+    ...(isAdmin ? [t('Cache Read'), t('Cache Write')] : []),
     t('Cost'),
     t('Duration'),
     t('IP'),
@@ -84,8 +82,12 @@ export function getLogCsvRow(
     usage ? t(log.is_stream ? 'Yes' : 'No') : '',
     usage ? String(log.prompt_tokens ?? 0) : '',
     usage ? String(log.completion_tokens ?? 0) : '',
-    usage ? String(other?.cache_tokens ?? 0) : '',
-    usage ? String(cacheWrite) : '',
+    ...(isAdmin
+      ? [
+          usage ? String(other?.cache_tokens ?? 0) : '',
+          usage ? String(cacheWrite) : '',
+        ]
+      : []),
     usage ? formatLogQuota(log.quota ?? 0) : '',
     isTimingLogType(log.type) ? `${log.use_time ?? 0}s` : '',
     log.ip ?? '',

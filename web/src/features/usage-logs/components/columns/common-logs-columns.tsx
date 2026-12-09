@@ -31,7 +31,6 @@ import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
-import { GroupBadge } from '@/components/group-badge'
 import { StatusBadge, type StatusBadgeProps } from '@/components/status-badge'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import {
@@ -68,6 +67,7 @@ import {
 import { pluginUsageSchema } from '@/features/pricing/lib/plugin-pricing'
 import { taskUsageUnitLabel } from '@/features/pricing/lib/task-price-display'
 import type { BillingUsageSchema } from '@/features/pricing/types'
+import { toIntlLocale } from '@/i18n/languages'
 import {
   ADMIN_PERMISSION_ACTIONS,
   ADMIN_PERMISSION_RESOURCES,
@@ -85,6 +85,7 @@ import type { UsageLog } from '../../data/schema'
 import { getChannelStatusActionAvailability } from '../../lib/channel-status-actions'
 import {
   formatModelName,
+  formatLogCacheHitRate,
   decodeBillingExprB64,
   getTieredBillingSummary,
   hasAnyCacheTokens,
@@ -106,6 +107,7 @@ import { LogCostDisplay } from '../log-cost-display'
 import { ModelBadge } from '../model-badge'
 import { RequestPluginLogMarker } from '../request-plugin-record'
 import { TimingMetricsCell, StreamTpsCell } from '../timing-metrics-cell'
+import { UsageLogGroupBadge } from '../usage-log-group-badge'
 import { useUsageLogsContext } from '../usage-logs-provider'
 
 interface DetailSegment {
@@ -147,7 +149,14 @@ function buildDetailSegments(
   language: string,
   usageSchema?: BillingUsageSchema
 ): DetailSegment[] {
-  const segments = buildTypeDetailSegments(log, other, t, language, usageSchema)
+  const segments = buildTypeDetailSegments(
+    log,
+    other,
+    t,
+    isAdmin,
+    language,
+    usageSchema
+  )
   const adminSegments: DetailSegment[] = []
   // Quota saturation is a rare, admin-only anomaly marker; surface it first
   // and in danger styling so it stands out on the related billing log. The
@@ -163,6 +172,7 @@ function buildTypeDetailSegments(
   log: UsageLog,
   other: LogOtherData | null,
   t: (key: string, opts?: Record<string, unknown>) => string,
+  isAdmin: boolean,
   language: string,
   usageSchema?: BillingUsageSchema
 ): DetailSegment[] {
@@ -209,7 +219,7 @@ function buildTypeDetailSegments(
     return showUnit ? `${text}/M` : text
   }
   const isTieredExpr = other.billing_mode === 'tiered_expr'
-  const tieredSummary = getTieredBillingSummary(other, log.model_name)
+  const tieredSummary = getTieredBillingSummary(other, log.model_name, isAdmin)
   if (isTieredExpr && other.is_task) {
     const tiers = parseTaskTiersFromExpr(
       decodeBillingExprB64(other.expr_b64),
@@ -323,7 +333,7 @@ function buildTypeDetailSegments(
         text: `${t('Standard pricing')} · ${formatPriceList(baseEntries, true)}`,
       })
 
-      if (hasAnyCacheTokens(other)) {
+      if (isAdmin && hasAnyCacheTokens(other)) {
         const cacheEntries = [
           other.cache_ratio != null && other.cache_ratio !== 1
             ? formatPriceCompact(inputPriceUSD * other.cache_ratio)
@@ -383,7 +393,8 @@ export function useCommonLogsColumns(
   isRoot: boolean,
   showBillingSource = false
 ): ColumnDef<UsageLog>[] {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const currency = useSystemConfigStore((state) => state.config.currency)
   return useMemo(() => {
     const columns: ColumnDef<UsageLog>[] = [
@@ -818,11 +829,8 @@ export function useCommonLogsColumns(
             {(group || groupRatio != null) && (
               <span className='block max-w-full truncate text-xs leading-none'>
                 {group ? (
-                  <GroupBadge
+                  <UsageLogGroupBadge
                     group={group}
-                    label={sensitiveVisible ? undefined : '••••'}
-                    type='text'
-                    size='sm'
                     className='inline align-baseline text-xs leading-none [&>span]:leading-none'
                   />
                 ) : null}
@@ -903,11 +911,15 @@ export function useCommonLogsColumns(
 
           const promptTokens = log.prompt_tokens || 0
           const completionTokens = log.completion_tokens || 0
-          if (promptTokens === 0 && completionTokens === 0) {
+          const hitRate = isAdmin
+            ? formatLogCacheHitRate(promptTokens, other, locale)
+            : null
+          if (promptTokens === 0 && completionTokens === 0 && hitRate == null) {
             return <span className='text-muted-foreground text-xs'>-</span>
           }
 
           const cacheReadTokens = other?.cache_tokens || 0
+          const showCacheRead = cacheReadTokens > 0 || hitRate != null
           const cacheWrite5m = other?.cache_creation_tokens_5m || 0
           const cacheWrite1h = other?.cache_creation_tokens_1h || 0
           const hasSplitCache = cacheWrite5m > 0 || cacheWrite1h > 0
@@ -921,11 +933,19 @@ export function useCommonLogsColumns(
                 {promptTokens.toLocaleString()} /{' '}
                 {completionTokens.toLocaleString()}
               </span>
-              {(cacheReadTokens > 0 || cacheWriteTokens > 0) && (
-                <div className='flex items-center gap-1 text-[11px]'>
-                  {cacheReadTokens > 0 && (
-                    <span className='text-muted-foreground/60'>
+              {isAdmin && (showCacheRead || cacheWriteTokens > 0) && (
+                <div className='flex flex-wrap items-center gap-1 text-[11px]'>
+                  {showCacheRead && (
+                    <span className='text-muted-foreground/60 whitespace-nowrap'>
                       {t('Cache')}↓ {cacheReadTokens.toLocaleString()}
+                      {hitRate != null && (
+                        <span
+                          className='text-foreground ml-1 font-medium tabular-nums'
+                          title={t('Cache hit rate')}
+                        >
+                          ({hitRate})
+                        </span>
+                      )}
                     </span>
                   )}
                   {cacheWriteTokens > 0 && (
@@ -1070,5 +1090,5 @@ export function useCommonLogsColumns(
     return columns
     // Log formatters read currency settings from the store.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [t, isAdmin, isRoot, showBillingSource, currency])
+  }, [t, isAdmin, isRoot, showBillingSource, currency, locale])
 }

@@ -226,6 +226,38 @@ func TestLegacyRejectReasonDoesNotOverrideScopedValue(t *testing.T) {
 	assert.Equal(t, "scoped-value", adminInfo["reject_reason"])
 }
 
+func TestLogCacheUsageIsVisibleOnlyToAdministrators(t *testing.T) {
+	const other = `{
+		"model_ratio": 5,
+		"completion_ratio": 4,
+		"cache_tokens": 732,
+		"cache_ratio": 0.1,
+		"image_cache_tokens": 20,
+		"cache_write_tokens": 200,
+		"cache_creation_tokens": 200,
+		"cache_creation_tokens_12h": 200,
+		"cache_creation_ratio_12h": 2.5,
+		"input_tokens_total": 1000,
+		"billing_tokens": {"p": 68, "len": 1000, "cr": 732, "cc12h": 200}
+	}`
+	log := Log{Other: other, PromptTokens: 68, CompletionTokens: 16, Quota: 5000}
+
+	userLog := log
+	formatUserLogs([]*Log{&userLog}, 0)
+	assert.JSONEq(t, `{"model_ratio":5,"completion_ratio":4}`, userLog.Other)
+	assert.Equal(t, log.PromptTokens, userLog.PromptTokens)
+	assert.Equal(t, log.CompletionTokens, userLog.CompletionTokens)
+	assert.Equal(t, log.Quota, userLog.Quota)
+
+	adminLog := log
+	FormatAdminLogs([]*Log{&adminLog})
+	assert.JSONEq(t, other, adminLog.Other)
+
+	rootLog := log
+	FormatRootLogs([]*Log{&rootLog})
+	assert.JSONEq(t, other, rootLog.Other)
+}
+
 func TestLegacyRejectReasonHandlesNullAdminInfo(t *testing.T) {
 	logs := []*Log{{Other: `{"reject_reason":"legacy-value","admin_info":null}`}}
 
