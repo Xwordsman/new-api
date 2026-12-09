@@ -56,6 +56,13 @@ func TestGroupAppearanceDatabaseMatrix(t *testing.T) {
 	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
 		t.Run(dialect, func(t *testing.T) {
 			db := displayTestDB(t, dialect)
+			versionSQL := "SELECT version()"
+			if dialect == "sqlite" {
+				versionSQL = "SELECT sqlite_version()"
+			}
+			var version string
+			require.NoError(t, db.Raw(versionSQL).Scan(&version).Error)
+			t.Logf("database: %s %s", dialect, version)
 			initial, _, err := groupdisplay.Read(db)
 			require.NoError(t, err)
 			assert.Empty(t, initial.Groups)
@@ -76,6 +83,14 @@ func TestGroupAppearanceDatabaseMatrix(t *testing.T) {
 			assert.Equal(t, "OpenAI", saved.Categories[0].Name)
 			assert.Equal(t, "Stable", saved.Groups["public"].Tags[0].Label)
 			assert.NotNil(t, saved.Groups["hidden"].Tags)
+			saved.LogColors = map[string]string{"public": "#2563eb", "logs-only": "#b45309"}
+			saved, err = groupdisplay.Save(db, saved)
+			require.NoError(t, err)
+			legacyEditor := saved
+			legacyEditor.LogColors = nil
+			saved, err = groupdisplay.Save(db, legacyEditor)
+			require.NoError(t, err)
+			assert.Equal(t, "#2563eb", saved.LogColors["public"])
 			for range 2 {
 				require.NoError(t, db.AutoMigrate(&model.Option{}))
 				reloaded, _, err := groupdisplay.Read(db)
@@ -93,6 +108,7 @@ func TestGroupAppearanceDatabaseMatrix(t *testing.T) {
 			assert.EqualValues(t, 0, visible.Revision)
 			assert.Equal(t, []groupdisplay.Category{saved.Categories[0]}, visible.Categories)
 			assert.Equal(t, map[string]groupdisplay.Appearance{"public": saved.Groups["public"]}, visible.Groups)
+			assert.Empty(t, visible.LogColors)
 			assert.Empty(t, saved.Visible(nil).Categories)
 
 			rollback := errors.New("pricing save rejected")
@@ -145,16 +161,28 @@ func TestGroupAppearanceDatabaseMatrix(t *testing.T) {
 			assert.Equal(t, saved.Revision+1, renamed.Revision)
 			assert.Equal(t, saved.Groups["public"], renamed.Groups["gpt"])
 			assert.NotContains(t, renamed.Groups, "public")
+			assert.Equal(t, map[string]string{"gpt": "#2563eb", "logs-only": "#b45309"}, renamed.LogColors)
 			_, err = groupdisplay.Save(db, saved)
 			assert.ErrorIs(t, err, groupdisplay.ErrConflict, "a stale appearance editor must not restore a renamed key")
 			var unrelated model.Option
 			require.NoError(t, db.Where("value = ?", "preserved").Take(&unrelated).Error)
 			assert.Equal(t, "unrelated", unrelated.Key)
+			renamed.LogColors = map[string]string{}
+			_, err = groupdisplay.Save(db, renamed)
+			require.NoError(t, err)
+			reloaded, _, err = groupdisplay.Read(db)
+			require.NoError(t, err)
+			assert.Empty(t, reloaded.LogColors)
 		})
 	}
 }
 
 func TestInvalidGroupAppearanceIsRejected(t *testing.T) {
+	for _, value := range []string{"#fff", "red", "#fffgga", "#12ab56;display:none", ""} {
+		assert.ErrorIs(t, groupdisplay.Validate(groupdisplay.Settings{
+			LogColors: map[string]string{"public": value},
+		}), groupdisplay.ErrInvalid)
+	}
 	for _, test := range []struct {
 		name  string
 		group groupdisplay.Appearance

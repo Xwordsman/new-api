@@ -557,6 +557,7 @@ export interface GetLogsResponse {
     total: number
     page: number
     page_size: number
+    group_colors?: Record<string, string>
   }
 }
 

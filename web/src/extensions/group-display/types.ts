@@ -43,7 +43,10 @@ export type GroupDisplaySettings = {
   revision: number
   categories: GroupCategory[]
   groups: Record<string, GroupAppearance>
+  log_colors?: Record<string, string>
 }
+
+export const groupHexColor = /^#[0-9a-fA-F]{6}$/
 
 export type GroupDisplayOption = {
   value: string

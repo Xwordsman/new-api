@@ -314,6 +314,7 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
     <UsageLogGroupColors
       groups={groups}
       logs={data?.items as UsageLog[] | undefined}
+      colors={data?.group_colors}
     >
       {page}
     </UsageLogGroupColors>

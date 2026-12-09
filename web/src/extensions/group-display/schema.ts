@@ -18,6 +18,13 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { z } from 'zod'
 
+import { groupHexColor } from './types'
+
+const groupKey = z
+  .string()
+  .min(1)
+  .max(128)
+  .refine((key) => key.trim() === key)
 const color = z
   .string()
   .regex(/^$|^#[0-9a-fA-F]{6}$/, 'Use a hex color such as #16a34a.')
@@ -54,15 +61,12 @@ export const displaySettingsSchema = z
       )
       .max(64),
     groups: z
-      .record(
-        z
-          .string()
-          .min(1)
-          .max(128)
-          .refine((key) => key.trim() === key),
-        appearanceSchema
-      )
+      .record(groupKey, appearanceSchema)
       .refine((groups) => Object.keys(groups).length <= 1024),
+    log_colors: z
+      .record(groupKey, z.string().regex(groupHexColor))
+      .refine((colors) => Object.keys(colors).length <= 1024)
+      .optional(),
   })
   .superRefine((settings, context) => {
     const categories = new Set(

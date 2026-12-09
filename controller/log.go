@@ -3,8 +3,10 @@ package controller
 import (
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/extensions/groupdisplay"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
@@ -67,9 +69,7 @@ func GetAllLogs(c *gin.Context) {
 		model.FormatRootLogs(logs)
 	}
 	pageInfo.SetTotal(int(total))
-	pageInfo.SetItems(logs)
-	common.ApiSuccess(c, pageInfo)
-	return
+	respondUsageLogPage(c, pageInfo, logs)
 }
 
 func GetUserLogs(c *gin.Context) {
@@ -89,9 +89,39 @@ func GetUserLogs(c *gin.Context) {
 		return
 	}
 	pageInfo.SetTotal(int(total))
+	respondUsageLogPage(c, pageInfo, logs)
+}
+
+func respondUsageLogPage(c *gin.Context, pageInfo *common.PageInfo, logs []*model.Log) {
 	pageInfo.SetItems(logs)
-	common.ApiSuccess(c, pageInfo)
-	return
+	response := struct {
+		*common.PageInfo
+		GroupColors map[string]string `json:"group_colors,omitempty"`
+	}{PageInfo: pageInfo}
+	if len(logs) > 0 {
+		settings, _, err := groupdisplay.Read(model.DB.WithContext(c.Request.Context()))
+		if err != nil {
+			common.SysError("load usage log group colors: " + err.Error())
+		} else if len(settings.LogColors) > 0 {
+			response.GroupColors = make(map[string]string)
+			for _, log := range logs {
+				group := log.Group
+				if group == "" {
+					var other struct {
+						Group string `json:"group"`
+					}
+					if common.UnmarshalJsonStr(log.Other, &other) == nil {
+						group = other.Group
+					}
+				}
+				group = strings.TrimSpace(group)
+				if color, exists := settings.LogColors[group]; exists {
+					response.GroupColors[group] = color
+				}
+			}
+		}
+	}
+	common.ApiSuccess(c, response)
 }
 
 // ExportAllLogs streams every user's logs matching the search.

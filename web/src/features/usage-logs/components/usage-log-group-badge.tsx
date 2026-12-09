@@ -25,6 +25,7 @@ import {
 } from 'react'
 
 import { GroupBadge } from '@/components/group-badge'
+import { groupHexColor } from '@/extensions/group-display/types'
 import { cn } from '@/lib/utils'
 
 import type { UsageLog } from '../data/schema'
@@ -33,10 +34,13 @@ import { useUsageLogsContext } from './usage-logs-provider'
 
 const goldenAngle = 137.50776405003785
 const GroupHueContext = createContext<ReadonlyMap<string, number>>(new Map())
+const defaultColors: Readonly<Record<string, string>> = {}
+const GroupColorContext = createContext(defaultColors)
 
 export function UsageLogGroupColors(props: {
   groups?: readonly string[]
   logs?: readonly UsageLog[]
+  colors?: Readonly<Record<string, string>>
   children: ReactNode
 }) {
   const hues = useMemo(() => {
@@ -60,8 +64,39 @@ export function UsageLogGroupColors(props: {
 
   return (
     <GroupHueContext.Provider value={hues}>
-      {props.children}
+      <GroupColorContext.Provider value={props.colors ?? defaultColors}>
+        {props.children}
+      </GroupColorContext.Provider>
     </GroupHueContext.Provider>
+  )
+}
+
+export function UsageLogGroupLabel(props: {
+  group: string
+  className?: string
+}) {
+  const hues = useContext(GroupHueContext)
+  const colors = useContext(GroupColorContext)
+  const name = props.group.trim()
+  const color = Object.hasOwn(colors, name) ? colors[name] : undefined
+  const customColor = color && groupHexColor.test(color) ? color : undefined
+  const hue = hues.get(name)
+  let style: CSSProperties | undefined
+  if (customColor) style = { color: customColor }
+  else if (hue != null) style = { '--log-group-hue': hue } as CSSProperties
+
+  return (
+    <GroupBadge
+      group={props.group}
+      type='text'
+      className={cn(
+        !customColor &&
+          hue != null &&
+          'text-[color:oklch(var(--log-group-lightness)_0.12_var(--log-group-hue))] [--log-group-lightness:0.46] dark:[--log-group-lightness:0.8]',
+        props.className
+      )}
+      style={style}
+    />
   )
 }
 
@@ -70,22 +105,9 @@ export function UsageLogGroupBadge(props: {
   className?: string
 }) {
   const { sensitiveVisible } = useUsageLogsContext()
-  const hues = useContext(GroupHueContext)
-  const hue = sensitiveVisible ? hues.get(props.group.trim()) : undefined
-
-  return (
-    <GroupBadge
-      group={sensitiveVisible ? props.group : undefined}
-      label={sensitiveVisible ? undefined : '••••'}
-      type='text'
-      className={cn(
-        hue != null &&
-          'text-[color:oklch(var(--log-group-lightness)_0.12_var(--log-group-hue))] [--log-group-lightness:0.46] dark:[--log-group-lightness:0.8]',
-        props.className
-      )}
-      style={
-        hue != null ? ({ '--log-group-hue': hue } as CSSProperties) : undefined
-      }
-    />
+  return sensitiveVisible ? (
+    <UsageLogGroupLabel {...props} />
+  ) : (
+    <GroupBadge label='••••' type='text' className={props.className} />
   )
 }

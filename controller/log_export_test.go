@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/extensions/groupdisplay"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -79,6 +80,32 @@ func useLogExportDatabases(t *testing.T, mainDB *gorm.DB, logDB *gorm.DB, mainTy
 		common.SetDatabaseTypes(previousMain, previousLog)
 		common.RedisEnabled, common.MemoryCacheEnabled = previousRedis, previousMemory
 	})
+}
+
+func TestUsageLogListIncludesColorsOnlyForVisibleRows(t *testing.T) {
+	db, _ := newAuditTestDatabase(t, "sqlite", "")
+	conn, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, conn.Close()) })
+	useLogExportDatabases(t, db, db, common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
+	require.NoError(t, db.AutoMigrate(&model.Option{}, &model.Log{}))
+	_, err = groupdisplay.Save(db, groupdisplay.Settings{LogColors: map[string]string{
+		"public": "#2563eb", "legacy": "#b45309", "staff": "#15803d", "unused": "#78350f",
+	}})
+	require.NoError(t, err)
+	now := common.GetTimestamp()
+	require.NoError(t, db.Create(&[]model.Log{
+		{UserId: 1, CreatedAt: now, Group: "public"},
+		{UserId: 1, CreatedAt: now, Other: `{"group":"legacy"}`},
+		{UserId: 2, CreatedAt: now, Group: "staff"},
+	}).Error)
+
+	own := callLogHandler(t, GetUserLogs, 1, common.RoleCommonUser, "")[0]
+	require.Equal(t, true, own["success"])
+	assert.Equal(t, map[string]any{"public": "#2563eb", "legacy": "#b45309"}, own["data"].(map[string]any)["group_colors"])
+	all := callLogHandler(t, GetAllLogs, 3, common.RoleAdminUser, "")[0]
+	require.Equal(t, true, all["success"])
+	assert.Equal(t, map[string]any{"public": "#2563eb", "legacy": "#b45309", "staff": "#15803d"}, all["data"].(map[string]any)["group_colors"])
 }
 
 func TestLogExportDatabaseMatrix(t *testing.T) {

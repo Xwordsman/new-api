@@ -56,11 +56,17 @@ type Settings struct {
 	Revision   int64                 `json:"revision"`
 	Categories []Category            `json:"categories"`
 	Groups     map[string]Appearance `json:"groups"`
+	LogColors  map[string]string     `json:"log_colors,omitempty"`
 }
 
 func Validate(s Settings) error {
-	if s.Revision < 0 || s.Revision > maxRevision || len(s.Categories) > 64 || len(s.Groups) > 1024 {
+	if s.Revision < 0 || s.Revision > maxRevision || len(s.Categories) > 64 || len(s.Groups) > 1024 || len(s.LogColors) > 1024 {
 		return ErrInvalid
+	}
+	for group, color := range s.LogColors {
+		if group == "" || strings.TrimSpace(group) != group || utf8.RuneCountInString(group) > 128 || !hexColor.MatchString(color) {
+			return ErrInvalid
+		}
 	}
 	categories := make(map[string]bool, len(s.Categories))
 	for _, category := range s.Categories {
@@ -117,6 +123,9 @@ func normalize(s Settings) Settings {
 	}
 	if s.Groups == nil {
 		s.Groups = map[string]Appearance{}
+	}
+	if len(s.LogColors) == 0 {
+		s.LogColors = nil
 	}
 	for key, group := range s.Groups {
 		if group.Tags == nil {
@@ -198,6 +207,10 @@ func Save(db *gorm.DB, s Settings) (Settings, error) {
 	if current.Revision != s.Revision {
 		return s, ErrConflict
 	}
+	// Older appearance editors omit log colors. An explicit empty map resets them.
+	if s.LogColors == nil {
+		s.LogColors = current.LogColors
+	}
 	return write(db, s, raw)
 }
 
@@ -213,16 +226,19 @@ func Rename(tx *gorm.DB, renames map[string]string) error {
 	}
 	changed := false
 	for old, name := range renames {
-		appearance, exists := s.Groups[old]
-		if !exists {
-			continue
+		if appearance, exists := s.Groups[old]; exists {
+			if _, collision := s.Groups[name]; collision {
+				return ErrConflict
+			}
+			delete(s.Groups, old)
+			s.Groups[name] = appearance
+			changed = true
 		}
-		if _, collision := s.Groups[name]; collision {
-			return ErrConflict
+		if color, exists := s.LogColors[old]; exists {
+			delete(s.LogColors, old)
+			s.LogColors[name] = color
+			changed = true
 		}
-		delete(s.Groups, old)
-		s.Groups[name] = appearance
-		changed = true
 	}
 	if !changed {
 		return nil

@@ -181,6 +181,75 @@ it('opens appearance from a visible tab and preserves drafts in both tabs', asyn
   client.clear()
 })
 
+it('lists configured groups and previews, saves and restores log colors', async () => {
+  const user = userEvent.setup()
+  const { client, put } = renderPricing({
+    ...settings,
+    options: { ...settings.options, TopupGroupRatio: '{"recharge":1.1}' },
+  })
+  const tab = await screen.findByRole('tab', { name: 'Log group colors' })
+  const appearance = {
+    revision: 1,
+    groups: { vip: { ...emptyAppearance, color: '#334455' } },
+    categories: [],
+    log_colors: { vip: '#225588', retired: '#778899' },
+  }
+  vi.mocked(api.get).mockResolvedValue({
+    data: { success: true, data: appearance },
+  })
+  put.mockImplementation(async (_path, data) => ({
+    data: { success: true, data: { ...(data as object), revision: 2 } },
+  }))
+  await user.click(tab)
+  const panel = screen.getByRole('tabpanel', { name: 'Log group colors' })
+  const inputs = within(panel).getByRole.bind(within(panel))
+  const field = await within(panel).findByRole('textbox', {
+    name: 'Hex color for vip',
+  })
+  expect(inputs('textbox', { name: 'Hex color for public' })).toBeVisible()
+  expect(inputs('textbox', { name: 'Hex color for recharge' })).toBeVisible()
+  const preview = within(panel)
+    .getByText('vip')
+    .closest<HTMLElement>('[data-slot="status-badge"]')
+  expect(preview).toHaveStyle({ color: '#225588' })
+
+  fireEvent.change(field, { target: { value: '#12' } })
+  expect(inputs('button', { name: 'Save changes' })).toBeDisabled()
+  fireEvent.change(field, { target: { value: '#a23abb' } })
+  expect(preview).toHaveStyle({ color: '#a23abb' })
+  expect(put).not.toHaveBeenCalled()
+  await user.click(inputs('button', { name: 'Save changes' }))
+  expect(put).toHaveBeenLastCalledWith(
+    '/api/extensions/group-display/admin/settings',
+    {
+      ...appearance,
+      log_colors: { vip: '#a23abb', retired: '#778899' },
+    }
+  )
+  await waitFor(() =>
+    expect(inputs('button', { name: 'Save changes' })).toBeDisabled()
+  )
+  expect(preview).toHaveStyle({ color: '#a23abb' })
+
+  await user.click(inputs('button', { name: 'Restore default color for vip' }))
+  expect(field).toHaveValue('')
+  expect(preview?.style.color).toBe('')
+  expect(preview?.style.getPropertyValue('--log-group-hue')).not.toBe('')
+  await user.click(inputs('button', { name: 'Save changes' }))
+  expect(put).toHaveBeenLastCalledWith(
+    '/api/extensions/group-display/admin/settings',
+    {
+      ...appearance,
+      revision: 2,
+      log_colors: { retired: '#778899' },
+    }
+  )
+  await waitFor(() =>
+    expect(inputs('button', { name: 'Save changes' })).toBeDisabled()
+  )
+  client.clear()
+})
+
 it('expands only one group and preserves drafts when switching groups or sorting', async () => {
   const user = userEvent.setup()
   const { client } = renderPricing()

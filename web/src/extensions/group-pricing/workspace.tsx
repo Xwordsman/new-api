@@ -28,6 +28,7 @@ import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { Form } from '@/components/ui/form'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { LogColorWorkspace } from '@/extensions/group-display/log-color-workspace'
 import { GroupDisplayWorkspace } from '@/extensions/group-display/workspace'
 import {
   GroupRatioForm,
@@ -175,6 +176,7 @@ function PricingEditor(props: {
   const [reveal, setReveal] = useState<{ group: string }>()
   const [section, setSection] = useState('pricing')
   const [appearanceOpened, setAppearanceOpened] = useState(false)
+  const [logColorsOpened, setLogColorsOpened] = useState(false)
   const [now, setNow] = useState(Date.now)
   const panelPrefix = useId()
   const offers = useForm<PromotionForm>({
@@ -185,7 +187,7 @@ function PricingEditor(props: {
   const entries = new Map(
     groups.map((group, index) => [group.group, { ...group, index }])
   )
-  const appearanceOptions = useMemo(() => {
+  const { appearanceOptions, logColorGroups, routingGroups } = useMemo(() => {
     const ratios = JSON.parse(baseline.options.GroupRatio) as Record<
       string,
       number
@@ -194,15 +196,29 @@ function PricingEditor(props: {
       baseline.options.UserUsableGroups
     ) as Record<string, string>
     const order = JSON.parse(baseline.options.GroupDisplayOrder) as string[]
-    return [
-      { value: 'auto', label: 'auto', ratio: 'auto' },
-      ...orderGroupNames(Object.keys(ratios), order).map((name) => ({
-        value: name,
-        label: name,
-        ratio: ratios[name],
-        desc: descriptions[name] || name,
-      })),
-    ]
+    const routingGroups = orderGroupNames(Object.keys(ratios), order)
+    return {
+      routingGroups,
+      appearanceOptions: [
+        { value: 'auto', label: 'auto', ratio: 'auto' },
+        ...routingGroups.map((name) => ({
+          value: name,
+          label: name,
+          ratio: ratios[name],
+          desc: descriptions[name] || name,
+        })),
+      ],
+      logColorGroups: orderGroupNames(
+        [
+          ...routingGroups,
+          ...Object.keys(descriptions),
+          ...Object.keys(
+            JSON.parse(baseline.options.TopupGroupRatio || '{}') ?? {}
+          ),
+        ],
+        order
+      ),
+    }
   }, [baseline.options])
   useEffect(() => {
     props.form.reset(pricingValues(baseline))
@@ -237,6 +253,9 @@ function PricingEditor(props: {
           'group-display',
         ].map((key) => client.invalidateQueries({ queryKey: [key] }))
       )
+      if (Object.keys(renames).length > 0) {
+        await client.invalidateQueries({ queryKey: ['logs', 'common'] })
+      }
       toast.success(t('Group settings saved'))
     },
   })
@@ -345,20 +364,23 @@ function PricingEditor(props: {
       onValueChange={(value) => {
         setSection(String(value))
         if (value === 'appearance') setAppearanceOpened(true)
+        if (value === 'log-colors') setLogColorsOpened(true)
       }}
       className='min-w-0 gap-5'
     >
-      <TabsList
-        aria-label={t('Group configuration')}
-        className='h-10 w-full sm:w-fit'
-      >
-        <TabsTrigger value='pricing' className='px-4'>
-          {t('Pricing and access')}
-        </TabsTrigger>
-        <TabsTrigger value='appearance' className='px-4'>
-          {t('API key group appearance')}
-        </TabsTrigger>
-      </TabsList>
+      <div className='overflow-x-auto'>
+        <TabsList aria-label={t('Group configuration')} className='h-10'>
+          <TabsTrigger value='pricing' className='px-4'>
+            {t('Pricing and access')}
+          </TabsTrigger>
+          <TabsTrigger value='appearance' className='px-4'>
+            {t('API key group appearance')}
+          </TabsTrigger>
+          <TabsTrigger value='log-colors' className='px-4'>
+            {t('Log group colors')}
+          </TabsTrigger>
+        </TabsList>
+      </div>
       <TabsContent value='pricing' keepMounted>
         <GroupRatioForm
           key={baseline.promotions.revision}
@@ -455,6 +477,14 @@ function PricingEditor(props: {
       <TabsContent value='appearance' keepMounted>
         {appearanceOpened && (
           <GroupDisplayWorkspace options={appearanceOptions} />
+        )}
+      </TabsContent>
+      <TabsContent value='log-colors' keepMounted>
+        {logColorsOpened && (
+          <LogColorWorkspace
+            groups={logColorGroups}
+            routingGroups={routingGroups}
+          />
         )}
       </TabsContent>
     </Tabs>

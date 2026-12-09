@@ -107,7 +107,10 @@ function Fixture(props: {
   )
 }
 
-function renderLogs(props: Parameters<typeof Fixture>[0] = {}) {
+function renderLogs(
+  props: Parameters<typeof Fixture>[0] = {},
+  colors?: Record<string, string>
+) {
   return render(
     <QueryClientProvider
       client={
@@ -118,6 +121,7 @@ function renderLogs(props: Parameters<typeof Fixture>[0] = {}) {
         <UsageLogGroupColors
           groups={['【GPT】Pro企业', '【GPT】PLUS']}
           logs={props.logs ?? [log]}
+          colors={colors}
         >
           <Fixture {...props} />
         </UsageLogGroupColors>
@@ -155,6 +159,17 @@ it.each([false, true])(
     ]
     expect(colors.every(Boolean)).toBe(true)
     expect(new Set(colors).size).toBe(3)
+  }
+)
+
+it.each([false, true])(
+  'applies saved colors to groups in the log list (desktop: %s)',
+  (desktop) => {
+    renderLogs({ desktop }, { [log.group]: '#a23abb' })
+    const badge = screen
+      .getByText(log.group)
+      .closest('[data-slot="status-badge"]')
+    expect(badge).toHaveStyle({ color: '#a23abb' })
   }
 )
 
