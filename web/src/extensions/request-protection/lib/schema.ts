@@ -37,6 +37,11 @@ const list = (max: number, length = 191) =>
         lines(value).every((line) => encoder.encode(line).length <= length)
     )
 const integer = (min: number, max: number) => z.number().int().min(min).max(max)
+const userIDs = list(100).refine((value) =>
+  lines(value).every(
+    (line) => /^[1-9]\d*$/.test(line) && Number.isSafeInteger(Number(line))
+  )
+)
 export const protectionSchema = z
   .object({
     keywords: z.object({
@@ -68,11 +73,8 @@ export const protectionSchema = z
     groups: list(100),
     models: list(100),
     protocols: list(30),
-    exempt_user_ids: list(100).refine((value) =>
-      lines(value).every(
-        (line) => /^[1-9]\d*$/.test(line) && Number.isSafeInteger(Number(line))
-      )
-    ),
+    exempt_user_ids: userIDs,
+    suspend_exempt_user_ids: userIDs,
     max_body_bytes: integer(1024, 33554432),
     max_text_bytes: integer(256, 8388608),
     uninspected_action: z.enum(['allow', 'observe', 'block']),
@@ -222,6 +224,7 @@ export function toForm(settings: ProtectionSettings): ProtectionForm {
     models: settings.models.join('\n'),
     protocols: settings.protocols.join('\n'),
     exempt_user_ids: settings.exempt_user_ids.join('\n'),
+    suspend_exempt_user_ids: settings.suspend_exempt_user_ids?.join('\n') ?? '',
     upstream_codes: settings.upstream_codes.join('\n'),
     alert_emails: settings.alert_emails.join('\n'),
     rules: settings.rules.map((rule) => ({
@@ -243,6 +246,7 @@ export function toSettings(form: ProtectionForm): ProtectionSettings {
     models: lines(form.models),
     protocols: lines(form.protocols),
     exempt_user_ids: lines(form.exempt_user_ids).map(Number),
+    suspend_exempt_user_ids: lines(form.suspend_exempt_user_ids).map(Number),
     upstream_codes: lines(form.upstream_codes),
     alert_emails: lines(form.alert_emails),
     rules: form.rules.map((rule) => ({

@@ -50,39 +50,40 @@ func (r *Rule) UnmarshalJSON(data []byte) error {
 }
 
 type Settings struct {
-	Keywords            KeywordSettings  `json:"keywords"`
-	SuspendUntilReview  bool             `json:"suspend_until_review"`
-	ChannelIDs          []int            `json:"channel_ids"`
-	Categories          Categories       `json:"categories"`
-	Reviewer            ReviewerSettings `json:"reviewer"`
-	StoreEvidence       bool             `json:"store_evidence"`
-	AutomaticSuspend    bool             `json:"automatic_suspend"`
-	Revision            int64            `json:"revision"`
-	Enabled             bool             `json:"enabled"`
-	Mode                string           `json:"mode"`
-	Groups              []string         `json:"groups"`
-	Models              []string         `json:"models"`
-	Protocols           []string         `json:"protocols"`
-	ExemptUserIDs       []int            `json:"exempt_user_ids"`
-	MaxBodyBytes        int              `json:"max_body_bytes"`
-	MaxTextBytes        int              `json:"max_text_bytes"`
-	UninspectedAction   string           `json:"uninspected_action"`
-	RequireCompleteText bool             `json:"require_complete_text"`
-	UpstreamAction      string           `json:"upstream_action"`
-	FailClosed          bool             `json:"fail_closed"`
-	Rules               []Rule           `json:"rules"`
-	WindowMinutes       int              `json:"window_minutes"`
-	KeyThreshold        int              `json:"key_threshold"`
-	KeySuspendMinutes   int              `json:"key_suspend_minutes"`
-	UserThreshold       int              `json:"user_threshold"`
-	UserSuspendMinutes  int              `json:"user_suspend_minutes"`
-	DuplicateSeconds    int              `json:"duplicate_seconds"`
-	RetentionDays       int              `json:"retention_days"`
-	UpstreamCodes       []string         `json:"upstream_codes"`
-	AlertEnabled        bool             `json:"alert_enabled"`
-	AlertEmails         []string         `json:"alert_emails"`
-	AlertMinutes        int              `json:"alert_minutes"`
-	AlertThreshold      int              `json:"alert_threshold"`
+	Keywords             KeywordSettings  `json:"keywords"`
+	SuspendUntilReview   bool             `json:"suspend_until_review"`
+	ChannelIDs           []int            `json:"channel_ids"`
+	Categories           Categories       `json:"categories"`
+	Reviewer             ReviewerSettings `json:"reviewer"`
+	StoreEvidence        bool             `json:"store_evidence"`
+	AutomaticSuspend     bool             `json:"automatic_suspend"`
+	Revision             int64            `json:"revision"`
+	Enabled              bool             `json:"enabled"`
+	Mode                 string           `json:"mode"`
+	Groups               []string         `json:"groups"`
+	Models               []string         `json:"models"`
+	Protocols            []string         `json:"protocols"`
+	ExemptUserIDs        []int            `json:"exempt_user_ids"`
+	SuspendExemptUserIDs []int            `json:"suspend_exempt_user_ids"`
+	MaxBodyBytes         int              `json:"max_body_bytes"`
+	MaxTextBytes         int              `json:"max_text_bytes"`
+	UninspectedAction    string           `json:"uninspected_action"`
+	RequireCompleteText  bool             `json:"require_complete_text"`
+	UpstreamAction       string           `json:"upstream_action"`
+	FailClosed           bool             `json:"fail_closed"`
+	Rules                []Rule           `json:"rules"`
+	WindowMinutes        int              `json:"window_minutes"`
+	KeyThreshold         int              `json:"key_threshold"`
+	KeySuspendMinutes    int              `json:"key_suspend_minutes"`
+	UserThreshold        int              `json:"user_threshold"`
+	UserSuspendMinutes   int              `json:"user_suspend_minutes"`
+	DuplicateSeconds     int              `json:"duplicate_seconds"`
+	RetentionDays        int              `json:"retention_days"`
+	UpstreamCodes        []string         `json:"upstream_codes"`
+	AlertEnabled         bool             `json:"alert_enabled"`
+	AlertEmails          []string         `json:"alert_emails"`
+	AlertMinutes         int              `json:"alert_minutes"`
+	AlertThreshold       int              `json:"alert_threshold"`
 }
 
 type Categories struct {
@@ -109,7 +110,8 @@ func (option) TableName() string { return "options" }
 
 func Defaults() Settings {
 	return Settings{Keywords: DefaultKeywords(), Mode: "observe", Groups: []string{}, Models: []string{}, Protocols: []string{}, ExemptUserIDs: []int{}, ChannelIDs: []int{},
-		Categories: Categories{Jailbreak: true, Theft: true, Attack: true, Sexual: true}, Reviewer: ReviewerSettings{TimeoutSeconds: 20, FailureAction: "block"},
+		SuspendExemptUserIDs: []int{},
+		Categories:           Categories{Jailbreak: true, Theft: true, Attack: true, Sexual: true}, Reviewer: ReviewerSettings{TimeoutSeconds: 20, FailureAction: "block"},
 		MaxBodyBytes: 2 * 1024 * 1024, MaxTextBytes: 256 * 1024, UninspectedAction: "observe", UpstreamAction: "observe", FailClosed: true,
 		WindowMinutes: 10, KeyThreshold: 0, KeySuspendMinutes: 30, UserThreshold: 0, UserSuspendMinutes: 60,
 		DuplicateSeconds: 60, RetentionDays: 30, AlertMinutes: 15, AlertThreshold: 10, AlertEmails: []string{},
@@ -145,7 +147,7 @@ func Validate(s Settings) error {
 		s.KeySuspendMinutes < 1 || s.KeySuspendMinutes > 43200 || s.UserSuspendMinutes < 1 || s.UserSuspendMinutes > 43200 ||
 		s.DuplicateSeconds < 1 || s.DuplicateSeconds > 86400 || s.RetentionDays < 2 || s.RetentionDays > 365 ||
 		s.AlertMinutes < 1 || s.AlertMinutes > 1440 || s.AlertThreshold < 1 || s.AlertThreshold > 100000 || len(s.AlertEmails) > 10 ||
-		len(s.ExemptUserIDs) > 100 || len(s.Groups) > 100 || len(s.Models) > 100 || len(s.Protocols) > 30 || len(s.UpstreamCodes) > 30 {
+		len(s.ExemptUserIDs) > 100 || len(s.SuspendExemptUserIDs) > 100 || len(s.Groups) > 100 || len(s.Models) > 100 || len(s.Protocols) > 30 || len(s.UpstreamCodes) > 30 {
 		return ErrInvalid
 	}
 	for _, list := range [][]string{s.Groups, s.Models, s.Protocols, s.UpstreamCodes} {
@@ -155,9 +157,11 @@ func Validate(s Settings) error {
 			}
 		}
 	}
-	for _, id := range s.ExemptUserIDs {
-		if id <= 0 {
-			return ErrInvalid
+	for _, ids := range [][]int{s.ExemptUserIDs, s.SuspendExemptUserIDs} {
+		for _, id := range ids {
+			if id <= 0 {
+				return ErrInvalid
+			}
 		}
 	}
 	for _, pattern := range s.Models {

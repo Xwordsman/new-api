@@ -157,6 +157,11 @@ export function useEventColumns(props: {
             >
               <InspectionResult event={row.original} />
             </Badge>
+            {row.original.suspend_exempt && (
+              <div className='text-muted-foreground text-xs'>
+                {t('Exempt from auto-suspension')}
+              </div>
+            )}
             <TruncatedCell
               className='text-muted-foreground text-xs'
               tooltipContent={

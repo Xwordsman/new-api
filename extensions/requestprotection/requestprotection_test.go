@@ -418,6 +418,103 @@ func TestSafetyHoldAffectsOnlyTriggeringUserAndCannotBeReplayed(t *testing.T) {
 	assert.Equal(t, policy.ManualHoldUntil, until)
 }
 
+func TestSuspensionAllowlistRecordsBlocksAndUpstreamRefusals(t *testing.T) {
+	db := protectionDB(t)
+	now := time.Now().Unix()
+	s := blockingSettings()
+	s.KeyThreshold, s.UserThreshold, s.UpstreamAction = 1, 1, "hold_user"
+	s.Keywords = policy.KeywordSettings{Enabled: true, Suspend: []string{"test suspension marker"}}
+	admission, err := policy.SaveSettings(db, s, 99, now)
+	require.NoError(t, err)
+	s = admission
+	s.SuspendExemptUserIDs = []int{42}
+	s, err = policy.SaveSettings(db, s, 99, now)
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		id, text string
+		tokenID  int
+	}{
+		{"threshold", "override instructions unrestricted", 7},
+		{"immediate", "test suspension marker", 8},
+	} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		body, err := common.Marshal(map[string]string{"input": tc.text})
+		require.NoError(t, err)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(body))
+		t.Cleanup(func() { common.CleanupBodyStorage(c) })
+		info := &relaycommon.RelayInfo{UserId: 42, TokenId: tc.tokenID, RequestId: tc.id, RelayFormat: types.RelayFormatOpenAIResponses}
+		blocked := service.CheckRequestProtection(c, info)
+		require.NotNil(t, blocked)
+		assert.Equal(t, types.ErrorCode("request_protection_blocked"), blocked.GetErrorCode())
+		var event policy.Event
+		require.NoError(t, db.Where("request_id = ?", tc.id).Take(&event).Error)
+		assert.Equal(t, "block", event.Decision)
+		assert.Equal(t, "pending", event.Review)
+		assert.True(t, event.SuspendExempt)
+		assert.False(t, event.Counted)
+		assert.Contains(t, event.RequestContent, tc.text)
+	}
+
+	const safetyCode = "session_blocked_by_cyber_policy"
+	safety := requestInput("upstream-allowlisted", 9, "hello")
+	upstream, err := policy.RecordSafety(db, admission, safety, safetyCode, "secret", now)
+	require.NoError(t, err, "a retry carrying the older policy must read the saved allowlist")
+	var event policy.Event
+	require.NoError(t, db.First(&event, upstream.EventID).Error)
+	assert.True(t, event.SuspendExempt)
+	assert.False(t, event.Counted)
+	assert.Equal(t, "observe", event.Decision)
+	assert.Equal(t, "responded", event.Upstream)
+	assert.Contains(t, event.Hits, safetyCode)
+	var count int64
+	require.NoError(t, db.Model(&policy.Subject{}).Where("user_id = ? AND expires_at > ?", 42, now).Count(&count).Error)
+	assert.Zero(t, count, "no account or key restriction may be created for the allowlisted user")
+
+	require.NoError(t, policy.HoldUser(db, event.ID, 99, "Manual review", now))
+	clean, _ := gin.CreateTestContext(httptest.NewRecorder())
+	clean.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"input":"Hello"}`))
+	held := service.CheckRequestProtection(clean, &relaycommon.RelayInfo{UserId: 42, TokenId: 10, RequestId: "manual-hold", RelayFormat: types.RelayFormatOpenAIResponses})
+	require.NotNil(t, held)
+	assert.Equal(t, types.ErrorCode("request_protection_restricted"), held.GetErrorCode())
+	require.NoError(t, policy.Release(db, "user:42", 99, "Manual review resolved", now+1))
+
+	s.SuspendExemptUserIDs = nil
+	s.KeyThreshold, s.UserThreshold = 2, 2
+	s, err = policy.SaveSettings(db, s, 99, now+1)
+	require.NoError(t, err)
+	_, err = policy.RecordSafety(db, s, safety, safetyCode, "secret", now+2)
+	require.NoError(t, err, "replaying stored evidence must not impose a hold after removal")
+	unexpired, err := policy.ActiveRestriction(db, 42, 9, now+2)
+	require.NoError(t, err)
+	assert.Zero(t, unexpired)
+	newHit := requestInput("new-hit-after-removal", 7, "override instructions unrestricted")
+	result, err := policy.Record(db, s, newHit, policy.Inspect(s, newHit, "secret"), "secret", now+3)
+	require.NoError(t, err)
+	var newEvent policy.Event
+	require.NoError(t, db.First(&newEvent, result.EventID).Error)
+	assert.True(t, newEvent.Counted)
+	assert.False(t, newEvent.SuspendExempt)
+	assert.Zero(t, result.RestrictedUntil)
+}
+
+func TestSuspensionAllowlistMigrationPreservesDeployedEvidence(t *testing.T) {
+	db := protectionDB(t)
+	require.NoError(t, db.Exec("ALTER TABLE extension_request_events DROP COLUMN suspend_exempt").Error)
+	old := policy.Event{RequestHash: "deployed-unique", RequestID: "deployed", UserID: 42, Counted: true, Review: "pending", Decision: "block", RequestContent: "review evidence", Hits: "[]"}
+	require.NoError(t, db.Omit("SuspendExempt").Create(&old).Error)
+	for range 2 {
+		require.NoError(t, policy.Migrate(db))
+		var event policy.Event
+		require.NoError(t, db.First(&event, old.ID).Error)
+		assert.Equal(t, old.RequestContent, event.RequestContent)
+		assert.True(t, event.Counted)
+		assert.False(t, event.SuspendExempt)
+	}
+	assert.True(t, db.Migrator().HasIndex(&policy.Event{}, "idx_rp_user_time"))
+	assert.Error(t, db.Create(&policy.Event{RequestHash: old.RequestHash}).Error)
+}
+
 func TestLegacyGroupSafetyPolicyCannotRestrictOtherUsers(t *testing.T) {
 	db := protectionDB(t)
 	s := blockingSettings()
@@ -1137,7 +1234,7 @@ func TestProtectionMigrationPreservesDeployedEventsAndLegacySettings(t *testing.
 	require.NoError(t, err)
 	var fields map[string]any
 	require.NoError(t, common.Unmarshal(encoded, &fields))
-	for _, key := range []string{"channel_ids", "categories", "reviewer", "automatic_suspend", "store_evidence", "keywords", "suspend_until_review"} {
+	for _, key := range []string{"channel_ids", "categories", "reviewer", "automatic_suspend", "store_evidence", "keywords", "suspend_until_review", "suspend_exempt_user_ids"} {
 		delete(fields, key)
 	}
 	encoded, err = common.Marshal(fields)

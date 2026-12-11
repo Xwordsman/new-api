@@ -59,6 +59,7 @@ export type ProtectionSettings = {
   models: string[]
   protocols: string[]
   exempt_user_ids: number[]
+  suspend_exempt_user_ids?: number[] | null
   max_body_bytes: number
   max_text_bytes: number
   uninspected_action: 'allow' | 'observe' | 'block'
@@ -124,6 +125,7 @@ export type ProtectionEvent = {
   decision: string
   digest: string
   counted: boolean
+  suspend_exempt?: boolean
   review: string
   uninspected: string
   upstream: string

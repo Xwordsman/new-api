@@ -53,6 +53,7 @@ const settings: ProtectionSettings = {
   models: [],
   protocols: [],
   exempt_user_ids: [],
+  suspend_exempt_user_ids: [],
   max_body_bytes: 2097152,
   max_text_bytes: 262144,
   uninspected_action: 'observe',
@@ -181,6 +182,32 @@ it('rejects invalid limits and saves the configured scope, restriction threshold
   )
   await waitFor(() =>
     expect(screen.getAllByRole('button', { name: 'Save' })[0]).toBeDisabled()
+  )
+})
+
+it('validates the suspension allowlist and saves it separately from inspection exemptions', async () => {
+  const user = userEvent.setup()
+  const saved = { ...settings, revision: 5, suspend_exempt_user_ids: [42, 81] }
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true, data: saved } })
+  renderSettings()
+  const allowlist = await screen.findByRole('textbox', {
+    name: 'Automatic suspension allowlist',
+  })
+  await user.type(allowlist, '0')
+  await user.click(screen.getAllByRole('button', { name: 'Save' })[0])
+  await waitFor(() => expect(allowlist).toHaveAttribute('aria-invalid', 'true'))
+  expect(put).not.toHaveBeenCalled()
+
+  await user.clear(allowlist)
+  await user.type(allowlist, '42\n81')
+  await user.click(screen.getAllByRole('button', { name: 'Save' })[0])
+  await waitFor(() =>
+    expect(put).toHaveBeenCalledExactlyOnceWith(
+      '/api/extensions/request-protection/admin/settings',
+      { ...saved, revision: 4 }
+    )
   )
 })
 

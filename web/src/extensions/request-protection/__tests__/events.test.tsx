@@ -95,6 +95,36 @@ it('refreshes the event list when the administrator submits unchanged filters', 
   expect(get).toHaveBeenCalledTimes(2)
 })
 
+it('shows the exemption alongside a blocked request and retains manual review actions', async () => {
+  const user = userEvent.setup()
+  vi.spyOn(api, 'get')
+    .mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: {
+          items: [{ ...event, suspend_exempt: true, counted: false }],
+          total: 1,
+          page: 1,
+        },
+      },
+    })
+    .mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: { request_content: 'Evidence', audits: [] },
+      },
+    })
+  renderEvents()
+  const row = await screen.findByRole('row', { name: /member42/ })
+  expect(within(row).getByText('Exempt from auto-suspension')).toBeVisible()
+  await user.click(within(row).getByRole('button', { name: 'View details' }))
+  const details = await screen.findByRole('dialog')
+  expect(within(details).getByText('Exempt from auto-suspension')).toBeVisible()
+  expect(
+    within(details).getByRole('button', { name: 'Pause this user' })
+  ).toBeEnabled()
+})
+
 it('shows risk events by default and lets administrators inspect routine requests without review actions', async () => {
   const user = userEvent.setup()
   const routine = {

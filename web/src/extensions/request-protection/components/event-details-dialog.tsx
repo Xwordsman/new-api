@@ -140,6 +140,9 @@ export function EventDetailsDialog(props: {
         <InspectionResult event={event} />
         <ProtectionLabel value={event.upstream} />
         <ProtectionLabel value={event.review} />
+        {event.suspend_exempt && (
+          <span>{t('Exempt from auto-suspension')}</span>
+        )}
       </div>
       {(event.uninspected || event.finding === 'check_failed') && (
         <section className='space-y-2'>

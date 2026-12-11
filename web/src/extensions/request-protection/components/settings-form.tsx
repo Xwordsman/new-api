@@ -148,6 +148,15 @@ export function ProtectionSettingsForm(props: {
                 'When enabled, immediate-suspension keywords pause this user on the first match. Other counted matches use the threshold below. All of this user’s API keys are affected.'
               )}
             />
+            <PolicyField
+              name='suspend_exempt_user_ids'
+              label={t('Automatic suspension allowlist')}
+              description={t(
+                'Enter one user ID per line. Requests still follow inspection and logging rules. Violations do not count toward automatic suspension. Existing restrictions end on expiry or manual release.'
+              )}
+              kind='lines'
+              disabled={save.isPending}
+            />
             <div className='grid gap-5 sm:grid-cols-2'>
               <PolicyField
                 name='window_minutes'

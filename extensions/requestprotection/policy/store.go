@@ -3,6 +3,7 @@ package policy
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -33,6 +34,7 @@ type Event struct {
 	Hits             string `gorm:"type:text" json:"-"`
 	Digest           string `gorm:"size:64;index" json:"digest"`
 	Counted          bool   `json:"counted"`
+	SuspendExempt    bool   `json:"suspend_exempt"`
 	Review           string `gorm:"size:24;index" json:"review"`
 	Uninspected      string `gorm:"size:40" json:"uninspected"`
 	Upstream         string `gorm:"size:24" json:"upstream"`
@@ -126,33 +128,10 @@ func RecordSafety(db *gorm.DB, s Settings, in Input, code, secret string, now in
 	v := Verdict{Decision: "observe", Finding: "upstream_refusal", Reason: "upstream_signal", Digest: Digest(secret, "upstream-code", fmt.Sprintf("%d:%s:%s", in.UserID, in.RequestID, code)), Hits: []Hit{{RuleID: "upstream_safety", Name: code, Source: "upstream", Action: "observe"}}}
 	// An in-flight request can carry a legacy snapshot. Both actions protect
 	// only the triggering user, including requests made with their other keys.
-	hold := s.Mode == "enforce" && code == "session_blocked_by_cyber_policy" && (s.UpstreamAction == "hold_user" || s.UpstreamAction == "hold_group")
-	if hold {
+	if s.Mode == "enforce" && code == "session_blocked_by_cyber_policy" && (s.UpstreamAction == "hold_user" || s.UpstreamAction == "hold_group") {
 		v.Decision = "hold"
 	}
-	var result Result
-	err := db.Transaction(func(tx *gorm.DB) error {
-		// Record acquires the user's lock until this outer transaction commits.
-		var err error
-		result, err = Record(tx, s, in, v, secret, now)
-		if err != nil {
-			return err
-		}
-		if err = tx.Model(&Event{}).Where("id = ?", result.EventID).Update("upstream", "responded").Error; err != nil || !hold {
-			return err
-		}
-		id := fmt.Sprintf("user:%d", in.UserID)
-		changed := tx.Model(&Subject{}).Where("id = ? AND watermark < ? AND expires_at <> ?", id, result.EventID, ManualHoldUntil).
-			Updates(map[string]any{"expires_at": ManualHoldUntil, "started_at": now, "cause_event_id": result.EventID, "threshold": 0, "window_minutes": 0})
-		if changed.Error != nil {
-			return changed.Error
-		}
-		if changed.RowsAffected > 0 {
-			return tx.Create(&Audit{CreatedAt: now, Action: "safety_hold", EventID: result.EventID, SubjectID: id, Revision: s.Revision}).Error
-		}
-		return nil
-	})
-	return result, err
+	return record(db, s, in, v, secret, now, "responded")
 }
 
 func Migrate(db *gorm.DB) error { return db.AutoMigrate(&Event{}, &Subject{}, &Audit{}, &Alert{}) }
@@ -179,6 +158,10 @@ func LockAccount(tx *gorm.DB, userID int) error {
 }
 
 func Record(db *gorm.DB, s Settings, in Input, v Verdict, secret string, now int64) (Result, error) {
+	return record(db, s, in, v, secret, now, "not_sent")
+}
+
+func record(db *gorm.DB, s Settings, in Input, v Verdict, secret string, now int64, upstream string) (Result, error) {
 	result := Result{Verdict: v}
 	if len(v.Hits) == 0 && v.Decision == "allow" && v.Uninspected == "" && v.Finding != "check_failed" {
 		return result, nil
@@ -192,6 +175,10 @@ func Record(db *gorm.DB, s Settings, in Input, v Verdict, secret string, now int
 		err := tx.Where("request_hash = ?", hash).Take(&old).Error
 		if err == nil {
 			result.EventID = old.ID
+			if upstream == "responded" && old.Review != RoutineReview {
+				result.Decision = old.Decision
+				return nil
+			}
 			// A later resolved model/group may strengthen an earlier observation.
 			// Never let idempotency turn a current block into an allow.
 			if old.Review != RoutineReview && (v.Decision != "block" || old.Decision == "block") {
@@ -201,7 +188,29 @@ func Record(db *gorm.DB, s Settings, in Input, v Verdict, secret string, now int
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
 		}
-		counted := v.Eligible && s.Mode == "enforce" && v.Decision == "block"
+		// An admitted request or queued upstream event can carry an older policy.
+		// Honor exemptions from admission, an earlier record, or the saved policy.
+		exempt := old.SuspendExempt || slices.Contains(s.SuspendExemptUserIDs, in.UserID)
+		if !exempt {
+			var row option
+			err = tx.Where(clause.Eq{Column: "key", Value: SettingsKey}).Take(&row).Error
+			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+				return err
+			}
+			if err == nil {
+				var current struct {
+					SuspendExemptUserIDs []int `json:"suspend_exempt_user_ids"`
+				}
+				if err = common.UnmarshalJsonStr(row.Value, &current); err != nil {
+					return err
+				}
+				exempt = slices.Contains(current.SuspendExemptUserIDs, in.UserID)
+			}
+		}
+		if exempt && v.Decision == "hold" {
+			v.Decision, result.Decision = "observe", "observe"
+		}
+		counted := !exempt && v.Eligible && s.Mode == "enforce" && v.Decision == "block"
 		if counted {
 			var n int64
 			if err = tx.Model(&Event{}).Where("user_id = ? AND digest = ? AND counted = ? AND created_at > ?", in.UserID, v.Digest, true, now-int64(s.DuplicateSeconds)).Count(&n).Error; err != nil {
@@ -228,13 +237,16 @@ func Record(db *gorm.DB, s Settings, in Input, v Verdict, secret string, now int
 			}
 		}
 		e := newEvent(s, in, v, secret, now)
-		e.Hits, e.Counted = string(hits), counted
+		e.Hits, e.Counted, e.SuspendExempt, e.Upstream = string(hits), counted, exempt, upstream
 		if old.ID > 0 {
 			e.ID = old.ID
+			if upstream != "responded" {
+				e.Upstream = old.Upstream
+			}
 			if err = tx.Model(&Event{}).Where("id = ?", old.ID).Updates(map[string]any{"request_content": e.RequestContent, "preview": e.Preview, "content_truncated": e.ContentTruncated, "content_redacted": e.ContentRedacted}).Error; err != nil {
 				return err
 			}
-			if err = tx.Model(&Event{}).Where("id = ?", old.ID).Updates(map[string]any{"decision": e.Decision, "hits": e.Hits, "counted": e.Counted, "review": "pending", "group_name": e.GroupName, "model": e.Model, "digest": e.Digest, "revision": e.Revision, "uninspected": e.Uninspected, "finding": e.Finding, "reason": e.Reason, "channel_id": e.ChannelID, "ip": e.IP}).Error; err != nil {
+			if err = tx.Model(&Event{}).Where("id = ?", old.ID).Updates(map[string]any{"decision": e.Decision, "hits": e.Hits, "counted": e.Counted, "suspend_exempt": e.SuspendExempt, "upstream": e.Upstream, "review": "pending", "group_name": e.GroupName, "model": e.Model, "digest": e.Digest, "revision": e.Revision, "uninspected": e.Uninspected, "finding": e.Finding, "reason": e.Reason, "channel_id": e.ChannelID, "ip": e.IP}).Error; err != nil {
 				return err
 			}
 		} else {
@@ -243,6 +255,22 @@ func Record(db *gorm.DB, s Settings, in Input, v Verdict, secret string, now int
 			}
 		}
 		result.EventID = e.ID
+		if exempt {
+			return nil
+		}
+		if upstream == "responded" && v.Decision == "hold" {
+			id := fmt.Sprintf("user:%d", in.UserID)
+			changed := tx.Model(&Subject{}).Where("id = ? AND watermark < ? AND expires_at <> ?", id, e.ID, ManualHoldUntil).
+				Updates(map[string]any{"expires_at": ManualHoldUntil, "started_at": now, "cause_event_id": e.ID, "threshold": 0, "window_minutes": 0})
+			if changed.Error != nil {
+				return changed.Error
+			}
+			if changed.RowsAffected > 0 {
+				result.RestrictedUntil = ManualHoldUntil
+				return tx.Create(&Audit{CreatedAt: now, Action: "safety_hold", EventID: e.ID, SubjectID: id, Revision: s.Revision}).Error
+			}
+			return nil
+		}
 		if s.AutomaticSuspend && s.Mode == "enforce" && v.Decision == "block" && v.ImmediateSuspend && v.Eligible {
 			until := now + int64(s.UserSuspendMinutes)*60
 			if s.SuspendUntilReview {
