@@ -133,6 +133,40 @@ it('shows an unknown success rate for an unobserved period instead of implying s
   ).toBeVisible()
 })
 
+it('keeps idle periods distinct from failures when request counts are hidden', async () => {
+  const user = userEvent.setup()
+  const start = new Date(2026, 10, 17, 12, 0).getTime() / 1000
+  render(
+    <HistoryStrip
+      buckets={[
+        { start, end: start + 1800, status: 'idle', success_rate: null },
+        {
+          start: start + 1800,
+          end: start + 3600,
+          status: 'unhealthy',
+          success_rate: 0,
+        },
+      ]}
+    />
+  )
+  const idle = screen.getByRole('button', {
+    name: '2026-11-17 12:00 · Idle period · Success rate: —',
+  })
+  expect(idle).toHaveClass('bg-success/40')
+  await user.hover(idle)
+  expect(
+    await screen.findByText('2026-11-17 12:00 · Idle period · Success rate: —')
+  ).toBeVisible()
+  const failed = screen.getByRole('button', {
+    name: '2026-11-17 12:30 · Success rate: 0% · Abnormal',
+  })
+  expect(failed).toHaveClass('bg-destructive/80')
+  await user.hover(failed)
+  expect(
+    await screen.findByText('2026-11-17 12:30 · Success rate: 0%')
+  ).toBeVisible()
+})
+
 it('labels probe results separately without changing real request failure rates', () => {
   render(
     <HistoryStrip

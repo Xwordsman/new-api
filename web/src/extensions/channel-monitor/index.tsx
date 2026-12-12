@@ -61,6 +61,7 @@ import {
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber, formatTimestamp } from '@/lib/format'
 import { cn } from '@/lib/utils'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { getMonitorSnapshot } from './api'
 import { GroupRow } from './components/group-row'
@@ -76,6 +77,7 @@ export function ChannelMonitorPage() {
   const [sort, setSort] = useState('default')
   const [search, setSearch] = useState('')
   const statuses = useMonitorStatuses()
+  const role = useAuthStore((state) => state.auth.user?.role)
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const sortOptions = [
     {
@@ -108,7 +110,7 @@ export function ChannelMonitorPage() {
   ]
   const currentSort = sortOptions.find((option) => option.value === sort)
   const query = useQuery({
-    queryKey: ['channel-monitor', 'snapshot', window],
+    queryKey: ['channel-monitor', 'snapshot', window, role],
     queryFn: () => getMonitorSnapshot(window),
     refetchInterval: automatic ? 30_000 : false,
     staleTime: 25_000,
@@ -184,6 +186,9 @@ export function ChannelMonitorPage() {
     )
   }
   const summary = data?.summary
+  const hasIdlePeriods = data?.groups.some((group) =>
+    group.timeline.some((bucket) => bucket.status === 'idle')
+  )
   const cards = [
     {
       title: t('Request success rate'),
@@ -192,9 +197,12 @@ export function ChannelMonitorPage() {
       suffix: '%',
       icon: Activity,
       tone: 'success',
-      description: t('{{count}} real requests', {
-        count: formatNumber(summary?.outcomes ?? 0, locale),
-      }),
+      description:
+        summary?.outcomes == null
+          ? null
+          : t('{{count}} real requests', {
+              count: formatNumber(summary.outcomes, locale),
+            }),
     },
     {
       title: t('Time to first token'),
@@ -251,9 +259,13 @@ export function ChannelMonitorPage() {
           </p>
         }
         title={t('Channel monitor')}
-        description={t(
-          'Real request observations. Unobserved periods remain unknown.'
-        )}
+        description={
+          hasIdlePeriods
+            ? t(
+                'Light green indicates idle periods. Success rates use real requests only.'
+              )
+            : t('Real request observations. Unobserved periods remain unknown.')
+        }
         actions={
           <div className='monitor-controls flex flex-wrap items-center gap-2.5'>
             <NativeSelect
@@ -328,15 +340,19 @@ export function ChannelMonitorPage() {
               {data.groups.some((group) => group.sample_limited) && (
                 <Alert>
                   <AlertDescription>
-                    {t(
-                      'High-traffic groups show the latest {{count}} log records in this time range. Metrics describe this sample.',
-                      {
-                        count: formatNumber(
-                          data.sample_limit_per_group,
-                          locale
-                        ),
-                      }
-                    )}
+                    {data.sample_limit_per_group == null
+                      ? t(
+                          'Metrics for high-traffic groups use a sample of recent logs.'
+                        )
+                      : t(
+                          'High-traffic groups show the latest {{count}} log records in this time range. Metrics describe this sample.',
+                          {
+                            count: formatNumber(
+                              data.sample_limit_per_group,
+                              locale
+                            ),
+                          }
+                        )}
                   </AlertDescription>
                 </Alert>
               )}
@@ -375,9 +391,11 @@ export function ChannelMonitorPage() {
                         {card.suffix}
                       </span>
                     </div>
-                    <p className='text-muted-foreground mt-3.5 font-mono text-[11px] leading-4.5'>
-                      {card.description}
-                    </p>
+                    {card.description && (
+                      <p className='text-muted-foreground mt-3.5 font-mono text-[11px] leading-4.5'>
+                        {card.description}
+                      </p>
+                    )}
                   </section>
                 ))}
               </div>

@@ -32,6 +32,8 @@ export const monitorSettingsSchema = z
       .int('Invalid channel monitor settings')
       .nonnegative('Invalid channel monitor settings'),
     enabled: z.boolean(),
+    highlight_idle_periods: z.boolean().optional(),
+    hide_request_counts: z.boolean().optional(),
     probe: z
       .object({
         enabled: z.boolean(),

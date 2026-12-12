@@ -278,11 +278,13 @@ export function GroupDetails(props: {
               </div>
             ))}
           </dl>
-          <p className='mt-4 border-t pt-3 text-[11px]'>
-            {t('{{count}} real requests', {
-              count: formatNumber(group.outcomes, locale),
-            })}
-          </p>
+          {group.outcomes != null && (
+            <p className='mt-4 border-t pt-3 text-[11px]'>
+              {t('{{count}} real requests', {
+                count: formatNumber(group.outcomes, locale),
+              })}
+            </p>
+          )}
           <p className='text-muted-foreground mt-2 text-[10px] leading-5'>
             {t(
               'Period metrics use real requests only. Active probes measure availability and first-token latency separately; short responses do not provide speed or cache statistics.'
@@ -320,6 +322,9 @@ export function GroupDetails(props: {
             { label: '≥80%', color: 'bg-success' },
             { label: '60–80%', color: 'bg-warning' },
             { label: '<60%', color: 'bg-destructive' },
+            ...(group.timeline.some((period) => period.status === 'idle')
+              ? [{ label: t('Idle period'), color: 'bg-success/40' }]
+              : []),
             { label: t('Unobserved'), color: 'bg-muted-foreground/25' },
             {
               label: t('Active probe'),

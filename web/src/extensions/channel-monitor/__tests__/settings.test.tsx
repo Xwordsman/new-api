@@ -53,6 +53,51 @@ function renderSettings(data = settings) {
   return client
 }
 
+it('defaults both display switches off and saves them independently of probing', async () => {
+  const user = userEvent.setup()
+  const client = renderSettings()
+  const highlight = await screen.findByRole('switch', {
+    name: 'Highlight idle periods',
+  })
+  const hide = screen.getByRole('switch', { name: 'Hide request counts' })
+  expect(highlight).not.toBeChecked()
+  expect(hide).not.toBeChecked()
+  await user.click(highlight)
+  expect(hide).not.toBeChecked()
+  await user.click(hide)
+  expect(highlight).toBeChecked()
+  const saved = {
+    ...settings.settings,
+    revision: 2,
+    highlight_idle_periods: true,
+    hide_request_counts: true,
+    probe: defaultProbeSettings,
+  }
+  const put = vi.spyOn(api, 'put').mockResolvedValue({
+    data: { success: true, data: saved },
+  })
+  vi.mocked(api.get).mockResolvedValue({
+    data: { success: true, data: { ...settings, settings: saved } },
+  })
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  await waitFor(() =>
+    expect(put).toHaveBeenCalledWith(
+      '/api/extensions/channel-monitor/admin/settings',
+      { ...saved, revision: 1 }
+    )
+  )
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
+  )
+  expect(
+    screen.getByRole('switch', { name: 'Hide request counts' })
+  ).toBeChecked()
+  expect(
+    screen.getByRole('switch', { name: 'Highlight idle periods' })
+  ).toBeChecked()
+  client.clear()
+})
+
 it('adds a private group to monitor publication without changing group access settings', async () => {
   const user = userEvent.setup()
   const client = renderSettings()

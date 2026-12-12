@@ -15,20 +15,29 @@ import (
 const sampleLimit = 10000
 const bucketCount = 48
 
+// Optional count blocks distinguish a hidden count from an observed zero.
+type OutcomeCounts struct {
+	Outcomes  int `json:"outcomes"`
+	Successes int `json:"successes"`
+}
+
+type RequestCounts struct {
+	OutcomeCounts
+	TTFTSamples    int `json:"ttft_samples"`
+	SpeedSamples   int `json:"speed_samples"`
+	CacheSamples   int `json:"cache_samples"`
+	LatencySamples int `json:"latency_samples"`
+}
+
 type Metrics struct {
-	Outcomes           int      `json:"outcomes"`
-	Successes          int      `json:"successes"`
+	*RequestCounts
 	SuccessRate        *float64 `json:"success_rate"`
 	TTFTSeconds        *float64 `json:"ttft_seconds"`
 	TokensPerSecond    *float64 `json:"tokens_per_second"`
 	CacheHitRate       *float64 `json:"cache_hit_rate"`
-	TTFTSamples        int      `json:"ttft_samples"`
-	SpeedSamples       int      `json:"speed_samples"`
-	CacheSamples       int      `json:"cache_samples"`
 	LatencySeconds     *float64 `json:"latency_seconds"`
 	FastestTTFT        *float64 `json:"fastest_ttft_seconds"`
 	MaxTokensPerSecond *float64 `json:"max_tokens_per_second"`
-	LatencySamples     int      `json:"latency_samples"`
 	latencySeconds     float64
 	frtMS              float64
 	generationMS       float64
@@ -37,16 +46,20 @@ type Metrics struct {
 	cacheTokens        float64
 }
 
+func newMetrics() Metrics {
+	return Metrics{RequestCounts: &RequestCounts{}}
+}
+
 type Bucket struct {
+	*OutcomeCounts
 	Start          int64    `json:"start"`
 	End            int64    `json:"end"`
-	Outcomes       int      `json:"outcomes"`
-	Successes      int      `json:"successes"`
 	SuccessRate    *float64 `json:"success_rate"`
 	Status         string   `json:"status"`
 	Source         string   `json:"source,omitempty"`
 	Probes         int      `json:"probes"`
 	ProbeSuccesses int      `json:"probe_successes"`
+	hasLocalError  bool
 }
 
 type ModelStats struct {
@@ -180,9 +193,9 @@ func collectStats(db *gorm.DB, group string, window time.Duration, now int64, co
 	// Keep clock-aligned periods while retaining the full rolling window,
 	// including the partially observed periods at both edges and live requests.
 	timelineSize := int((now-timelineStart)/step) + 1
-	stats := GroupStats{Timeline: make([]Bucket, timelineSize), Models: []ModelStats{}, ObservedFrom: start}
+	stats := GroupStats{Metrics: newMetrics(), Timeline: make([]Bucket, timelineSize), Models: []ModelStats{}, ObservedFrom: start}
 	for i := range stats.Timeline {
-		stats.Timeline[i] = Bucket{Start: timelineStart + int64(i)*step, End: timelineStart + int64(i+1)*step, Status: "unknown"}
+		stats.Timeline[i] = Bucket{OutcomeCounts: &OutcomeCounts{}, Start: timelineStart + int64(i)*step, End: timelineStart + int64(i+1)*step, Status: "unknown"}
 	}
 	var logs []model.Log
 	// The timestamp bounds and row cap keep scans bounded in memory. This also
@@ -218,21 +231,23 @@ func collectStats(db *gorm.DB, group string, window time.Duration, now int64, co
 				}
 			}
 		}
+		bucket := &stats.Timeline[(log.CreatedAt-timelineStart)/step]
 		if local {
+			// Local errors are excluded from channel health but still indicate traffic.
+			bucket.hasLocalError = true
 			continue
 		}
 		success := log.Type == model.LogTypeConsume && (metadata.StreamStatus == nil || metadata.StreamStatus.Status == "ok")
 		stats.Metrics.observe(log, metadata, success)
 		entry := models[log.ModelName]
 		if entry == nil {
-			entry = &ModelStats{Model: log.ModelName}
+			entry = &ModelStats{Model: log.ModelName, Metrics: newMetrics()}
 			models[log.ModelName] = entry
 		}
 		entry.Metrics.observe(log, metadata, success)
-		index := int((log.CreatedAt - timelineStart) / step)
-		stats.Timeline[index].Outcomes++
+		bucket.Outcomes++
 		if success {
-			stats.Timeline[index].Successes++
+			bucket.Successes++
 		}
 	}
 	stats.Metrics.finish(completeLogs)

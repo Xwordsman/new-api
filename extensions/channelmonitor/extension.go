@@ -54,9 +54,10 @@ type snapshot struct {
 	RefreshSeconds      int           `json:"refresh_seconds"`
 	ConsumeLogsEnabled  bool          `json:"consume_logs_enabled"`
 	ErrorLogsEnabled    bool          `json:"error_logs_enabled"`
-	SampleLimitPerGroup int           `json:"sample_limit_per_group"`
+	SampleLimitPerGroup int           `json:"sample_limit_per_group,omitempty"`
 	Groups              []publicGroup `json:"groups"`
 	Summary             Metrics       `json:"summary"`
+	hideRequestCounts   bool
 }
 
 func RegisterRoutes(apiRouter *gin.RouterGroup) {
@@ -140,12 +141,29 @@ func getSnapshot(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
 	defer cancel()
 	data, err := buildSnapshot(model.DB.WithContext(ctx), model.LOG_DB.WithContext(ctx), windowName, window, time.Now().Unix())
+	if err == nil && data.hideRequestCounts && c.GetInt("role") < common.RoleAdminUser {
+		// Only detach count blocks from this response after all rates and statuses
+		// have been calculated. Other viewers share the underlying statistics.
+		data.SampleLimitPerGroup = 0
+		data.Summary.RequestCounts = nil
+		for i := range data.Groups {
+			group := &data.Groups[i]
+			group.RequestCounts = nil
+			for j := range group.Models {
+				group.Models[j].RequestCounts = nil
+			}
+			for j := range group.Timeline {
+				group.Timeline[j].OutcomeCounts = nil
+			}
+		}
+	}
 	respond(c, data, err)
 }
 
 func buildSnapshot(db, logDB *gorm.DB, windowName string, window time.Duration, now int64) (snapshot, error) {
 	settings, _, err := getSettings(db)
 	data := snapshot{Enabled: settings.Enabled, Window: windowName, UpdatedAt: now, RefreshSeconds: 30,
+		Summary: newMetrics(), hideRequestCounts: settings.HideRequestCounts,
 		ConsumeLogsEnabled: common.LogConsumeEnabled, ErrorLogsEnabled: constant.ErrorLogEnabled, SampleLimitPerGroup: sampleLimit, Groups: []publicGroup{}}
 	if err != nil || !settings.Enabled {
 		return data, err
@@ -183,8 +201,7 @@ func buildSnapshot(db, logDB *gorm.DB, windowName string, window time.Duration, 
 		if err != nil {
 			return data, err
 		}
-		// Copy the model slice before overlaying live route availability on cached
-		// statistics. User-specific prices never enter this shared cache.
+		// Route availability, probe results and display settings are per snapshot.
 		stats := cached.Stats
 		stats.Models = slices.Clone(stats.Models)
 		stats.Timeline = slices.Clone(stats.Timeline)
@@ -195,13 +212,15 @@ func buildSnapshot(db, logDB *gorm.DB, windowName string, window time.Duration, 
 		}
 		for _, name := range enabledModels {
 			if !seen[name] {
-				stats.Models = append(stats.Models, ModelStats{Model: name, Enabled: true})
+				stats.Models = append(stats.Models, ModelStats{Model: name, Enabled: true, Metrics: newMetrics()})
 			}
 		}
 		slices.SortFunc(stats.Models, func(a, b ModelStats) int { return strings.Compare(a.Model, b.Model) })
 		status := healthStatus(stats.Outcomes, stats.SuccessRate)
 		source := "real"
-		if err := overlayProbes(db, &stats, config.Group, window, now, max(3600, int64(settings.Probe.IntervalMinutes)*120)); err != nil {
+		highlightIdle := settings.HighlightIdlePeriods && key.Complete && len(enabledModels) > 0
+		freshness := max(3600, int64(settings.Probe.IntervalMinutes)*120)
+		if err := overlayProbes(db, &stats, config.Group, window, now, freshness, highlightIdle); err != nil {
 			return data, err
 		}
 		if stats.Outcomes == 0 {

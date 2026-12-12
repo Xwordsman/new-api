@@ -275,10 +275,12 @@ func Save(db *gorm.DB, update Update) (Snapshot, error) {
 		}
 		if err == nil && len(update.Renames) > 0 {
 			var document struct {
-				Revision int64           `json:"revision"`
-				Enabled  bool            `json:"enabled"`
-				Probe    json.RawMessage `json:"probe,omitempty"`
-				Groups   []struct {
+				Revision             int64           `json:"revision"`
+				Enabled              bool            `json:"enabled"`
+				HighlightIdlePeriods bool            `json:"highlight_idle_periods"`
+				HideRequestCounts    bool            `json:"hide_request_counts"`
+				Probe                json.RawMessage `json:"probe,omitempty"`
+				Groups               []struct {
 					Group       string   `json:"group"`
 					DisplayName string   `json:"display_name"`
 					Description string   `json:"description"`

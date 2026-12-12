@@ -192,7 +192,7 @@ func TestChannelMonitorDatabaseMatrix(t *testing.T) {
 							assert.Equal(t, legacyRaw, original.Value)
 						} else {
 							assert.Empty(t, initial.Promotions.Groups)
-							_, err = saveSettings(db, Settings{Enabled: true, Groups: []GroupSettings{{Group: "public", DisplayName: "GPT", Description: "Preserve me", Badge: "Offer", Icon: "OpenAI"}, {Group: "idle"}}})
+							_, err = saveSettings(db, Settings{Enabled: true, HighlightIdlePeriods: true, HideRequestCounts: true, Groups: []GroupSettings{{Group: "public", DisplayName: "GPT", Description: "Preserve me", Badge: "Offer", Icon: "OpenAI"}, {Group: "idle"}}})
 							require.NoError(t, err)
 						}
 						update := grouppricing.Update{Snapshot: initial, Baseline: maps.Clone(initial.Options), Renames: map[string]string{"public": "gpt"}}
@@ -225,6 +225,8 @@ func TestChannelMonitorDatabaseMatrix(t *testing.T) {
 						assert.Equal(t, "gpt", monitor.Groups[1].Group)
 						assert.Equal(t, "Preserve me", monitor.Groups[1].Description)
 						assert.Equal(t, "OpenAI", monitor.Groups[1].Icon)
+						assert.Equal(t, !legacy, monitor.HighlightIdlePeriods)
+						assert.Equal(t, !legacy, monitor.HideRequestCounts)
 						if legacy {
 							assert.Equal(t, []string{"text-test"}, monitor.Groups[1].ProbeModels)
 							assert.Equal(t, &ProbeSettings{Enabled: true, IntervalMinutes: 60, DailyLimit: 100}, monitor.Probe)
@@ -503,6 +505,54 @@ func TestChannelMonitorDatabaseMatrix(t *testing.T) {
 				assert.Equal(t, boundary, exact.Timeline[48].Start)
 				assert.Equal(t, 1, exact.Timeline[48].Outcomes, "a request at the boundary belongs to the new period")
 			})
+			t.Run("idle highlights only fill observed gaps between real traffic and probes", func(t *testing.T) {
+				monitorTestSettings(t)
+				db, logs := monitorTestDB(t, dialect, ""), monitorTestDB(t, dialect, "_LOG")
+				require.NoError(t, db.Create(&model.Ability{Group: "public", Model: "text", ChannelId: 7, Enabled: true}).Error)
+				const step = 1800
+				require.NoError(t, logs.Create(&[]model.Log{
+					{Group: "public", ModelName: "text", ChannelId: 7, CreatedAt: monitorEpoch, Type: model.LogTypeError},
+					{Group: "public", ModelName: "text", ChannelId: 7, CreatedAt: monitorEpoch - step, Type: model.LogTypeConsume},
+					{Group: "public", ModelName: "text", ChannelId: 7, CreatedAt: monitorEpoch - 3*step, Type: model.LogTypeError, Other: `{"admin_info":{"request_policy":[{"channel_id":7,"error_source":"local"}]}}`},
+				}).Error)
+				require.NoError(t, db.Create(&ProbeRun{GroupName: "public", Model: "text", CreatedAt: monitorEpoch - 2*step, Status: "failed"}).Error)
+				settings, err := saveSettings(db, Settings{Enabled: true, Groups: []GroupSettings{{Group: "public"}, {Group: "disabled"}}})
+				require.NoError(t, err)
+				before, err := buildSnapshot(db, logs, "24h", 24*time.Hour, monitorEpoch)
+				require.NoError(t, err)
+				require.Len(t, before.Groups, 2)
+				assert.Equal(t, "unknown", before.Groups[0].Timeline[0].Status)
+				settings.HighlightIdlePeriods = true
+				settings, err = saveSettings(db, settings)
+				require.NoError(t, err)
+				after, err := buildSnapshot(db, logs, "24h", 24*time.Hour, monitorEpoch)
+				require.NoError(t, err)
+				require.Len(t, after.Groups, 2)
+				assert.Equal(t, before.Summary, after.Summary)
+				assert.Equal(t, new(50.0), after.Summary.SuccessRate)
+				assert.Equal(t, before.Groups[1], after.Groups[1], "no enabled route")
+				timeline := after.Groups[0].Timeline
+				require.Len(t, timeline, 49)
+				assert.Equal(t, "idle", timeline[0].Status)
+				assert.Nil(t, timeline[0].SuccessRate)
+				assert.Equal(t, "idle", timeline[44].Status)
+				assert.Equal(t, "unknown", timeline[45].Status, "local error")
+				assert.Equal(t, "probe", timeline[46].Source)
+				assert.Equal(t, "unhealthy", timeline[46].Status)
+				assert.Equal(t, "healthy", timeline[47].Status)
+				assert.Equal(t, "unhealthy", timeline[48].Status)
+				constant.ErrorLogEnabled = false
+				incomplete, err := buildSnapshot(db, logs, "24h", 24*time.Hour, monitorEpoch)
+				require.NoError(t, err)
+				assert.Equal(t, "unknown", incomplete.Groups[0].Timeline[0].Status)
+				constant.ErrorLogEnabled = true
+				settings.HighlightIdlePeriods = false
+				_, err = saveSettings(db, settings)
+				require.NoError(t, err)
+				restored, err := buildSnapshot(db, logs, "24h", 24*time.Hour, monitorEpoch)
+				require.NoError(t, err)
+				assert.Equal(t, before, restored, "cached history must remain unmodified")
+			})
 			t.Run("published private groups are visible without granting routing access or exposing request details", func(t *testing.T) {
 				monitorTestSettings(t)
 				db, logs := monitorTestDB(t, dialect, ""), monitorTestDB(t, dialect, "_LOG")
@@ -627,6 +677,7 @@ func TestChannelMonitorDatabaseMatrix(t *testing.T) {
 				assert.Zero(t, channel.UsedQuota)
 			})
 			t.Run("high traffic is capped and explicitly marked as a recent sample", func(t *testing.T) {
+				db := monitorTestDB(t, dialect, "")
 				logs := monitorTestDB(t, dialect, "_LOG")
 				rows := make([]model.Log, sampleLimit+1)
 				for i := range rows {
@@ -641,6 +692,9 @@ func TestChannelMonitorDatabaseMatrix(t *testing.T) {
 				assert.Equal(t, monitorEpoch-200, stats.ObservedFrom)
 				require.NotNil(t, stats.SuccessRate)
 				assert.Equal(t, 100.0, *stats.SuccessRate)
+				require.NoError(t, overlayProbes(db, &stats, "public", time.Hour, monitorEpoch, 3600, true))
+				assert.Equal(t, "unknown", stats.Timeline[0].Status, "older requests may have been truncated")
+				assert.Equal(t, "idle", stats.Timeline[len(stats.Timeline)-1].Status)
 			})
 			t.Run("automatic routing failures count against the selected group", func(t *testing.T) {
 				monitorTestSettings(t)
@@ -845,7 +899,7 @@ func TestChannelMonitorMeasurementBounds(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var metadata logMetadata
 			require.NoError(t, common.UnmarshalJsonStr(tc.other, &metadata))
-			var metrics Metrics
+			metrics := newMetrics()
 			metrics.observe(model.Log{PromptTokens: tc.prompt}, metadata, true)
 			metrics.finish(true)
 			assert.Equal(t, tc.want, metrics.CacheHitRate)
@@ -863,6 +917,7 @@ func TestChannelMonitorAPIAuthorization(t *testing.T) {
 	for _, user := range []model.User{
 		{Id: 1, Username: "monitor-member", AffCode: "monitor-one", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, Group: "member", AuthVersion: 1},
 		{Id: 2, Username: "monitor-root", AffCode: "monitor-two", Role: common.RoleRootUser, Status: common.UserStatusEnabled, Group: "member", AuthVersion: 1},
+		{Id: 3, Username: "monitor-admin", AffCode: "monitor-three", Role: common.RoleAdminUser, Status: common.UserStatusEnabled, Group: "member", AuthVersion: 1},
 	} {
 		require.NoError(t, db.Create(&user).Error)
 	}
@@ -918,6 +973,26 @@ func TestChannelMonitorAPIAuthorization(t *testing.T) {
 	require.Len(t, response.Data.Groups, 2)
 	assert.Equal(t, "private", response.Data.Groups[1].Group)
 	assert.False(t, service.IsUserSelectableGroup("member", "private"))
+	assert.Contains(t, result.Body.String(), `"outcomes":0`)
+	admin, err := service.CreateLoginSession(3, "password", "192.0.2.3", "monitor-test")
+	require.NoError(t, err)
+	require.NoError(t, db.Create(&model.Ability{Group: "public", Model: "text", ChannelId: 7, Enabled: true}).Error)
+	require.NoError(t, logs.Create(&model.Log{Group: "public", ChannelId: 7, ModelName: "text", Type: model.LogTypeError, CreatedAt: time.Now().Unix() - 60}).Error)
+	body = `{"revision":1,"enabled":true,"highlight_idle_periods":true,"hide_request_counts":true,"groups":[{"group":"public"}]}`
+	require.Contains(t, request("PUT", "/admin/settings", body, root.AccessToken, "https://panel.example.com").Body.String(), `"success":true`)
+	hidden := request("GET", "/snapshot?window=7d", "", member.AccessToken, "").Body.String()
+	assert.Contains(t, hidden, `"status":"idle"`)
+	assert.Contains(t, hidden, `"status":"unhealthy"`)
+	assert.Contains(t, hidden, `"success_rate":0`)
+	for _, field := range []string{"outcomes", "successes", "ttft_samples", "speed_samples", "cache_samples", "latency_samples", "sample_limit_per_group"} {
+		assert.NotContains(t, hidden, `"`+field+`":`)
+	}
+	for _, token := range []string{admin.AccessToken, root.AccessToken} {
+		full := request("GET", "/snapshot?window=7d", "", token, "").Body.String()
+		assert.Equal(t, 4, strings.Count(full, `"outcomes":1`), "summary, group, model and failure period")
+		assert.Contains(t, full, `"outcomes":0`)
+		assert.Contains(t, full, `"latency_samples":0`)
+	}
 	legacy := "monitor-legacy-token"
 	require.NoError(t, db.Model(&model.User{}).Where("id = ?", 2).Update("access_token", legacy).Error)
 	oldDeadline := model.LegacyAccessTokenRetireAt()

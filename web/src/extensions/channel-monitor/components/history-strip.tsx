@@ -36,7 +36,7 @@ const colors = {
   healthy: 'bg-success/80',
   degraded: 'bg-warning/80',
   unhealthy: 'bg-destructive/80',
-  idle: 'bg-muted-foreground/20',
+  idle: 'bg-success/40',
   unknown: 'bg-muted-foreground/20',
   disabled: 'bg-muted-foreground/20',
 }
@@ -61,7 +61,12 @@ export function HistoryStrip(props: {
           bucket.success_rate == null
             ? '—'
             : `${formatNumber(bucket.success_rate, locale)}%`
-        let summary = `${formatTimestamp(bucket.start).slice(0, 16)} · ${t('Requests')}: ${formatNumber(bucket.outcomes, locale)} · ${t('Success rate')}: ${successRate}`
+        let summary = formatTimestamp(bucket.start).slice(0, 16)
+        if (bucket.status === 'idle') summary += ` · ${t('Idle period')}`
+        if (bucket.outcomes != null) {
+          summary += ` · ${t('Requests')}: ${formatNumber(bucket.outcomes, locale)}`
+        }
+        summary += ` · ${t('Success rate')}: ${successRate}`
         if (bucket.probes) {
           summary += ` · ${t('Active probe')}: ${formatNumber(bucket.probes, locale)} · ${t('Probe success rate')}: ${formatNumber(((bucket.probe_successes ?? 0) / bucket.probes) * 100, locale)}%`
         }
@@ -72,7 +77,11 @@ export function HistoryStrip(props: {
                 <Button
                   variant='default'
                   type='button'
-                  aria-label={`${summary} · ${statuses[bucket.status].label}`}
+                  aria-label={
+                    bucket.status === 'idle'
+                      ? summary
+                      : `${summary} · ${statuses[bucket.status].label}`
+                  }
                   tabIndex={
                     index === Math.min(active, props.buckets.length - 1)
                       ? 0

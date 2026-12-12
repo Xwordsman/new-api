@@ -250,10 +250,19 @@ func startProbe(c *gin.Context) {
 
 // overlayProbes keeps all real traffic metrics intact. Probes color empty
 // timeline periods only; their counts and rates remain separately labelled.
-func overlayProbes(db *gorm.DB, stats *GroupStats, group string, window time.Duration, now int64, freshness int64) error {
+func overlayProbes(db *gorm.DB, stats *GroupStats, group string, window time.Duration, now int64, freshness int64, highlightIdle bool) error {
 	var runs []ProbeRun
-	if err := db.Where("group_name = ? AND created_at >= ? AND created_at <= ? AND status IN ?", group, now-int64(window.Seconds()), now, []string{"passed", "failed", "timeout"}).Order("created_at DESC").Order("id DESC").Limit(sampleLimit).Find(&runs).Error; err != nil {
+	if err := db.Where("group_name = ? AND created_at >= ? AND created_at <= ? AND status IN ?", group, now-int64(window.Seconds()), now, []string{"passed", "failed", "timeout"}).Order("created_at DESC").Order("id DESC").Limit(sampleLimit + 1).Find(&runs).Error; err != nil {
 		return err
+	}
+	// Earlier periods may contain requests or probes beyond either sample cap.
+	var idleFrom int64
+	if stats.SampleLimited {
+		idleFrom = stats.ObservedFrom
+	}
+	if len(runs) > sampleLimit {
+		runs = runs[:sampleLimit]
+		idleFrom = max(idleFrom, runs[len(runs)-1].CreatedAt)
 	}
 	latest := make(map[string]bool)
 	for _, run := range runs {
@@ -280,10 +289,15 @@ func overlayProbes(db *gorm.DB, stats *GroupStats, group string, window time.Dur
 	}
 	for i := range stats.Timeline {
 		b := &stats.Timeline[i]
-		if b.Outcomes == 0 && b.Probes > 0 {
+		if b.Outcomes > 0 {
+			continue
+		}
+		if b.Probes > 0 {
 			rate := float64(b.ProbeSuccesses) / float64(b.Probes) * 100
 			b.Status = healthStatus(b.Probes, &rate)
 			b.Source = "probe"
+		} else if highlightIdle && !b.hasLocalError && b.Start >= idleFrom && b.Status == "unknown" {
+			b.Status = "idle"
 		}
 	}
 	var summary ProbeSummary

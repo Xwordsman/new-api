@@ -45,6 +45,7 @@ import {
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
+import { SettingsSwitchField } from '@/features/system-settings/components/settings-form-layout'
 import { toIntlLocale } from '@/i18n/languages'
 import { STATUS_QUERY_KEY } from '@/lib/status-query'
 
@@ -159,6 +160,40 @@ export function MonitorSettingsForm(props: { data: MonitorSettingsResponse }) {
               </FormItem>
             )}
           />
+          <div className='divide-y'>
+            <FormField
+              control={form.control}
+              name='highlight_idle_periods'
+              render={({ field }) => (
+                <SettingsSwitchField
+                  controlId='monitor-highlight-idle'
+                  label={t('Highlight idle periods')}
+                  description={t(
+                    'Show periods with no requests or probes in light green. Only real requests count toward success rates.'
+                  )}
+                  checked={field.value ?? false}
+                  onCheckedChange={field.onChange}
+                  disabled={save.isPending}
+                />
+              )}
+            />
+            <FormField
+              control={form.control}
+              name='hide_request_counts'
+              render={({ field }) => (
+                <SettingsSwitchField
+                  controlId='monitor-hide-counts'
+                  label={t('Hide request counts')}
+                  description={t(
+                    'Only administrators can see request counts in the summary, group details and timeline.'
+                  )}
+                  checked={field.value ?? false}
+                  onCheckedChange={field.onChange}
+                  disabled={save.isPending}
+                />
+              )}
+            />
+          </div>
           <FormField
             control={form.control}
             name='groups'

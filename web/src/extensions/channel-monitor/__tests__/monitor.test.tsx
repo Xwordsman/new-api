@@ -94,6 +94,45 @@ function renderMonitor() {
   return { ...result, client }
 }
 
+it('shows the idle legend and omits hidden request counts from the summary and details', async () => {
+  const user = userEvent.setup()
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        ...snapshot,
+        sample_limit_per_group: undefined,
+        summary: { ...metrics, outcomes: undefined },
+        groups: [
+          {
+            ...group,
+            outcomes: undefined,
+            sample_limited: true,
+            timeline: [
+              {
+                start: 1700000000,
+                end: 1700001800,
+                status: 'idle',
+                success_rate: null,
+              },
+            ],
+          },
+        ],
+      },
+    },
+  })
+  const view = renderMonitor()
+  await user.click(
+    await screen.findByRole('button', { name: 'Details for Public group' })
+  )
+  const details = screen.getByRole('region', { name: 'Public group' })
+  expect(within(details).getByText('Idle period')).toBeVisible()
+  expect(screen.getByText(/Metrics for high-traffic groups/)).toBeVisible()
+  expect(screen.queryByText(/^\S+ real requests$/i)).toBeNull()
+  expect(screen.queryByRole('button', { name: /Requests:/ })).toBeNull()
+  view.client.clear()
+})
+
 it('uses labelled probe availability and coverage when real traffic is absent without inventing speed or cache metrics', async () => {
   const user = userEvent.setup()
   vi.spyOn(api, 'get').mockResolvedValue({

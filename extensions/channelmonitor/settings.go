@@ -40,10 +40,12 @@ type ProbeSettings struct {
 }
 
 type Settings struct {
-	Revision int64           `json:"revision"`
-	Enabled  bool            `json:"enabled"`
-	Groups   []GroupSettings `json:"groups"`
-	Probe    *ProbeSettings  `json:"probe"`
+	Revision             int64           `json:"revision"`
+	Enabled              bool            `json:"enabled"`
+	HighlightIdlePeriods bool            `json:"highlight_idle_periods"`
+	HideRequestCounts    bool            `json:"hide_request_counts"`
+	Groups               []GroupSettings `json:"groups"`
+	Probe                *ProbeSettings  `json:"probe"`
 }
 
 func defaultProbeSettings() *ProbeSettings {

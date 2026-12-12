@@ -25,17 +25,17 @@ export type MonitorStatus =
   | 'disabled'
 
 export type MonitorMetrics = {
-  outcomes: number
-  successes: number
+  outcomes?: number
+  successes?: number
   success_rate: number | null
   ttft_seconds: number | null
   tokens_per_second: number | null
   cache_hit_rate: number | null
-  ttft_samples: number
-  speed_samples: number
-  cache_samples: number
+  ttft_samples?: number
+  speed_samples?: number
+  cache_samples?: number
   latency_seconds: number | null
-  latency_samples: number
+  latency_samples?: number
   fastest_ttft_seconds: number | null
   max_tokens_per_second: number | null
 }
@@ -60,6 +60,8 @@ export type MonitorProbeSettings = {
 export type MonitorSettings = {
   revision: number
   enabled: boolean
+  highlight_idle_periods?: boolean
+  hide_request_counts?: boolean
   groups: MonitorGroupSettings[]
   probe?: MonitorProbeSettings
 }
@@ -74,8 +76,8 @@ export type MonitorBucket = {
   start: number
   end: number
   status: MonitorStatus
-  outcomes: number
-  successes: number
+  outcomes?: number
+  successes?: number
   success_rate: number | null
   source?: 'probe'
   probes?: number
@@ -142,7 +144,7 @@ export type MonitorSnapshot = {
   refresh_seconds: number
   consume_logs_enabled: boolean
   error_logs_enabled: boolean
-  sample_limit_per_group: number
+  sample_limit_per_group?: number
   groups: MonitorGroup[]
   summary: MonitorMetrics
 }
