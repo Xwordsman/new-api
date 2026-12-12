@@ -169,6 +169,7 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"POST /api/extensions/tickets/:id/actions":                 accessTokenSessionRule,
 	"POST /api/extensions/tickets/:id/read":                    accessTokenSessionRule,
 	"GET /api/extensions/tickets/admin":                        accessTokenSessionRule,
+	"POST /api/extensions/tickets/admin":                       accessTokenSessionRule,
 	"GET /api/extensions/tickets/admin/:id":                    accessTokenSessionRule,
 	"GET /api/extensions/tickets/admin/:id/images/:image":      accessTokenSessionRule,
 	"POST /api/extensions/tickets/admin/:id/replies":           accessTokenSessionRule,

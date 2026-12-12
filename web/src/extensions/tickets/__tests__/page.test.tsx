@@ -42,11 +42,20 @@ import {
 let client: QueryClient
 afterEach(() => clearTickets(client))
 
-function Center(props: { initial?: TicketSelection }) {
+function Center(props: {
+  initial?: TicketSelection
+  onContactUser?: () => void
+}) {
   const [selection, setSelection] = useState<TicketSelection>(
     props.initial ?? { view: 'mine' }
   )
-  return <TicketCenter selection={selection} onNavigate={setSelection} />
+  return (
+    <TicketCenter
+      selection={selection}
+      onNavigate={setSelection}
+      onContactUser={props.onContactUser ?? vi.fn()}
+    />
+  )
 }
 
 it('scopes ordinary users to their own tickets even when the URL selects the team view', async () => {
@@ -59,6 +68,9 @@ it('scopes ordinary users to their own tickets even when the URL selects the tea
   ).toBeVisible()
   expect(
     screen.queryByRole('tab', { name: 'Team tickets' })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('button', { name: 'Contact user' })
   ).not.toBeInTheDocument()
   expect(get).toHaveBeenCalledWith(
     '/api/extensions/tickets',
@@ -74,8 +86,14 @@ it('lets administrators switch to the shared support queue and resets list filte
   const get = vi
     .spyOn(api, 'get')
     .mockImplementation(async (url) => ticketFixtureRequests(url))
-  ;({ client } = renderTickets(<Center />, { admin: true }))
+  const contact = vi.fn()
+  ;({ client } = renderTickets(<Center onContactUser={contact} />, {
+    admin: true,
+  }))
   await screen.findByRole('button', { name: /Request returned an error/ })
+  expect(
+    screen.getByRole('option', { name: 'Waiting for your reply' })
+  ).toHaveValue('waiting_user')
   await user.type(
     screen.getByRole('textbox', { name: 'Search ticket subjects' }),
     'draft filter'
@@ -94,8 +112,13 @@ it('lets administrators switch to the shared support queue and resets list filte
     'true'
   )
   expect(
+    screen.getByRole('option', { name: 'Waiting for user reply' })
+  ).toHaveValue('waiting_user')
+  expect(
     screen.getByRole('textbox', { name: 'Search ticket subjects' })
   ).toHaveValue('')
+  await user.click(screen.getAllByRole('button', { name: 'Contact user' })[0])
+  expect(contact).toHaveBeenCalledOnce()
 })
 
 it('paginates tickets and resets the page when status, unread or subject filters change', async () => {

@@ -34,9 +34,13 @@ import { formatNumber } from '@/lib/format'
 import { formatDateTimeObject } from '@/lib/time'
 import { cn } from '@/lib/utils'
 
-import { ticketCategories, ticketStatuses } from '../constants'
+import {
+  ticketCategories,
+  ticketStatuses,
+  ticketStatusLabel,
+} from '../constants'
 import { useTicketList } from '../hooks'
-import type { TicketView } from '../types'
+import type { TicketStatus, TicketView } from '../types'
 import { TicketStatusBadge } from './ticket-status'
 
 export function TicketListPane(props: {
@@ -117,9 +121,9 @@ export function TicketListPane(props: {
             }}
           >
             <NativeSelectOption value=''>{t('All tickets')}</NativeSelectOption>
-            {Object.entries(ticketStatuses).map(([value, config]) => (
+            {(Object.keys(ticketStatuses) as TicketStatus[]).map((value) => (
               <NativeSelectOption key={value} value={value}>
-                {t(config.labelKey)}
+                {t(ticketStatusLabel(value, props.view))}
               </NativeSelectOption>
             ))}
           </NativeSelect>
@@ -157,9 +161,13 @@ export function TicketListPane(props: {
           <EmptyState
             className='min-h-80 px-7'
             title={t('No tickets here yet')}
-            description={t(
-              'Click “New ticket” when you need help. Support replies will appear here.'
-            )}
+            description={
+              props.view === 'mine'
+                ? t(
+                    'Click “New ticket” when you need help. Support replies will appear here.'
+                  )
+                : undefined
+            }
           />
         )}
         {query.isSuccess && data.length > 0 && (
@@ -193,7 +201,10 @@ export function TicketListPane(props: {
                     {ticket.preview || t('Image attachments')}
                   </p>
                   <div className='flex flex-wrap items-center gap-2'>
-                    <TicketStatusBadge status={ticket.status} />
+                    <TicketStatusBadge
+                      status={ticket.status}
+                      view={props.view}
+                    />
                     <span className='text-muted-foreground text-[11px] font-normal'>
                       {t(ticketCategories[ticket.category])}
                     </span>

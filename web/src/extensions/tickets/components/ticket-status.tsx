@@ -20,15 +20,18 @@ import { useTranslation } from 'react-i18next'
 
 import { Badge } from '@/components/ui/badge'
 
-import { ticketStatuses } from '../constants'
-import type { TicketStatus } from '../types'
+import { ticketStatuses, ticketStatusLabel } from '../constants'
+import type { TicketStatus, TicketView } from '../types'
 
-export function TicketStatusBadge(props: { status: TicketStatus }) {
+export function TicketStatusBadge(props: {
+  status: TicketStatus
+  view: TicketView
+}) {
   const { t } = useTranslation()
   const status = ticketStatuses[props.status]
   return (
     <Badge variant='outline' className={status.className}>
-      {t(status.labelKey)}
+      {t(ticketStatusLabel(props.status, props.view))}
     </Badge>
   )
 }

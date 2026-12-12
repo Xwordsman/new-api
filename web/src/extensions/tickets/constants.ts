@@ -16,7 +16,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import type { TicketAction, TicketCategory, TicketStatus } from './types'
+import type {
+  TicketAction,
+  TicketCategory,
+  TicketStatus,
+  TicketView,
+} from './types'
 
 export const ticketStatuses: Record<
   TicketStatus,
@@ -51,6 +56,16 @@ export const ticketCategories: Record<TicketCategory, string> = {
   refund: 'Refund request',
   account: 'Account issue',
   other: 'Other issue',
+}
+
+export function ticketStatusLabel(
+  status: TicketStatus,
+  view: TicketView
+): string {
+  if (view === 'team' && status === 'waiting_user') {
+    return 'Waiting for user reply'
+  }
+  return ticketStatuses[status].labelKey
 }
 
 export const ticketActions: Record<

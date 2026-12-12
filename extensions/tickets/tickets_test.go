@@ -63,6 +63,57 @@ func TestTicketsConversationAndPersistenceMatrix(t *testing.T) {
 	for _, dialect := range dialects {
 		t.Run(dialect, func(t *testing.T) {
 			db := ticketTestDB(t, dialect)
+			t.Run("staff opens a conversation", func(t *testing.T) {
+				require.NoError(t, db.AutoMigrate(&model.User{}))
+				tx := db.Begin()
+				require.NoError(t, tx.Error)
+				defer tx.Rollback()
+				recipient := model.User{Username: "recipient", AffCode: "recipient", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}
+				require.NoError(t, tx.Create(&recipient).Error)
+				owner := actor{ID: recipient.Id, Username: recipient.Username}
+				staff := actor{ID: recipient.Id + 1, Username: "support", Role: common.RoleAdminUser, Staff: true}
+				draft := submission{RecipientID: owner.ID, Subject: "Account update", Category: "account", Body: "Please confirm."}
+				ticket, err := create(tx, staff, draft)
+				require.NoError(t, err)
+				assert.Equal(t, statusWaiting, ticket.Status)
+				assert.Equal(t, owner.ID, ticket.UserID)
+				assert.Equal(t, owner.Username, ticket.Username)
+				unread := listOptions{Page: 1, PageSize: 10, Unread: true}
+				mine, err := list(tx, owner, unread)
+				require.NoError(t, err)
+				require.Len(t, mine.Items, 1)
+				assert.True(t, mine.Items[0].Unread)
+				team, err := list(tx, staff, unread)
+				require.NoError(t, err)
+				assert.Zero(t, team.Total)
+				require.NoError(t, markRead(tx, owner, ticket.ID, ticket.LastMessageID))
+				mine, err = list(tx, owner, unread)
+				require.NoError(t, err)
+				assert.Zero(t, mine.Total)
+				require.NoError(t, update(tx, owner, ticket.ID, 1, submission{Body: "Confirmed"}, "reply"))
+				team, err = list(tx, staff, unread)
+				require.NoError(t, err)
+				require.Len(t, team.Items, 1)
+				assert.Equal(t, statusProcessing, team.Items[0].Status)
+				assert.Equal(t, "Confirmed", team.Items[0].Preview)
+
+				require.NoError(t, tx.Model(&recipient).Update("role", common.RoleAdminUser).Error)
+				_, err = create(tx, staff, draft)
+				require.ErrorIs(t, err, errRecipient)
+				staff.Role = common.RoleRootUser
+				_, err = create(tx, staff, draft)
+				require.NoError(t, err)
+				require.NoError(t, tx.Model(&recipient).Update("status", common.UserStatusDisabled).Error)
+				_, err = create(tx, staff, draft)
+				require.ErrorIs(t, err, errRecipient)
+				require.NoError(t, tx.Model(&recipient).Update("status", common.UserStatusEnabled).Error)
+				require.NoError(t, tx.Delete(&recipient).Error)
+				_, err = create(tx, staff, draft)
+				require.ErrorIs(t, err, errRecipient)
+				var total int64
+				require.NoError(t, tx.Model(&Ticket{}).Count(&total).Error)
+				assert.Equal(t, int64(2), total)
+			})
 			owner, stranger, staff := actor{ID: 1, Username: "owner"}, actor{ID: 2, Username: "stranger"}, actor{ID: 3, Username: "support", Staff: true}
 			binary := bytes.Repeat([]byte{0, 127, 255, 42}, 30000) // Larger than MySQL BLOB; binary-safe on every dialect.
 			ticket, err := create(db, owner, submission{Subject: "额度 %_! 问题", Category: "quota", Body: "请求未成功", Images: []Attachment{{Name: "截图.png", MIME: "image/png", Size: len(binary), Data: binary}}})
@@ -131,6 +182,11 @@ func TestTicketsConversationAndPersistenceMatrix(t *testing.T) {
 func TestTicketValidationAndMessagePagination(t *testing.T) {
 	db := ticketTestDB(t, "sqlite")
 	owner := actor{ID: 1, Username: "owner"}
+	staff := actor{ID: 2, Role: common.RoleRootUser, Staff: true}
+	for _, id := range []int{0, -1, staff.ID} {
+		_, err := create(db, staff, submission{RecipientID: id, Subject: "Notice", Category: "other", Body: "Hello"})
+		require.ErrorIs(t, err, errRecipient)
+	}
 	for _, invalid := range []submission{
 		{Subject: "x", Category: "other", Body: "text"},
 		{Subject: strings.Repeat("字", 161), Category: "other", Body: "text"},
@@ -176,6 +232,7 @@ func TestTicketRoutesEnforceSessionOwnershipAndPrivateImages(t *testing.T) {
 	require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserSession{}, &model.AuditLog{}, &model.Option{}, &model.UserAccessToken{}))
 	require.NoError(t, model.EnsureLegacyAccessTokenRetireAt(time.Now().Unix()))
 	tokens := map[string]string{}
+	ids := map[string]int{}
 	for _, entry := range []struct {
 		name string
 		role int
@@ -187,6 +244,7 @@ func TestTicketRoutesEnforceSessionOwnershipAndPrivateImages(t *testing.T) {
 		token, _, err := service.IssueAccessToken(service.AuthIdentity{UserID: user.Id, SessionID: session.SID, UserAuthVersion: 1, SessionVersion: 1})
 		require.NoError(t, err)
 		tokens[entry.name] = token
+		ids[entry.name] = user.Id
 	}
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
@@ -212,6 +270,9 @@ func TestTicketRoutesEnforceSessionOwnershipAndPrivateImages(t *testing.T) {
 	base := "/api/extensions/tickets"
 	assert.Equal(t, 401, request("GET", base, "", "", "", nil).Code)
 	assert.Equal(t, 403, request("GET", base+"/admin", "owner", "", "", nil).Code)
+	assert.Equal(t, 401, request("POST", base+"/admin", "", "", "", nil).Code)
+	assert.Equal(t, 403, request("POST", base+"/admin", "owner", "", "https://tickets.example", nil).Code)
+	assert.Equal(t, 403, request("POST", base+"/admin", "support", "", "https://foreign.example", nil).Code)
 	assert.Equal(t, 403, request("POST", base, "owner", "", "https://foreign.example", nil).Code)
 	var pngData bytes.Buffer
 	require.NoError(t, png.Encode(&pngData, image.NewRGBA(image.Rect(0, 0, 2, 2))))
@@ -222,12 +283,14 @@ func TestTicketRoutesEnforceSessionOwnershipAndPrivateImages(t *testing.T) {
 	require.NoError(t, writer.WriteField("subject", "图片测试"))
 	require.NoError(t, writer.WriteField("category", "interface"))
 	require.NoError(t, writer.WriteField("body", "页面报错"))
+	require.NoError(t, writer.WriteField("user_id", fmt.Sprint(ids["stranger"])))
+	require.NoError(t, writer.WriteField("staff", "true"))
 	part, err := writer.CreateFormFile("images", "error.png")
 	require.NoError(t, err)
 	_, err = part.Write(imageBytes)
 	require.NoError(t, err)
 	require.NoError(t, writer.Close())
-	response := request("POST", base, "owner", writer.FormDataContentType(), "https://tickets.example", &body)
+	response := request("POST", base, "owner", writer.FormDataContentType(), "https://tickets.example", bytes.NewReader(body.Bytes()))
 	require.Equal(t, 200, response.Code)
 	var created struct {
 		Success bool
@@ -235,6 +298,8 @@ func TestTicketRoutesEnforceSessionOwnershipAndPrivateImages(t *testing.T) {
 	}
 	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &created))
 	require.True(t, created.Success, response.Body.String())
+	assert.Equal(t, ids["owner"], created.Data.UserID)
+	assert.Equal(t, statusProcessing, created.Data.Status)
 	imageURL := fmt.Sprintf("%s/%d/images/1", base, created.Data.ID)
 	assert.Equal(t, 401, request("GET", imageURL, "", "", "", nil).Code)
 	assert.Equal(t, 404, request("GET", imageURL, "stranger", "", "", nil).Code)
@@ -245,6 +310,51 @@ func TestTicketRoutesEnforceSessionOwnershipAndPrivateImages(t *testing.T) {
 	assert.Equal(t, "nosniff", served.Header().Get("X-Content-Type-Options"))
 	assert.Equal(t, "private, no-store", served.Header().Get("Cache-Control"))
 	assert.Equal(t, 200, request("GET", strings.Replace(imageURL, base, base+"/admin", 1), "support", "", "", nil).Code)
+	t.Run("only the recipient and staff can open the first support message and its image", func(t *testing.T) {
+		response := request("POST", base+"/admin", "support", writer.FormDataContentType(), "https://tickets.example", bytes.NewReader(body.Bytes()))
+		var sent struct {
+			Success bool
+			Data    Ticket
+		}
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &sent))
+		require.True(t, sent.Success, response.Body.String())
+		assert.Equal(t, ids["stranger"], sent.Data.UserID)
+		assert.Equal(t, "stranger", sent.Data.Username)
+		path := fmt.Sprintf("/%d", sent.Data.ID)
+		assert.Equal(t, 404, request("GET", base+path, "owner", "", "", nil).Code)
+		for _, viewer := range []string{"stranger", "support"} {
+			prefix := base
+			if viewer == "support" {
+				prefix += "/admin"
+			}
+			var result struct{ Data conversation }
+			res := request("GET", prefix+path, viewer, "", "", nil)
+			require.NoError(t, common.Unmarshal(res.Body.Bytes(), &result))
+			require.Len(t, result.Data.Messages, 1)
+			first := result.Data.Messages[0]
+			assert.True(t, first.Staff)
+			assert.Equal(t, "页面报错", first.Body)
+			if viewer == "support" {
+				assert.Equal(t, ids["support"], first.AuthorID)
+				assert.Equal(t, "support", first.AuthorName)
+				continue
+			}
+			assert.Zero(t, first.AuthorID)
+			assert.Empty(t, first.AuthorName)
+			require.Len(t, first.Attachments, 1)
+			imagePath := fmt.Sprintf("%s%s/images/%d", base, path, first.Attachments[0].ID)
+			assert.Equal(t, pngData.Bytes(), request("GET", imagePath, viewer, "", "", nil).Body.Bytes())
+			assert.Equal(t, 404, request("GET", imagePath, "owner", "", "", nil).Code)
+		}
+		var notifications struct {
+			Data struct{ Mine, Team ticketList }
+		}
+		res := request("GET", base+"/notifications", "stranger", "", "", nil)
+		require.NoError(t, common.Unmarshal(res.Body.Bytes(), &notifications))
+		require.Len(t, notifications.Data.Mine.Items, 1)
+		assert.Equal(t, sent.Data.ID, notifications.Data.Mine.Items[0].ID)
+		assert.Zero(t, notifications.Data.Team.Total)
+	})
 	t.Run("user responses hide staff identities and preserve user names and internal attribution", func(t *testing.T) {
 		var support model.User
 		require.NoError(t, db.Where("username = ?", "support").Take(&support).Error)

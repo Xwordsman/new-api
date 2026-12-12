@@ -7,6 +7,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
 	"gorm.io/gorm"
 )
 
@@ -19,23 +21,26 @@ const (
 )
 
 var (
-	errInvalid  = errors.New("Invalid ticket information")
-	errConflict = errors.New("This ticket has changed. Refresh and try again.")
-	errClosed   = errors.New("Reopen this ticket before replying")
-	errImage    = errors.New("Use up to 5 valid PNG, JPG or WebP images, each no larger than 2 MB")
+	errInvalid   = errors.New("Invalid ticket information")
+	errRecipient = errors.New("This user cannot receive a ticket. Refresh the user list and try again.")
+	errConflict  = errors.New("This ticket has changed. Refresh and try again.")
+	errClosed    = errors.New("Reopen this ticket before replying")
+	errImage     = errors.New("Use up to 5 valid PNG, JPG or WebP images, each no larger than 2 MB")
 )
 
 type actor struct {
 	ID       int
 	Username string
+	Role     int
 	Staff    bool
 }
 
 type submission struct {
-	Subject  string
-	Category string
-	Body     string
-	Images   []Attachment
+	RecipientID int
+	Subject     string
+	Category    string
+	Body        string
+	Images      []Attachment
 }
 
 func (s *submission) validate(create bool) error {
@@ -157,15 +162,38 @@ func detail(db *gorm.DB, a actor, id, before int64) (conversation, error) {
 
 func create(db *gorm.DB, a actor, s submission) (Ticket, error) {
 	var ticket Ticket
-	if a.ID <= 0 || a.Staff {
+	if a.ID <= 0 || (!a.Staff && s.RecipientID != 0) {
 		return ticket, errInvalid
+	}
+	if a.Staff && (a.Role < common.RoleAdminUser || s.RecipientID <= 0 || s.RecipientID == a.ID) {
+		return ticket, errRecipient
 	}
 	if err := s.validate(true); err != nil {
 		return ticket, err
 	}
 	now := time.Now().Unix()
-	ticket = Ticket{UserID: a.ID, Username: a.Username, Subject: s.Subject, Category: s.Category, Status: statusProcessing, Version: 1, CreatedAt: now, UpdatedAt: now}
+	ticket = Ticket{
+		UserID: a.ID, Username: a.Username, Subject: s.Subject, Category: s.Category,
+		Status: statusProcessing, Version: 1, CreatedAt: now, UpdatedAt: now,
+	}
 	err := db.Transaction(func(tx *gorm.DB) error {
+		if a.Staff {
+			var recipient model.User
+			err := tx.Select("id", "username", "role").
+				Where("id = ? AND status = ?", s.RecipientID, common.UserStatusEnabled).
+				Take(&recipient).Error
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return errRecipient
+			}
+			if err != nil {
+				return err
+			}
+			if recipient.Role < common.RoleCommonUser || (a.Role != common.RoleRootUser && recipient.Role >= a.Role) {
+				return errRecipient
+			}
+			ticket.UserID, ticket.Username = recipient.Id, recipient.Username
+			ticket.Status = statusWaiting
+		}
 		if err := tx.Create(&ticket).Error; err != nil {
 			return err
 		}

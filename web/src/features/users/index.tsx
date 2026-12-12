@@ -16,10 +16,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useNavigate } from '@tanstack/react-router'
 import { UsersRound } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
 
 import { SectionPageLayout } from '@/components/layout'
+import { TicketCompose } from '@/extensions/tickets/components/ticket-compose'
 
 import { UsersDeleteDialog } from './components/users-delete-dialog'
 import { UsersMutateDrawer } from './components/users-mutate-drawer'
@@ -29,6 +32,7 @@ import { UsersTable } from './components/users-table'
 
 function UsersContent() {
   const { t } = useTranslation()
+  const navigate = useNavigate()
   const { open, setOpen, currentRow } = useUsers()
 
   return (
@@ -57,6 +61,31 @@ function UsersContent() {
         currentRow={open === 'update' ? currentRow || undefined : undefined}
       />
       <UsersDeleteDialog />
+      {open === 'contact' && currentRow && (
+        <TicketCompose
+          key={currentRow.id}
+          recipient={currentRow}
+          onBack={() => setOpen(null)}
+          onCreated={(id) => {
+            setOpen(null)
+            toast.success(
+              t('Message sent to {{username}}', {
+                username: currentRow.username,
+              }),
+              {
+                action: {
+                  label: t('View ticket'),
+                  onClick: () =>
+                    void navigate({
+                      to: '/tickets',
+                      search: { view: 'team', id },
+                    }),
+                },
+              }
+            )
+          }}
+        />
+      )}
     </>
   )
 }

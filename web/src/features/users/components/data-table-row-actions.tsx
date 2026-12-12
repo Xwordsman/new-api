@@ -28,6 +28,7 @@ import {
   ShieldAlert,
   Link2,
   CreditCard,
+  MessageSquareText,
 } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -50,6 +51,7 @@ import type { AdminUserManageAction } from '@/features/auth/secure-verification'
 import { UserSubscriptionsDialog } from '@/features/subscriptions/components/dialogs/user-subscriptions-dialog'
 import { handleServerError } from '@/lib/handle-server-error'
 import { AuthOperationError } from '@/lib/secure-verification'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { manageUser, resetUserPasskey, resetUserTwoFA } from '../api'
 import {
@@ -77,6 +79,7 @@ interface DataTableRowActionsProps {
 export function DataTableRowActions({ row }: DataTableRowActionsProps) {
   const { t } = useTranslation()
   const user = row.original
+  const operator = useAuthStore((state) => state.auth.user)
   const {
     setOpen,
     setCurrentRow,
@@ -187,6 +190,13 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
   const isDisabled = user.status === USER_STATUS.DISABLED
   const isAdmin = user.role >= USER_ROLE.ADMIN
   const isRoot = user.role === USER_ROLE.ROOT
+  const canContact =
+    operator &&
+    operator.role >= USER_ROLE.ADMIN &&
+    operator.id !== user.id &&
+    user.status === USER_STATUS.ENABLED &&
+    user.role >= USER_ROLE.USER &&
+    (operator.role === USER_ROLE.ROOT || operator.role > user.role)
 
   if (isUserDeleted(user)) {
     return null
@@ -214,6 +224,19 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
         ariaLabel={t('Open menu')}
         contentClassName='w-48'
       >
+        {canContact && (
+          <DropdownMenuItem
+            onClick={() => {
+              setCurrentRow(user)
+              setOpen('contact')
+            }}
+          >
+            {t('Contact user')}
+            <DropdownMenuShortcut>
+              <MessageSquareText size={16} />
+            </DropdownMenuShortcut>
+          </DropdownMenuItem>
+        )}
         {isDisabled ? (
           <DropdownMenuItem onClick={() => handleManage('enable')}>
             {t('Enable')}

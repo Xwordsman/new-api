@@ -36,6 +36,7 @@ import type { TicketSelection } from './types'
 export function TicketCenter(props: {
   selection: TicketSelection
   onNavigate: (selection: TicketSelection) => void
+  onContactUser: () => void
 }) {
   const { t } = useTranslation()
   const user = useAuthStore((state) => state.auth.user)
@@ -43,7 +44,11 @@ export function TicketCenter(props: {
   const view = isAdmin ? props.selection.view : 'mine'
   const composing = view === 'mine' && props.selection.compose
   const hasDetail = composing || !!props.selection.id
-  const newTicket = () => props.onNavigate({ view: 'mine', compose: true })
+  const newTicket =
+    view === 'team'
+      ? props.onContactUser
+      : () => props.onNavigate({ view: 'mine', compose: true })
+  const newTicketLabel = view === 'team' ? t('Contact user') : t('New ticket')
   const back = () => props.onNavigate({ view })
 
   return (
@@ -56,7 +61,7 @@ export function TicketCenter(props: {
         actions={
           <Button onClick={newTicket}>
             <Plus className='size-3.5' />
-            {t('New ticket')}
+            {newTicketLabel}
           </Button>
         }
       >
@@ -117,7 +122,7 @@ export function TicketCenter(props: {
                   action={
                     <Button variant='outline' onClick={newTicket}>
                       <Plus className='size-3.5' />
-                      {t('New ticket')}
+                      {newTicketLabel}
                     </Button>
                   }
                 />
@@ -139,6 +144,7 @@ export function TicketPage() {
     <TicketCenter
       selection={selection}
       onNavigate={(search) => void navigate({ to: '/tickets', search })}
+      onContactUser={() => void navigate({ to: '/users' })}
     />
   )
 }

@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import type { Row } from '@tanstack/react-table'
 import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -25,6 +26,7 @@ import { api } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth-store'
 
 import type { User } from '../../types'
+import { DataTableRowActions } from '../data-table-row-actions'
 import { UsersMutateDrawer } from '../users-mutate-drawer'
 import { UsersProvider } from '../users-provider'
 
@@ -120,6 +122,42 @@ afterEach(() => {
   vi.restoreAllMocks()
   useAuthStore.getState().auth.reset()
 })
+
+it.each([
+  { role: 10, recipient: { ...target, role: 1 }, allowed: true },
+  { role: 10, recipient: target, allowed: false },
+  { role: 100, recipient: target, allowed: true },
+  { role: 100, recipient: { ...target, status: 2 }, allowed: false },
+  { role: 100, recipient: { ...target, id: 1, role: 100 }, allowed: false },
+  {
+    role: 100,
+    recipient: { ...target, DeletedAt: '2026-12-12' },
+    allowed: false,
+  },
+])(
+  'checks contact permission for role $role and recipient $recipient',
+  async ({ role, recipient, allowed }) => {
+    useAuthStore.getState().auth.setUser({ id: 1, username: 'operator', role })
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <UsersProvider>
+          <DataTableRowActions row={{ original: recipient } as Row<User>} />
+        </UsersProvider>
+      </QueryClientProvider>
+    )
+    if (recipient.DeletedAt) {
+      expect(
+        screen.queryByRole('button', { name: 'Open menu' })
+      ).not.toBeInTheDocument()
+      return
+    }
+    await userEvent.click(screen.getByRole('button', { name: 'Open menu' }))
+    await screen.findByRole('menu')
+    expect(!!screen.queryByRole('menuitem', { name: 'Contact user' })).toBe(
+      allowed
+    )
+  }
+)
 
 it.each([undefined, true])(
   'root can save an audit grant or revocation after step-up verification (previous=%s)',

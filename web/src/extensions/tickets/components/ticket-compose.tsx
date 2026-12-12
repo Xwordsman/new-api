@@ -19,10 +19,11 @@ For commercial licensing, please contact support@quantumnous.com
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, Loader2, Send, ShieldCheck } from 'lucide-react'
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 
+import { Dialog } from '@/components/dialog'
 import { Button } from '@/components/ui/button'
 import { FieldGroup } from '@/components/ui/field'
 import {
@@ -42,29 +43,185 @@ import { useAuthStore } from '@/stores/auth-store'
 import { createTicket } from '../api'
 import { ticketCategories } from '../constants'
 import { ticketQueryKey } from '../hooks'
-import { ticketSchema } from '../lib/schema'
+import { contactUserSchema, ticketSchema } from '../lib/schema'
 import type { TicketDraft } from '../types'
 import { AttachmentPicker } from './attachment-picker'
 
 export function TicketCompose(props: {
+  recipient?: { id: number; username: string }
   onBack: () => void
   onCreated: (id: number) => void
 }) {
   const { t } = useTranslation()
   const user = useAuthStore((state) => state.auth.user)
   const client = useQueryClient()
+  const formID = useId()
   const [images, setImages] = useState<File[]>([])
   const form = useForm<TicketDraft>({
-    resolver: zodResolver(ticketSchema),
+    resolver: zodResolver(props.recipient ? contactUserSchema : ticketSchema),
     defaultValues: { subject: '', category: 'other', body: '' },
   })
   const submit = useMutation({
-    mutationFn: (values: TicketDraft) => createTicket(values, images),
+    mutationFn: (values: TicketDraft) =>
+      createTicket(values, images, props.recipient?.id),
     onSuccess: (ticket) => {
       void client.invalidateQueries({ queryKey: ticketQueryKey })
       props.onCreated(ticket.id)
     },
   })
+
+  const actions = (
+    <div className='w-full space-y-3'>
+      {submit.isError && (
+        <p role='alert' className='text-destructive text-xs'>
+          {t('Submission failed. Your draft is still here; please try again.')}
+        </p>
+      )}
+      <div className='flex items-center justify-between gap-3'>
+        <p className='text-muted-foreground text-[11px]'>
+          {props.recipient
+            ? t('The user will receive an in-app ticket notification.')
+            : t('Replies appear under Tickets in the notification center.')}
+        </p>
+        <Button type='submit' form={formID} disabled={submit.isPending}>
+          {submit.isPending ? (
+            <Loader2 className='size-3.5 animate-spin' />
+          ) : (
+            <Send className='size-3.5' />
+          )}
+          {props.recipient ? t('Send message') : t('Submit ticket')}
+        </Button>
+      </div>
+    </div>
+  )
+
+  const composeForm = (
+    <Form {...form}>
+      <form
+        id={formID}
+        onSubmit={form.handleSubmit((values) => {
+          if (!submit.isPending) submit.mutate(values)
+        })}
+      >
+        <FieldGroup className='gap-5'>
+          <FormField
+            control={form.control}
+            name='subject'
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel className='text-xs'>{t('Ticket subject')}</FormLabel>
+                <FormControl>
+                  <Input
+                    {...field}
+                    maxLength={160}
+                    placeholder={
+                      props.recipient
+                        ? undefined
+                        : t('Describe your issue in one sentence')
+                    }
+                    disabled={submit.isPending}
+                  />
+                </FormControl>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+          <FormField
+            control={form.control}
+            name='category'
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel className='text-xs'>
+                  {props.recipient ? t('Category') : t('Issue category')}
+                </FormLabel>
+                <FormControl>
+                  <NativeSelect
+                    {...field}
+                    className='w-full'
+                    disabled={submit.isPending}
+                  >
+                    {Object.entries(ticketCategories).map(
+                      ([value, labelKey]) => (
+                        <NativeSelectOption key={value} value={value}>
+                          {t(labelKey)}
+                        </NativeSelectOption>
+                      )
+                    )}
+                  </NativeSelect>
+                </FormControl>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+          <FormField
+            control={form.control}
+            name='body'
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel className='text-xs'>
+                  {props.recipient ? t('Message content') : t('Issue details')}
+                </FormLabel>
+                <FormControl>
+                  <Textarea
+                    {...field}
+                    className={
+                      props.recipient
+                        ? 'min-h-28 resize-y text-sm sm:min-h-44'
+                        : 'min-h-44 resize-y text-sm'
+                    }
+                    maxLength={10000}
+                    placeholder={
+                      props.recipient
+                        ? undefined
+                        : t(
+                            'Include the time, model, request ID, expected result and actual error. Redact sensitive information before submitting.'
+                          )
+                    }
+                    disabled={submit.isPending}
+                  />
+                </FormControl>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+          <p className='text-muted-foreground -mt-2 flex items-start gap-1.5 text-[11px] leading-relaxed'>
+            <ShieldCheck className='mt-0.5 size-3 shrink-0' />
+            {t(
+              'Do not upload passwords, API keys, bank card information or private keys.'
+            )}
+          </p>
+          <AttachmentPicker
+            files={images}
+            onChange={setImages}
+            disabled={submit.isPending}
+          />
+        </FieldGroup>
+        {!props.recipient && <div className='mt-5'>{actions}</div>}
+      </form>
+    </Form>
+  )
+
+  if (props.recipient) {
+    return (
+      <Dialog
+        open
+        onOpenChange={(open) => {
+          if (!open && !submit.isPending) props.onBack()
+        }}
+        showCloseButton={!submit.isPending}
+        title={t('Contact user')}
+        description={t('Recipient: {{username}} (ID {{id}})', {
+          username: props.recipient.username,
+          id: props.recipient.id,
+        })}
+        descriptionClassName='break-words'
+        contentClassName='sm:max-w-xl'
+        footer={actions}
+      >
+        {composeForm}
+      </Dialog>
+    )
+  }
 
   return (
     <section
@@ -83,113 +240,7 @@ export function TicketCompose(props: {
       <h2 className='mb-6 text-lg font-semibold tracking-tight'>
         {t('Tell us what happened. We’ll solve it together.')}
       </h2>
-      <Form {...form}>
-        <form onSubmit={form.handleSubmit((values) => submit.mutate(values))}>
-          <FieldGroup className='gap-5'>
-            <FormField
-              control={form.control}
-              name='subject'
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel className='text-xs'>
-                    {t('Ticket subject')}
-                  </FormLabel>
-                  <FormControl>
-                    <Input
-                      {...field}
-                      maxLength={160}
-                      placeholder={t('Describe your issue in one sentence')}
-                      disabled={submit.isPending}
-                    />
-                  </FormControl>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-            <FormField
-              control={form.control}
-              name='category'
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel className='text-xs'>
-                    {t('Issue category')}
-                  </FormLabel>
-                  <FormControl>
-                    <NativeSelect
-                      {...field}
-                      className='w-full'
-                      disabled={submit.isPending}
-                    >
-                      {Object.entries(ticketCategories).map(
-                        ([value, labelKey]) => (
-                          <NativeSelectOption key={value} value={value}>
-                            {t(labelKey)}
-                          </NativeSelectOption>
-                        )
-                      )}
-                    </NativeSelect>
-                  </FormControl>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-            <FormField
-              control={form.control}
-              name='body'
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel className='text-xs'>
-                    {t('Issue details')}
-                  </FormLabel>
-                  <FormControl>
-                    <Textarea
-                      {...field}
-                      className='min-h-44 resize-y text-sm'
-                      maxLength={10000}
-                      placeholder={t(
-                        'Include the time, model, request ID, expected result and actual error. Redact sensitive information before submitting.'
-                      )}
-                      disabled={submit.isPending}
-                    />
-                  </FormControl>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-            <p className='text-muted-foreground -mt-2 flex items-start gap-1.5 text-[11px] leading-relaxed'>
-              <ShieldCheck className='mt-0.5 size-3 shrink-0' />
-              {t(
-                'Do not upload passwords, API keys, bank card information or private keys.'
-              )}
-            </p>
-            <AttachmentPicker
-              files={images}
-              onChange={setImages}
-              disabled={submit.isPending}
-            />
-          </FieldGroup>
-          {submit.isError && (
-            <p role='alert' className='text-destructive mt-3 text-xs'>
-              {t(
-                'Submission failed. Your draft is still here; please try again.'
-              )}
-            </p>
-          )}
-          <div className='mt-5 flex flex-wrap items-center justify-between gap-3'>
-            <p className='text-muted-foreground text-[11px]'>
-              {t('Replies appear under Tickets in the notification center.')}
-            </p>
-            <Button type='submit' disabled={submit.isPending}>
-              {submit.isPending ? (
-                <Loader2 className='size-3.5 animate-spin' />
-              ) : (
-                <Send className='size-3.5' />
-              )}
-              {t('Submit ticket')}
-            </Button>
-          </div>
-        </form>
-      </Form>
+      {composeForm}
       <Separator className='my-6' />
       <aside className='text-muted-foreground space-y-3 text-xs leading-relaxed'>
         <h3 className='text-foreground font-medium'>

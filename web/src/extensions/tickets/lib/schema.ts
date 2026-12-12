@@ -18,6 +18,11 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { z } from 'zod'
 
+const ticketBody = z
+  .string()
+  .trim()
+  .max(10000, 'Use no more than 10,000 characters.')
+
 export const ticketSchema = z.object({
   subject: z
     .string()
@@ -33,15 +38,15 @@ export const ticketSchema = z.object({
     'account',
     'other',
   ]),
-  body: z
-    .string()
-    .trim()
-    .min(1, 'Please describe your issue.')
-    .max(10000, 'Use no more than 10,000 characters.'),
+  body: ticketBody.min(1, 'Please describe your issue.'),
+})
+
+export const contactUserSchema = ticketSchema.extend({
+  body: ticketBody.min(1, 'Please enter a message.'),
 })
 
 export const ticketReplySchema = z.object({
-  body: z.string().trim().max(10000, 'Use no more than 10,000 characters.'),
+  body: ticketBody,
 })
 
 export const ticketSearchSchema = z.object({

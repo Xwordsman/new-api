@@ -69,15 +69,18 @@ export async function getConversation(
 
 export async function createTicket(
   draft: TicketDraft,
-  images: File[]
+  images: File[],
+  recipientID?: number
 ): Promise<Ticket> {
   const data = new FormData()
+  const view = recipientID === undefined ? 'mine' : 'team'
+  if (recipientID !== undefined) data.set('user_id', String(recipientID))
   data.set('subject', draft.subject)
   data.set('category', draft.category)
   data.set('body', draft.body)
   images.forEach((image) => data.append('images', image))
   return requireServerSuccess(
-    (await api.post<Envelope<Ticket>>(base, data)).data
+    (await api.post<Envelope<Ticket>>(ticketBase(view), data)).data
   ).data
 }
 

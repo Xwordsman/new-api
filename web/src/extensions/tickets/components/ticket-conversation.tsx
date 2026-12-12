@@ -253,7 +253,7 @@ export function TicketConversation(props: {
               {ticket.subject}
             </h2>
           </div>
-          <TicketStatusBadge status={ticket.status} />
+          <TicketStatusBadge status={ticket.status} view={props.view} />
         </div>
         <div className='flex flex-wrap items-center gap-2'>
           {props.view === 'team' && (

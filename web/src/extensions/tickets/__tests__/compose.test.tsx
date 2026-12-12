@@ -99,9 +99,67 @@ it('keeps draft fields and original files after a rejected submit and opens the 
   expect(created).not.toHaveBeenCalled()
   await user.click(screen.getByRole('button', { name: 'Submit ticket' }))
   await waitFor(() => expect(created).toHaveBeenCalledWith(41))
+  expect(post.mock.calls[1][0]).toBe('/api/extensions/tickets')
   const form = post.mock.calls[1][1] as FormData
+  expect(form.has('user_id')).toBe(false)
   expect(form.get('subject')).toBe('Refund review')
   expect(form.get('category')).toBe('refund')
   expect(form.get('body')).toBe('Please review order #42.')
   expect(form.getAll('images')).toEqual([image])
+})
+
+it('keeps a staff message addressed to the selected user through validation, failure and retry', async () => {
+  const user = userEvent.setup()
+  const created = vi.fn()
+  const back = vi.fn()
+  let finishSending!: () => void
+  const pending = new Promise<void>((resolve) => {
+    finishSending = resolve
+  })
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValueOnce({
+      data: {
+        success: false,
+        message: 'Unable to load tickets. Please try again.',
+      },
+    })
+    .mockReturnValueOnce(pending.then(() => success(ticket)))
+  ;({ client } = renderTickets(
+    <TicketCompose
+      recipient={{ id: 29, username: 'recipient' }}
+      onBack={back}
+      onCreated={created}
+    />,
+    { admin: true }
+  ))
+  expect(
+    await screen.findByRole('dialog', { name: 'Contact user' })
+  ).toHaveAccessibleDescription('Recipient: recipient (ID 29)')
+  const send = screen.getByRole('button', { name: 'Send message' })
+  await user.type(
+    screen.getByRole('textbox', { name: 'Ticket subject' }),
+    'Account update'
+  )
+  await user.click(send)
+  expect(await screen.findByText('Please enter a message.')).toBeVisible()
+  expect(post).not.toHaveBeenCalled()
+  const body = screen.getByRole('textbox', { name: 'Message content' })
+  await user.type(body, 'Please confirm.')
+  await user.click(send)
+  await screen.findByRole('alert')
+  expect(body).toHaveValue('Please confirm.')
+  await user.click(send)
+  await waitFor(() => expect(send).toBeDisabled())
+  await user.keyboard('{Escape}')
+  expect(back).not.toHaveBeenCalled()
+  expect(created).not.toHaveBeenCalled()
+  expect(post).toHaveBeenCalledTimes(2)
+  for (const [url, data] of post.mock.calls) {
+    expect(url).toBe('/api/extensions/tickets/admin')
+    expect((data as FormData).get('user_id')).toBe('29')
+    expect((data as FormData).get('body')).toBe('Please confirm.')
+  }
+  finishSending()
+  await waitFor(() => expect(created).toHaveBeenCalledWith(ticket.id))
 })

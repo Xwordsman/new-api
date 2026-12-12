@@ -28,7 +28,6 @@ import (
 func RegisterRoutes(api *gin.RouterGroup) {
 	users := api.Group("/extensions/tickets", middleware.UserAuth(), middleware.DisableCache(), requestContext())
 	users.GET("/notifications", notifications)
-	users.POST("", middleware.SessionCookieOriginGuard(), middleware.UserCriticalRateLimit("ticket-create"), createTicket)
 	registerConversationRoutes(users)
 	admin := api.Group("/extensions/tickets/admin", middleware.AdminAuth(), middleware.DisableCache(), requestContext(), func(c *gin.Context) { c.Set("ticket_staff", true) })
 	registerConversationRoutes(admin)
@@ -36,6 +35,7 @@ func RegisterRoutes(api *gin.RouterGroup) {
 
 func registerConversationRoutes(group *gin.RouterGroup) {
 	group.GET("", listTickets)
+	group.POST("", middleware.SessionCookieOriginGuard(), middleware.UserCriticalRateLimit("ticket-create"), createTicket)
 	group.GET("/:id", getTicket)
 	group.GET("/:id/images/:image", getImage)
 	group.POST("/:id/replies", middleware.SessionCookieOriginGuard(), middleware.UserCriticalRateLimit("ticket-reply"), replyTicket)
@@ -53,7 +53,12 @@ func requestContext() gin.HandlerFunc {
 }
 
 func currentActor(c *gin.Context) actor {
-	return actor{ID: c.GetInt("id"), Username: c.GetString("username"), Staff: c.GetBool("ticket_staff")}
+	return actor{
+		ID:       c.GetInt("id"),
+		Username: c.GetString("username"),
+		Role:     c.GetInt("role"),
+		Staff:    c.GetBool("ticket_staff"),
+	}
 }
 
 func respond(c *gin.Context, data any, err error) {
@@ -65,7 +70,7 @@ func respond(c *gin.Context, data any, err error) {
 		c.Status(http.StatusNotFound)
 		return
 	}
-	if errors.Is(err, errInvalid) || errors.Is(err, errImage) || errors.Is(err, errClosed) || errors.Is(err, errConflict) {
+	if errors.Is(err, errInvalid) || errors.Is(err, errRecipient) || errors.Is(err, errImage) || errors.Is(err, errClosed) || errors.Is(err, errConflict) {
 		common.ApiError(c, err)
 		return
 	}
@@ -191,7 +196,15 @@ func createTicket(c *gin.Context) {
 		respond(c, nil, err)
 		return
 	}
-	ticket, err := create(model.DB.WithContext(c.Request.Context()), currentActor(c), s)
+	a := currentActor(c)
+	if a.Staff {
+		s.RecipientID, err = strconv.Atoi(c.PostForm("user_id"))
+		if err != nil {
+			respond(c, nil, errRecipient)
+			return
+		}
+	}
+	ticket, err := create(model.DB.WithContext(c.Request.Context()), a, s)
 	respond(c, ticket, err)
 }
 
