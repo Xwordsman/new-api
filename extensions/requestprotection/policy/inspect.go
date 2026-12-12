@@ -159,7 +159,7 @@ func Inspect(s Settings, in Input, secret string) Verdict {
 		return v
 	}
 	if s.Keywords.Enabled && builders["current"] != nil {
-		inspectKeywords(s, builders["current"].String(), &v)
+		inspectKeywords(s, builders["current"].String(), texts["current"], &v)
 	}
 	for _, r := range s.Rules {
 		if !r.Enabled {

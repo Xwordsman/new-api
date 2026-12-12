@@ -202,7 +202,10 @@ export function ProtectionSettingsForm(props: {
             </CollapsibleTrigger>
             <CollapsibleContent className='space-y-6 pt-5'>
               <ProtectionControls disabled={save.isPending} />
-              <PolicyControls disabled={save.isPending} />
+              <PolicyControls
+                disabled={save.isPending}
+                maxBodyBytes={props.settings.max_body_bytes}
+              />
               <RulesEditor disabled={save.isPending} />
               <PenaltyControls disabled={save.isPending} />
               <DryRunPanel disabled={save.isPending} />

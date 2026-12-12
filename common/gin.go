@@ -26,6 +26,15 @@ const keyBodyReadError = "key_body_read_error"
 
 var ErrRequestBodyTooLarge = errors.New("request body too large")
 
+// MaxRequestBodyBytes is the size limit applied when buffering a client request.
+func MaxRequestBodyBytes() int64 {
+	maxMB := constant.MaxRequestBodyMB
+	if maxMB <= 0 {
+		maxMB = 128
+	}
+	return int64(maxMB) << 20
+}
+
 func IsRequestBodyTooLargeError(err error) bool {
 	if err == nil {
 		return false
@@ -67,12 +76,7 @@ func GetRequestBody(c *gin.Context) (io.Seeker, error) {
 		return nil, readErr.(error)
 	}
 
-	maxMB := constant.MaxRequestBodyMB
-	if maxMB <= 0 {
-		maxMB = 128 // 默认 128MB
-	}
-	maxBytes := int64(maxMB) << 20
-
+	maxBytes := MaxRequestBodyBytes()
 	contentLength := c.Request.ContentLength
 
 	// 使用新的存储系统
@@ -81,7 +85,7 @@ func GetRequestBody(c *gin.Context) (io.Seeker, error) {
 
 	if err != nil {
 		if IsRequestBodyTooLargeError(err) {
-			err = errors.Wrap(ErrRequestBodyTooLarge, fmt.Sprintf("request body exceeds %d MB", maxMB))
+			err = errors.Wrap(ErrRequestBodyTooLarge, fmt.Sprintf("request body exceeds %d MB", maxBytes>>20))
 		}
 		c.Set(keyBodyReadError, err)
 		return nil, err

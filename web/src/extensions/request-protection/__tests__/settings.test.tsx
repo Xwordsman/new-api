@@ -54,8 +54,8 @@ const settings: ProtectionSettings = {
   protocols: [],
   exempt_user_ids: [],
   suspend_exempt_user_ids: [],
-  max_body_bytes: 2097152,
-  max_text_bytes: 262144,
+  max_body_bytes: 128 * 1024 * 1024,
+  max_text_bytes: 128 * 1024 * 1024,
   uninspected_action: 'observe',
   require_complete_text: false,
   upstream_action: 'observe',
@@ -145,6 +145,10 @@ it('rejects invalid limits and saves the configured scope, restriction threshold
   const threshold = await screen.findByRole('spinbutton', {
     name: 'Key violation threshold',
   })
+  expect(screen.getByText(/128 MiB.*MAX_REQUEST_BODY_MB/)).toBeVisible()
+  expect(
+    screen.queryByRole('spinbutton', { name: /Maximum inspected/ })
+  ).not.toBeInTheDocument()
   await user.clear(threshold)
   await user.type(threshold, '-1')
   await user.click(screen.getAllByRole('button', { name: 'Save' })[0])

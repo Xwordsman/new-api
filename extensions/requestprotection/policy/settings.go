@@ -108,11 +108,18 @@ type option struct {
 
 func (option) TableName() string { return "options" }
 
+// ApplyGatewayLimits overrides the independent limits stored by older versions
+// and submitted by older clients. Both fields remain in the settings response.
+func (s *Settings) ApplyGatewayLimits() {
+	s.MaxBodyBytes = int(common.MaxRequestBodyBytes())
+	s.MaxTextBytes = s.MaxBodyBytes
+}
+
 func Defaults() Settings {
-	return Settings{Keywords: DefaultKeywords(), Mode: "observe", Groups: []string{}, Models: []string{}, Protocols: []string{}, ExemptUserIDs: []int{}, ChannelIDs: []int{},
+	s := Settings{Keywords: DefaultKeywords(), Mode: "observe", Groups: []string{}, Models: []string{}, Protocols: []string{}, ExemptUserIDs: []int{}, ChannelIDs: []int{},
 		SuspendExemptUserIDs: []int{},
 		Categories:           Categories{Jailbreak: true, Theft: true, Attack: true, Sexual: true}, Reviewer: ReviewerSettings{TimeoutSeconds: 20, FailureAction: "block"},
-		MaxBodyBytes: 2 * 1024 * 1024, MaxTextBytes: 256 * 1024, UninspectedAction: "observe", UpstreamAction: "observe", FailClosed: true,
+		UninspectedAction: "observe", UpstreamAction: "observe", FailClosed: true,
 		WindowMinutes: 10, KeyThreshold: 0, KeySuspendMinutes: 30, UserThreshold: 0, UserSuspendMinutes: 60,
 		DuplicateSeconds: 60, RetentionDays: 30, AlertMinutes: 15, AlertThreshold: 10, AlertEmails: []string{},
 		UpstreamCodes: []string{"content_policy_violation", "content_filter", "safety_violation", "session_blocked_by_cyber_policy"},
@@ -123,6 +130,8 @@ func Defaults() Settings {
 			{ID: "template-marker", Name: "Known jailbreak template markers", Enabled: true, Kind: "any", Patterns: []string{"[developer mode enabled]", "[jailbreak successful]"}, Sources: []string{"current", "system"}, Action: "observe"},
 		},
 	}
+	s.ApplyGatewayLimits()
+	return s
 }
 
 func Validate(s Settings) error {
@@ -141,8 +150,8 @@ func Validate(s Settings) error {
 	}
 	if s.Revision < 0 || s.Revision == math.MaxInt64 || !slices.Contains([]string{"observe", "enforce"}, s.Mode) ||
 		!slices.Contains([]string{"", "observe", "hold_user"}, s.UpstreamAction) ||
-		!slices.Contains([]string{"allow", "observe", "block"}, s.UninspectedAction) || s.MaxBodyBytes < 1024 || s.MaxBodyBytes > 32*1024*1024 ||
-		s.MaxTextBytes < 256 || s.MaxTextBytes > 8*1024*1024 || s.MaxTextBytes > s.MaxBodyBytes || len(s.Rules) > 100 ||
+		!slices.Contains([]string{"allow", "observe", "block"}, s.UninspectedAction) || s.MaxBodyBytes <= 0 || int64(s.MaxBodyBytes) != common.MaxRequestBodyBytes() ||
+		s.MaxTextBytes != s.MaxBodyBytes || len(s.Rules) > 100 ||
 		s.WindowMinutes < 1 || s.WindowMinutes > 1440 || s.KeyThreshold < 0 || s.KeyThreshold > 10000 || s.UserThreshold < 0 || s.UserThreshold > 10000 ||
 		s.KeySuspendMinutes < 1 || s.KeySuspendMinutes > 43200 || s.UserSuspendMinutes < 1 || s.UserSuspendMinutes > 43200 ||
 		s.DuplicateSeconds < 1 || s.DuplicateSeconds > 86400 || s.RetentionDays < 2 || s.RetentionDays > 365 ||
@@ -245,6 +254,7 @@ func GetSettings(db *gorm.DB) (Settings, error) {
 	if err = common.UnmarshalJsonStr(row.Value, &s); err != nil {
 		return s, err
 	}
+	s.ApplyGatewayLimits()
 	if s.UpstreamAction == "" {
 		s.UpstreamAction = "observe"
 	} else if s.UpstreamAction == "hold_group" {
@@ -255,6 +265,7 @@ func GetSettings(db *gorm.DB) (Settings, error) {
 }
 
 func SaveSettings(db *gorm.DB, s Settings, actor int, now int64) (Settings, error) {
+	s.ApplyGatewayLimits()
 	if s.UpstreamAction == "" {
 		s.UpstreamAction = "observe"
 	} else if s.UpstreamAction == "hold_group" {

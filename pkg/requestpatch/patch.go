@@ -15,7 +15,6 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/constant"
 	"github.com/tidwall/gjson"
 	"golang.org/x/net/http/httpguts"
 )
@@ -288,11 +287,7 @@ func isNull(data json.RawMessage) bool {
 // MaxBodyBytes is MAX_REQUEST_BODY_MB in bytes, 128 MB when unset: the
 // limit a client body is read with, which a patched body keeps as well.
 func MaxBodyBytes() int64 {
-	maxMB := constant.MaxRequestBodyMB
-	if maxMB <= 0 {
-		maxMB = 128
-	}
-	return int64(maxMB) << 20
+	return common.MaxRequestBodyBytes()
 }
 
 // Apply applies effects in order to a copy of body and header and returns

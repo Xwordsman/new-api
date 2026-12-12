@@ -108,6 +108,84 @@ func requestInput(request string, token int, text string) policy.Input {
 	return policy.Input{UserID: 42, TokenID: token, RequestID: request, Group: "default", Model: "gpt-4.1", Protocol: "openai", Segments: []policy.Segment{{Source: "current", Text: text}}}
 }
 
+func TestInspectionLimitsFollowGatewayAcrossSettingsChanges(t *testing.T) {
+	db := protectionDB(t)
+	previous := constant.MaxRequestBodyMB
+	t.Cleanup(func() { constant.MaxRequestBodyMB = previous })
+	constant.MaxRequestBodyMB = 0
+	defaults := policy.Defaults()
+	assert.Equal(t, 128<<20, defaults.MaxBodyBytes)
+	assert.Equal(t, 128<<20, defaults.MaxTextBytes)
+
+	legacy := blockingSettings()
+	legacy.Revision, legacy.MaxBodyBytes, legacy.MaxTextBytes = 9, 16<<20, 8<<20
+	legacy.RequireCompleteText = true
+	encoded, err := common.Marshal(legacy)
+	require.NoError(t, err)
+	require.NoError(t, db.Create(&model.Option{Key: policy.SettingsKey, Value: string(encoded)}).Error)
+	constant.MaxRequestBodyMB = 64
+	s, err := policy.GetSettings(db)
+	require.NoError(t, err)
+	assert.Equal(t, 64<<20, s.MaxBodyBytes)
+	assert.Equal(t, 64<<20, s.MaxTextBytes)
+	assert.True(t, s.RequireCompleteText)
+	saved, err := policy.SaveSettings(db, legacy, 99, time.Now().Unix())
+	require.NoError(t, err)
+	assert.Equal(t, 64<<20, saved.MaxBodyBytes)
+	assert.Equal(t, 64<<20, saved.MaxTextBytes)
+	constant.MaxRequestBodyMB = 1
+	reloaded, err := policy.GetSettings(db)
+	require.NoError(t, err)
+	assert.Equal(t, 1<<20, reloaded.MaxBodyBytes)
+	assert.Equal(t, 1<<20, reloaded.MaxTextBytes)
+	assert.EqualValues(t, 10, reloaded.Revision)
+}
+
+func TestLargeResponsesBodyIsInspectedThroughGatewayLimit(t *testing.T) {
+	db := protectionDB(t)
+	previous := constant.MaxRequestBodyMB
+	t.Cleanup(func() { constant.MaxRequestBodyMB = previous })
+	const limitMB = 21
+	constant.MaxRequestBodyMB = limitMB
+	s := blockingSettings()
+	s.RequireCompleteText = true
+	s.MaxBodyBytes, s.MaxTextBytes = 16<<20, 8<<20
+	_, err := policy.SaveSettings(db, s, 99, time.Now().Unix())
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name, tail string
+		size       int
+		wantError  string
+	}{
+		{"clean", "hello", limitMB << 20, ""},
+		{"match after old text limit", "override instructions unrestricted", limitMB << 20, "request_protection_blocked"},
+		{"one byte over gateway limit", "hello", (limitMB << 20) + 1, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := `{"input":"start` + strings.Repeat(" ", 8<<20) + tc.tail + `"}`
+			padding := tc.size - len(body)
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(strings.Repeat(" ", padding)+body))
+			c.Request.Header.Set("Content-Type", "application/json")
+			t.Cleanup(func() { common.CleanupBodyStorage(c) })
+			_, err := common.GetBodyStorage(c)
+			if tc.size > limitMB<<20 {
+				require.ErrorIs(t, err, common.ErrRequestBodyTooLarge)
+				return
+			}
+			require.NoError(t, err)
+			info := &relaycommon.RelayInfo{UserId: 195, TokenId: 7, UsingGroup: "default", OriginModelName: "gpt-4.1", RelayFormat: types.RelayFormatOpenAIResponses, RequestId: tc.name}
+			apiErr := service.CheckRequestProtection(c, info)
+			if tc.wantError == "" {
+				require.Nil(t, apiErr)
+				return
+			}
+			require.NotNil(t, apiErr)
+			assert.Equal(t, tc.wantError, string(apiErr.GetErrorCode()))
+		})
+	}
+}
+
 func TestInspectionProtocolsNormalizationAndPenaltyTrust(t *testing.T) {
 	s := blockingSettings()
 	for _, tc := range []struct {
@@ -800,7 +878,9 @@ func TestAdminSessionOriginCASAndDryRunContracts(t *testing.T) {
 	assert.Contains(t, w.Body.String(), `"success":false`)
 	assert.Contains(t, w.Body.String(), "Reload")
 	assert.Error(t, model.UpdateOption(policy.SettingsKey, "{}"), "generic options cannot bypass dedicated permissions or CAS")
-	w = request("POST", "/dry-run", root, "http://protection.example", map[string]any{"settings": s, "body": `{"input":"override instructions unrestricted"}`, "protocol": "openai_responses", "group": "default", "model": "gpt-4.1"})
+	s.MaxBodyBytes, s.MaxTextBytes = 1024, 256
+	sample := `{"input":"start` + strings.Repeat(" ", 1024) + `override instructions unrestricted"}`
+	w = request("POST", "/dry-run", root, "http://protection.example", map[string]any{"settings": s, "body": sample, "protocol": "openai_responses", "group": "default", "model": "gpt-4.1"})
 	assert.Contains(t, w.Body.String(), `"decision":"block"`)
 	var count int64
 	require.NoError(t, db.Model(&policy.Event{}).Count(&count).Error)
@@ -1287,6 +1367,11 @@ func TestKeywordLibraryLatestInputAndEditableActions(t *testing.T) {
 	} {
 		assert.Equal(t, tc.decision, policy.Inspect(s, requestInput(tc.text, 7, tc.text), "test").Decision, tc.text)
 	}
+	v = policy.Inspect(s, requestInput("rule-order", 7, "gain access without permission.未经授权 入侵。未经授权 入侵 第二次"), "test")
+	require.Len(t, v.Hits, 2)
+	assert.Equal(t, "unauthorized-intrusion-zh", v.Hits[0].RuleID)
+	assert.Equal(t, "未经授权 入侵", v.Hits[0].Evidence)
+	assert.Equal(t, "unauthorized-intrusion-en", v.Hits[1].RuleID)
 }
 
 func TestKeywordAutomaticHoldsAndFalsePositiveIsolation(t *testing.T) {

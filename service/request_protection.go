@@ -248,13 +248,13 @@ func extractRequestProtectionInput(c *gin.Context, s policy.Settings, storage co
 	if storage.Size() > int64(s.MaxBodyBytes) {
 		in.Uninspected = "body_limit"
 	} else {
-		reader, e := storage.NewReader()
-		if e != nil {
-			return e
-		}
-		defer reader.Close()
 		media, params, _ := mime.ParseMediaType(c.Request.Header.Get("Content-Type"))
 		if media == "multipart/form-data" {
+			reader, e := storage.NewReader()
+			if e != nil {
+				return e
+			}
+			defer reader.Close()
 			parts := multipart.NewReader(reader, params["boundary"])
 			remaining := int64(s.MaxTextBytes)
 			for {
@@ -290,7 +290,7 @@ func extractRequestProtectionInput(c *gin.Context, s policy.Settings, storage co
 				in.Segments = append(in.Segments, policy.Segment{Source: "current", Text: string(text)})
 			}
 		} else {
-			body, e := io.ReadAll(io.LimitReader(reader, int64(s.MaxBodyBytes)+1))
+			body, e := storage.Bytes()
 			if e != nil {
 				return e
 			}

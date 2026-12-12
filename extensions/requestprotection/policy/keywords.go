@@ -79,15 +79,16 @@ func (s KeywordSettings) Validate() error {
 
 // Keywords apply only to the latest user input. Historical quotations and tool
 // output must not turn an otherwise ordinary follow-up into a new offence.
-func inspectKeywords(s Settings, text string, v *Verdict) {
-	normalized := Normalize(text)
-	safeText := Redact(normalized)
+func inspectKeywords(s Settings, text, normalized string, v *Verdict) {
+	var safeText string
 	for listIndex, list := range [][]string{s.Keywords.Block, s.Keywords.Suspend} {
 		for index, word := range list {
 			match := Normalize(word)
-			position := strings.Index(normalized, match)
-			if position < 0 {
+			if !strings.Contains(normalized, match) {
 				continue
+			}
+			if safeText == "" {
+				safeText = Redact(normalized)
 			}
 			info, known := keywordMetadata[match]
 			if !known {
@@ -105,10 +106,14 @@ func inspectKeywords(s Settings, text string, v *Verdict) {
 		}
 	}
 	if s.Keywords.Combinations {
-		sentences := strings.FieldsFunc(text, func(r rune) bool { return strings.ContainsRune("。！？.!?;；\r\n", r) })
-		for _, rule := range library.Combinations {
-			for _, sentence := range sentences {
-				sentence = Normalize(sentence)
+		// Normalize each sentence once and keep the first hit in rule order.
+		hits := make([]Hit, len(library.Combinations))
+		for sentence := range strings.FieldsFuncSeq(text, func(r rune) bool { return strings.ContainsRune("。！？.!?;；\r\n", r) }) {
+			sentence = Normalize(sentence)
+			for i, rule := range library.Combinations {
+				if hits[i].RuleID != "" {
+					continue
+				}
 				matches := []string{}
 				for _, group := range rule.Groups {
 					found := slices.IndexFunc(group, func(term string) bool { return strings.Contains(sentence, Normalize(term)) })
@@ -120,8 +125,12 @@ func inspectKeywords(s Settings, text string, v *Verdict) {
 				if len(matches) != len(rule.Groups) {
 					continue
 				}
-				v.Hits = append(v.Hits, Hit{RuleID: rule.ID, Name: "Combined keyword match", Source: "current", Action: "block", Category: rule.Category, Matched: Redact(strings.Join(matches, " · ")), Evidence: bounded(Redact(sentence), 600), CountPenalty: true})
-				break
+				hits[i] = Hit{RuleID: rule.ID, Name: "Combined keyword match", Source: "current", Action: "block", Category: rule.Category, Matched: Redact(strings.Join(matches, " · ")), Evidence: bounded(Redact(sentence), 600), CountPenalty: true}
+			}
+		}
+		for _, hit := range hits {
+			if hit.RuleID != "" {
+				v.Hits = append(v.Hits, hit)
 			}
 		}
 	}

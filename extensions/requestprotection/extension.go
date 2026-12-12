@@ -75,7 +75,12 @@ func dryRun(c *gin.Context) {
 	}
 	input.Settings = policy.Defaults()
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1024*1024)
-	if common.DecodeJson(c.Request.Body, &input) != nil || policy.Validate(input.Settings) != nil || len(input.Body) > 512*1024 || len(input.Protocol) > 40 || len(input.Model) > 191 || len(input.Group) > 191 {
+	if common.DecodeJson(c.Request.Body, &input) != nil {
+		respond(c, nil, policy.ErrInvalid)
+		return
+	}
+	input.Settings.ApplyGatewayLimits()
+	if policy.Validate(input.Settings) != nil || len(input.Body) > 512*1024 || len(input.Protocol) > 40 || len(input.Model) > 191 || len(input.Group) > 191 {
 		respond(c, nil, policy.ErrInvalid)
 		return
 	}

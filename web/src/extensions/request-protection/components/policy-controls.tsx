@@ -18,10 +18,18 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useTranslation } from 'react-i18next'
 
+import { FieldDescription } from '@/components/ui/field'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatNumber } from '@/lib/format'
+
 import { PolicyField } from './policy-field'
 
-export function PolicyControls(props: { disabled: boolean }) {
-  const { t } = useTranslation()
+export function PolicyControls(props: {
+  disabled: boolean
+  maxBodyBytes: number
+}) {
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   return (
     <div className='space-y-6'>
       <div className='grid gap-5 sm:grid-cols-2'>
@@ -68,24 +76,16 @@ export function PolicyControls(props: { disabled: boolean }) {
         max={60}
         disabled={props.disabled}
       />
-      <h3 className='font-semibold'>{t('Inspection limits')}</h3>
+      <div className='space-y-1'>
+        <h3 className='font-semibold'>{t('Inspection limits')}</h3>
+        <FieldDescription>
+          {t(
+            'Request body and text inspection use the new-api limit of {{limit}} MiB (MAX_REQUEST_BODY_MB).',
+            { limit: formatNumber(props.maxBodyBytes / (1024 * 1024), locale) }
+          )}
+        </FieldDescription>
+      </div>
       <div className='grid gap-5 sm:grid-cols-2'>
-        <PolicyField
-          name='max_body_bytes'
-          label={t('Maximum inspected body (bytes)')}
-          kind='number'
-          min={1024}
-          max={33554432}
-          disabled={props.disabled}
-        />
-        <PolicyField
-          name='max_text_bytes'
-          label={t('Maximum inspected text (bytes)')}
-          kind='number'
-          min={256}
-          max={8388608}
-          disabled={props.disabled}
-        />
         <PolicyField
           name='uninspected_action'
           label={t('Incomplete inspection action')}
