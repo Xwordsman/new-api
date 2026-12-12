@@ -278,6 +278,11 @@ export function GroupDetails(props: {
               </div>
             ))}
           </dl>
+          {group.sample_limited && (
+            <p className='text-muted-foreground mt-2 text-[11px]'>
+              {t('Performance metrics use recent logs.')}
+            </p>
+          )}
           {group.outcomes != null && (
             <p className='mt-4 border-t pt-3 text-[11px]'>
               {t('{{count}} real requests', {

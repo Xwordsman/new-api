@@ -154,9 +154,6 @@ export function GroupRow(props: {
                 : `${formatNumber(successRate, locale)}%`}
             </span>
           </div>
-          {group.sample_limited && (
-            <span className='text-warning text-xs'>{t('Recent sample')}</span>
-          )}
           {probe && (
             <span className='text-muted-foreground text-[10px]'>
               {t('Probe sample: {{sampled}}/{{total}} models', {

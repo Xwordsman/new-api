@@ -98,12 +98,7 @@ type logMetadata struct {
 	} `json:"admin_info"`
 }
 
-func (m *Metrics) observe(log model.Log, metadata logMetadata, success bool) {
-	m.Outcomes++
-	if !success {
-		return
-	}
-	m.Successes++
+func (m *Metrics) observePerformance(log model.Log, metadata logMetadata) {
 	if log.UseTime > 0 {
 		m.latencySeconds += float64(log.UseTime)
 		m.LatencySamples++
@@ -197,57 +192,84 @@ func collectStats(db *gorm.DB, group string, window time.Duration, now int64, co
 	for i := range stats.Timeline {
 		stats.Timeline[i] = Bucket{OutcomeCounts: &OutcomeCounts{}, Start: timelineStart + int64(i)*step, End: timelineStart + int64(i+1)*step, Status: "unknown"}
 	}
-	var logs []model.Log
-	// The timestamp bounds and row cap keep scans bounded in memory. This also
-	// works on a separately configured log database (no cross-database joins).
-	err := db.Model(&model.Log{}).
-		Select("created_at", "type", "model_name", "prompt_tokens", "completion_tokens", "use_time", "is_stream", "channel_id", "other").
+	query := db.Model(&model.Log{}).
 		Where(clause.Eq{Column: "group", Value: group}).
 		Where("created_at >= ? AND created_at <= ? AND type IN ? AND channel_id > ?", start, now, []int{model.LogTypeConsume, model.LogTypeError}, 0).
+		Session(&gorm.Session{})
+	var logs []model.Log
+	err := query.Select("created_at", "type", "model_name", "prompt_tokens", "completion_tokens", "use_time", "is_stream", "channel_id", "other").
 		Order("created_at DESC").Order("request_id DESC").Limit(sampleLimit + 1).Find(&logs).Error
 	if err != nil {
 		return stats, err
 	}
-	if len(logs) > sampleLimit {
+	var historyEnd int64
+	stats.SampleLimited = len(logs) > sampleLimit
+	if stats.SampleLimited {
+		// Count the entire first unsampled second in the history query. Request
+		// IDs can repeat, so splitting that second by ID can lose or double count rows.
+		historyEnd = logs[sampleLimit].CreatedAt
 		logs = logs[:sampleLimit]
-		stats.SampleLimited = true
-		stats.ObservedFrom = logs[len(logs)-1].CreatedAt
 	}
 	models := make(map[string]*ModelStats)
-	for _, log := range logs {
+	observe := func(log model.Log, sampled bool) {
 		metadata := logMetadata{}
-		// A malformed/legacy record still contributes its known outcome, but
-		// cannot manufacture latency or cache measurements.
-		if common.UnmarshalJsonStr(log.Other, &metadata) != nil {
+		if log.Other != "" && common.UnmarshalJsonStr(log.Other, &metadata) != nil {
 			metadata = logMetadata{}
 		}
-		local := false
+		bucket := &stats.Timeline[(log.CreatedAt-timelineStart)/step]
 		if log.Type == model.LogTypeError {
 			for i := len(metadata.AdminInfo.RequestPolicy) - 1; i >= 0; i-- {
 				event := metadata.AdminInfo.RequestPolicy[i]
 				if event.ChannelID == log.ChannelId && event.ErrorSource != "" {
-					local = event.ErrorSource == "local"
+					if event.ErrorSource == "local" {
+						bucket.hasLocalError = true
+						return
+					}
 					break
 				}
 			}
 		}
-		bucket := &stats.Timeline[(log.CreatedAt-timelineStart)/step]
-		if local {
-			// Local errors are excluded from channel health but still indicate traffic.
-			bucket.hasLocalError = true
-			continue
-		}
-		success := log.Type == model.LogTypeConsume && (metadata.StreamStatus == nil || metadata.StreamStatus.Status == "ok")
-		stats.Metrics.observe(log, metadata, success)
 		entry := models[log.ModelName]
 		if entry == nil {
 			entry = &ModelStats{Model: log.ModelName, Metrics: newMetrics()}
 			models[log.ModelName] = entry
 		}
-		entry.Metrics.observe(log, metadata, success)
-		bucket.Outcomes++
-		if success {
-			bucket.Successes++
+		success := log.Type == model.LogTypeConsume && (metadata.StreamStatus == nil || metadata.StreamStatus.Status == "ok")
+		if sampled && success {
+			stats.observePerformance(log, metadata)
+			entry.observePerformance(log, metadata)
+		}
+		if sampled && stats.SampleLimited && log.CreatedAt == historyEnd {
+			return
+		}
+		for _, counts := range []*OutcomeCounts{&stats.OutcomeCounts, &entry.OutcomeCounts, bucket.OutcomeCounts} {
+			counts.Outcomes++
+			if success {
+				counts.Successes++
+			}
+		}
+	}
+	for _, log := range logs {
+		observe(log, true)
+	}
+	if stats.SampleLimited {
+		// Stream older outcomes without sorting or retaining the entire log window.
+		// Both paths use the same stream failure and local error classification.
+		rows, err := query.Where("created_at <= ?", historyEnd).
+			Select("created_at, type, COALESCE(model_name, ''), channel_id, COALESCE(other, '')").Rows()
+		if err != nil {
+			return stats, err
+		}
+		defer rows.Close()
+		var log model.Log
+		for rows.Next() {
+			if err := rows.Scan(&log.CreatedAt, &log.Type, &log.ModelName, &log.ChannelId, &log.Other); err != nil {
+				return stats, err
+			}
+			observe(log, false)
+		}
+		if err := rows.Err(); err != nil {
+			return stats, err
 		}
 	}
 	stats.Metrics.finish(completeLogs)

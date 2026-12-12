@@ -255,14 +255,11 @@ func overlayProbes(db *gorm.DB, stats *GroupStats, group string, window time.Dur
 	if err := db.Where("group_name = ? AND created_at >= ? AND created_at <= ? AND status IN ?", group, now-int64(window.Seconds()), now, []string{"passed", "failed", "timeout"}).Order("created_at DESC").Order("id DESC").Limit(sampleLimit + 1).Find(&runs).Error; err != nil {
 		return err
 	}
-	// Earlier periods may contain requests or probes beyond either sample cap.
+	// Only probe history can still be truncated. Request outcomes span the window.
 	var idleFrom int64
-	if stats.SampleLimited {
-		idleFrom = stats.ObservedFrom
-	}
 	if len(runs) > sampleLimit {
 		runs = runs[:sampleLimit]
-		idleFrom = max(idleFrom, runs[len(runs)-1].CreatedAt)
+		idleFrom = runs[len(runs)-1].CreatedAt
 	}
 	latest := make(map[string]bool)
 	for _, run := range runs {

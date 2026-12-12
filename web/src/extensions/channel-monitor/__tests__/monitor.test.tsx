@@ -127,7 +127,17 @@ it('shows the idle legend and omits hidden request counts from the summary and d
   )
   const details = screen.getByRole('region', { name: 'Public group' })
   expect(within(details).getByText('Idle period')).toBeVisible()
-  expect(screen.getByText(/Metrics for high-traffic groups/)).toBeVisible()
+  expect(screen.queryByText('Recent sample')).toBeNull()
+  expect(
+    screen.getByText(
+      'For busy groups, only first-token time, speed, cache hit rate and latency use recent logs.'
+    )
+  ).toBeVisible()
+  const period = within(details).getByRole('region', { name: 'Period metrics' })
+  expect(
+    within(period).getByText('Performance metrics use recent logs.')
+  ).toBeVisible()
+  expect(screen.queryByText(/10,?000/)).toBeNull()
   expect(screen.queryByText(/^\S+ real requests$/i)).toBeNull()
   expect(screen.queryByRole('button', { name: /Requests:/ })).toBeNull()
   view.client.clear()
@@ -443,7 +453,11 @@ it('changes the time range and refreshes manually after automatic refresh is dis
   expect(
     screen.getByText(/Consumption and error logging must both be enabled/)
   ).toBeVisible()
-  expect(screen.getByText(/High-traffic groups show the latest/)).toBeVisible()
+  expect(
+    screen.getByText(
+      /only first-token time, speed, cache hit rate and latency use the latest 10,?000 logs/
+    )
+  ).toBeVisible()
   await user.click(screen.getByRole('switch', { name: 'Auto refresh' }))
   expect(screen.getByRole('switch', { name: 'Auto refresh' })).not.toBeChecked()
   await user.selectOptions(

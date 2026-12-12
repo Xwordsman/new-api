@@ -337,25 +337,6 @@ export function ChannelMonitorPage() {
                   </AlertDescription>
                 </Alert>
               )}
-              {data.groups.some((group) => group.sample_limited) && (
-                <Alert>
-                  <AlertDescription>
-                    {data.sample_limit_per_group == null
-                      ? t(
-                          'Metrics for high-traffic groups use a sample of recent logs.'
-                        )
-                      : t(
-                          'High-traffic groups show the latest {{count}} log records in this time range. Metrics describe this sample.',
-                          {
-                            count: formatNumber(
-                              data.sample_limit_per_group,
-                              locale
-                            ),
-                          }
-                        )}
-                  </AlertDescription>
-                </Alert>
-              )}
               <div
                 role='group'
                 aria-label={t('Period metrics')}
@@ -399,6 +380,23 @@ export function ChannelMonitorPage() {
                   </section>
                 ))}
               </div>
+              {data.groups.some((group) => group.sample_limited) && (
+                <p className='text-muted-foreground text-xs leading-5'>
+                  {data.sample_limit_per_group == null
+                    ? t(
+                        'For busy groups, only first-token time, speed, cache hit rate and latency use recent logs.'
+                      )
+                    : t(
+                        'For busy groups, only first-token time, speed, cache hit rate and latency use the latest {{count}} logs.',
+                        {
+                          count: formatNumber(
+                            data.sample_limit_per_group,
+                            locale
+                          ),
+                        }
+                      )}
+                </p>
+              )}
               <Card className='mt-1 min-w-0 gap-3 p-4 sm:p-5'>
                 <div className='flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b pb-2'>
                   <div

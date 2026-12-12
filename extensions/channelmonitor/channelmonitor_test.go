@@ -676,25 +676,54 @@ func TestChannelMonitorDatabaseMatrix(t *testing.T) {
 				assert.Zero(t, token.UsedQuota)
 				assert.Zero(t, channel.UsedQuota)
 			})
-			t.Run("high traffic is capped and explicitly marked as a recent sample", func(t *testing.T) {
-				db := monitorTestDB(t, dialect, "")
-				logs := monitorTestDB(t, dialect, "_LOG")
-				rows := make([]model.Log, sampleLimit+1)
+			t.Run("high traffic retains full window outcomes and samples only performance", func(t *testing.T) {
+				monitorTestSettings(t)
+				db, logs := monitorTestDB(t, dialect, ""), monitorTestDB(t, dialect, "_LOG")
+				require.NoError(t, db.Create(&model.Ability{Group: "public", Model: "sample-model", ChannelId: 7, Enabled: true}).Error)
+				_, err := saveSettings(db, Settings{Enabled: true, HighlightIdlePeriods: true, Groups: []GroupSettings{{Group: "public"}}})
+				require.NoError(t, err)
+				rows := make([]model.Log, sampleLimit)
 				for i := range rows {
 					rows[i] = model.Log{Group: "public", ChannelId: 7, ModelName: "sample-model", Type: model.LogTypeConsume, CreatedAt: monitorEpoch - 200, RequestId: fmt.Sprintf("sample-%05d", i)}
 				}
-				rows[0].CreatedAt, rows[0].Type = monitorEpoch-300, model.LogTypeError
+				rows[0].UseTime, rows[0].IsStream, rows[0].Other = 2, true, `{"frt":500,"cache_tokens":10}`
+				rows[0].PromptTokens, rows[0].CompletionTokens = 20, 30
+				const start = monitorEpoch - 86400
+				rows = append(rows,
+					model.Log{Group: "public", ChannelId: 7, ModelName: "sample-model", Type: model.LogTypeError, CreatedAt: monitorEpoch - 200, RequestId: "earlier"},
+					model.Log{Group: "public", ChannelId: 7, ModelName: "early", Type: model.LogTypeConsume, CreatedAt: start, IsStream: true, UseTime: 90, PromptTokens: 50, CompletionTokens: 5000, Other: `{"frt":1,"cache_tokens":45,"stream_status":{"status":"ok"}}`},
+					model.Log{Group: "public", ChannelId: 7, ModelName: "early", Type: model.LogTypeConsume, CreatedAt: start, IsStream: true, Other: `{"stream_status":{"status":"error"}}`},
+					model.Log{Group: "public", ChannelId: 7, ModelName: "early", Type: model.LogTypeError, CreatedAt: start, Other: `{"admin_info":{"request_policy":[{"channel_id":7,"error_source":"local"},{"channel_id":7,"error_source":"upstream"}]}}`},
+					model.Log{Group: "public", ChannelId: 7, ModelName: "early", Type: model.LogTypeConsume, CreatedAt: start, Other: `malformed`},
+					model.Log{Group: "public", ChannelId: 7, ModelName: "local", Type: model.LogTypeError, CreatedAt: start + 1800, Other: `{"admin_info":{"request_policy":[{"channel_id":7,"error_source":"local"},{"channel_id":8,"error_source":"upstream"}]}}`},
+					model.Log{Group: "public", ChannelId: 7, ModelName: "outside", Type: model.LogTypeError, CreatedAt: start - 1},
+				)
 				require.NoError(t, logs.CreateInBatches(rows, 100).Error)
-				stats, err := collectStats(logs, "public", time.Hour, monitorEpoch, true)
+				require.NoError(t, db.Create(&ProbeRun{GroupName: "public", Model: "sample-model", CreatedAt: start, Status: "passed"}).Error)
+				data, err := buildSnapshot(db, logs, "24h", 24*time.Hour, monitorEpoch)
 				require.NoError(t, err)
+				require.Len(t, data.Groups, 1)
+				stats := data.Groups[0]
 				assert.True(t, stats.SampleLimited)
-				assert.Equal(t, sampleLimit, stats.Outcomes)
-				assert.Equal(t, monitorEpoch-200, stats.ObservedFrom)
-				require.NotNil(t, stats.SuccessRate)
-				assert.Equal(t, 100.0, *stats.SuccessRate)
-				require.NoError(t, overlayProbes(db, &stats, "public", time.Hour, monitorEpoch, 3600, true))
-				assert.Equal(t, "unknown", stats.Timeline[0].Status, "older requests may have been truncated")
-				assert.Equal(t, "idle", stats.Timeline[len(stats.Timeline)-1].Status)
+				assert.Equal(t, start, stats.ObservedFrom)
+				assert.Equal(t, sampleLimit+5, stats.Outcomes)
+				assert.Equal(t, sampleLimit+2, stats.Successes)
+				assert.Equal(t, stats.OutcomeCounts, data.Summary.OutcomeCounts)
+				require.NotNil(t, data.Summary.SuccessRate)
+				assert.InDelta(t, float64(sampleLimit+2)/(sampleLimit+5)*100, *data.Summary.SuccessRate, 1e-9)
+				assert.Equal(t, new(0.5), stats.TTFTSeconds)
+				assert.Equal(t, new(20.0), stats.TokensPerSecond)
+				assert.Equal(t, new(50.0), stats.CacheHitRate)
+				assert.Equal(t, new(2.0), data.Summary.LatencySeconds)
+				assert.Equal(t, "unhealthy", stats.Timeline[0].Status)
+				assert.Equal(t, new(50.0), stats.Timeline[0].SuccessRate)
+				assert.Equal(t, "unknown", stats.Timeline[1].Status, "local errors indicate traffic")
+				assert.Equal(t, "idle", stats.Timeline[2].Status)
+				require.Len(t, stats.Models, 2)
+				assert.Equal(t, "early", stats.Models[0].Model)
+				assert.Equal(t, new(50.0), stats.Models[0].SuccessRate)
+				assert.Nil(t, stats.Models[0].LatencySeconds)
+				assert.Equal(t, sampleLimit+1, stats.Models[1].Outcomes)
 			})
 			t.Run("automatic routing failures count against the selected group", func(t *testing.T) {
 				monitorTestSettings(t)
@@ -900,7 +929,7 @@ func TestChannelMonitorMeasurementBounds(t *testing.T) {
 			var metadata logMetadata
 			require.NoError(t, common.UnmarshalJsonStr(tc.other, &metadata))
 			metrics := newMetrics()
-			metrics.observe(model.Log{PromptTokens: tc.prompt}, metadata, true)
+			metrics.observePerformance(model.Log{PromptTokens: tc.prompt}, metadata)
 			metrics.finish(true)
 			assert.Equal(t, tc.want, metrics.CacheHitRate)
 			assert.Nil(t, metrics.TTFTSeconds)
