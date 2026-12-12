@@ -169,7 +169,7 @@ export function MonitorSettingsForm(props: { data: MonitorSettingsResponse }) {
                   controlId='monitor-highlight-idle'
                   label={t('Highlight idle periods')}
                   description={t(
-                    'Show periods with no requests or probes in light green. Only real requests count toward success rates.'
+                    'Show periods with no requests or probes in green. Only real requests count toward success rates.'
                   )}
                   checked={field.value ?? false}
                   onCheckedChange={field.onChange}

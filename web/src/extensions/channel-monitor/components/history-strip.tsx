@@ -32,11 +32,12 @@ import { cn } from '@/lib/utils'
 import { useMonitorStatuses } from '../hooks/use-monitor-statuses'
 import type { MonitorBucket } from '../types'
 
+const healthyColor = 'bg-success/80'
 const colors = {
-  healthy: 'bg-success/80',
+  healthy: healthyColor,
   degraded: 'bg-warning/80',
   unhealthy: 'bg-destructive/80',
-  idle: 'bg-success/40',
+  idle: healthyColor,
   unknown: 'bg-muted-foreground/20',
   disabled: 'bg-muted-foreground/20',
 }

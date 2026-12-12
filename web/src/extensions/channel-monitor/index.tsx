@@ -262,7 +262,7 @@ export function ChannelMonitorPage() {
         description={
           hasIdlePeriods
             ? t(
-                'Light green indicates idle periods. Success rates use real requests only.'
+                'Idle periods also appear in green. Success rates use real requests only.'
               )
             : t('Real request observations. Unobserved periods remain unknown.')
         }

@@ -133,7 +133,7 @@ it('shows an unknown success rate for an unobserved period instead of implying s
   ).toBeVisible()
 })
 
-it('keeps idle periods distinct from failures when request counts are hidden', async () => {
+it('uses the normal green for idle periods and keeps idle and failure tooltips distinct when counts are hidden', async () => {
   const user = userEvent.setup()
   const start = new Date(2026, 10, 17, 12, 0).getTime() / 1000
   render(
@@ -146,13 +146,21 @@ it('keeps idle periods distinct from failures when request counts are hidden', a
           status: 'unhealthy',
           success_rate: 0,
         },
+        {
+          start: start + 3600,
+          end: start + 5400,
+          status: 'healthy',
+          success_rate: 100,
+        },
       ]}
     />
   )
   const idle = screen.getByRole('button', {
     name: '2026-11-17 12:00 · Idle period · Success rate: —',
   })
-  expect(idle).toHaveClass('bg-success/40')
+  const healthy = screen.getByRole('button', { name: /Operating normally/ })
+  expect(healthy).toHaveClass('bg-success/80')
+  expect(idle).toHaveClass('bg-success/80')
   await user.hover(idle)
   expect(
     await screen.findByText('2026-11-17 12:00 · Idle period · Success rate: —')

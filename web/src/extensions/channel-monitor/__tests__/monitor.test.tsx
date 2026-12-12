@@ -126,7 +126,7 @@ it('shows the idle legend and omits hidden request counts from the summary and d
     await screen.findByRole('button', { name: 'Details for Public group' })
   )
   const details = screen.getByRole('region', { name: 'Public group' })
-  expect(within(details).getByText('Idle period')).toBeVisible()
+  expect(within(details).getByText('≥80% / Idle period')).toBeVisible()
   expect(screen.queryByText('Recent sample')).toBeNull()
   expect(
     screen.getByText(

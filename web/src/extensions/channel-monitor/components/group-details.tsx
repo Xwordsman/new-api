@@ -324,12 +324,14 @@ export function GroupDetails(props: {
         </div>
         <div className='text-muted-foreground mt-3 flex flex-wrap gap-4 text-[10px]'>
           {[
-            { label: '≥80%', color: 'bg-success' },
+            {
+              label: group.timeline.some((period) => period.status === 'idle')
+                ? `≥80% / ${t('Idle period')}`
+                : '≥80%',
+              color: 'bg-success',
+            },
             { label: '60–80%', color: 'bg-warning' },
             { label: '<60%', color: 'bg-destructive' },
-            ...(group.timeline.some((period) => period.status === 'idle')
-              ? [{ label: t('Idle period'), color: 'bg-success/40' }]
-              : []),
             { label: t('Unobserved'), color: 'bg-muted-foreground/25' },
             {
               label: t('Active probe'),
