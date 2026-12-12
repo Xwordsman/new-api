@@ -239,6 +239,9 @@ func SyncOptions(frequency int) {
 }
 
 func validateOptionValue(key string, value string) error {
+	if key == "EventCenterSettings" {
+		return common.NewMessage("Use Event center to manage events")
+	}
 	if key == "RedemptionStoreSettings" {
 		return common.NewMessage("Use Redemption stores settings to configure external stores")
 	}

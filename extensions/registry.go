@@ -10,6 +10,7 @@ import (
 	"github.com/QuantumNous/new-api/extensions/concurrency"
 	documentation "github.com/QuantumNous/new-api/extensions/documentation"
 	"github.com/QuantumNous/new-api/extensions/emailtemplate"
+	"github.com/QuantumNous/new-api/extensions/events"
 	"github.com/QuantumNous/new-api/extensions/groupdisplay"
 	"github.com/QuantumNous/new-api/extensions/grouppricing"
 	"github.com/QuantumNous/new-api/extensions/invitation"
@@ -94,6 +95,7 @@ func RegisterRoutes(apiRouter *gin.RouterGroup) {
 	groupdisplay.RegisterRoutes(apiRouter)
 	grouppricing.RegisterRoutes(apiRouter)
 	redemptionshop.RegisterRoutes(apiRouter)
+	events.RegisterRoutes(apiRouter)
 	documentation.RegisterRoutes(apiRouter)
 	concurrency.RegisterRoutes(apiRouter)
 	emailtemplate.RegisterRoutes(apiRouter)

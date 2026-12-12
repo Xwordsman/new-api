@@ -25,6 +25,7 @@ const EXTENSION_NAV_ITEMS = [
     url: '/system-settings/oauth-rewards',
   },
   { titleKey: 'Redemption stores', url: '/system-settings/redemption-stores' },
+  { titleKey: 'Event center', url: '/system-settings/events' },
   { titleKey: 'Lucky draw', url: '/system-settings/lucky-draw' },
   {
     titleKey: 'Daily Check-in',

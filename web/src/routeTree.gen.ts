@@ -31,6 +31,8 @@ import { Route as AuthenticatedStudioRouteImport } from './routes/_authenticated
 import { Route as AuthenticatedSystemSettingsRouteRouteImport } from './routes/_authenticated/system-settings/route'
 import { Route as AboutIndexRouteImport } from './routes/about/index'
 import { Route as DocsIndexRouteImport } from './routes/docs/index'
+import { Route as EventsIndexRouteImport } from './routes/events/index'
+import { Route as EventsSlugRouteImport } from './routes/events/$slug'
 import { Route as OauthProviderRouteImport } from './routes/oauth/$provider'
 import { Route as PricingIndexRouteImport } from './routes/pricing/index'
 import { Route as RankingsIndexRouteImport } from './routes/rankings/index'
@@ -64,6 +66,7 @@ import { Route as AuthenticatedSystemSettingsCheckinRouteImport } from './routes
 import { Route as AuthenticatedSystemSettingsConcurrencyRouteImport } from './routes/_authenticated/system-settings/concurrency'
 import { Route as AuthenticatedSystemSettingsDocumentationRouteImport } from './routes/_authenticated/system-settings/documentation'
 import { Route as AuthenticatedSystemSettingsEmailTemplatesRouteImport } from './routes/_authenticated/system-settings/email-templates'
+import { Route as AuthenticatedSystemSettingsEventsRouteImport } from './routes/_authenticated/system-settings/events'
 import { Route as AuthenticatedSystemSettingsKeyPriceProtectionRouteImport } from './routes/_authenticated/system-settings/key-price-protection'
 import { Route as AuthenticatedSystemSettingsLeaderboardRouteImport } from './routes/_authenticated/system-settings/leaderboard'
 import { Route as AuthenticatedSystemSettingsLuckyDrawRouteImport } from './routes/_authenticated/system-settings/lucky-draw'
@@ -209,6 +212,16 @@ const AboutIndexRoute = AboutIndexRouteImport.update({
 const DocsIndexRoute = DocsIndexRouteImport.update({
   id: '/docs/',
   path: '/docs/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const EventsIndexRoute = EventsIndexRouteImport.update({
+  id: '/events/',
+  path: '/events/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const EventsSlugRoute = EventsSlugRouteImport.update({
+  id: '/events/$slug',
+  path: '/events/$slug',
   getParentRoute: () => rootRouteImport,
 } as any)
 const OauthProviderRoute = OauthProviderRouteImport.update({
@@ -400,6 +413,12 @@ const AuthenticatedSystemSettingsEmailTemplatesRoute =
   AuthenticatedSystemSettingsEmailTemplatesRouteImport.update({
     id: '/email-templates',
     path: '/email-templates',
+    getParentRoute: () => AuthenticatedSystemSettingsRouteRoute,
+  } as any)
+const AuthenticatedSystemSettingsEventsRoute =
+  AuthenticatedSystemSettingsEventsRouteImport.update({
+    id: '/events',
+    path: '/events',
     getParentRoute: () => AuthenticatedSystemSettingsRouteRoute,
   } as any)
 const AuthenticatedSystemSettingsKeyPriceProtectionRoute =
@@ -641,9 +660,11 @@ export interface FileRoutesByFullPath {
   '/503': typeof errors503Route
   '/chat2link': typeof AuthenticatedChat2linkRoute
   '/studio': typeof AuthenticatedStudioRoute
+  '/events/$slug': typeof EventsSlugRoute
   '/oauth/$provider': typeof OauthProviderRoute
   '/about/': typeof AboutIndexRoute
   '/docs/': typeof DocsIndexRoute
+  '/events/': typeof EventsIndexRoute
   '/pricing/': typeof PricingIndexRoute
   '/rankings/': typeof RankingsIndexRoute
   '/setup/': typeof SetupIndexRoute
@@ -658,6 +679,7 @@ export interface FileRoutesByFullPath {
   '/system-settings/concurrency': typeof AuthenticatedSystemSettingsConcurrencyRoute
   '/system-settings/documentation': typeof AuthenticatedSystemSettingsDocumentationRoute
   '/system-settings/email-templates': typeof AuthenticatedSystemSettingsEmailTemplatesRoute
+  '/system-settings/events': typeof AuthenticatedSystemSettingsEventsRoute
   '/system-settings/key-price-protection': typeof AuthenticatedSystemSettingsKeyPriceProtectionRoute
   '/system-settings/leaderboard': typeof AuthenticatedSystemSettingsLeaderboardRoute
   '/system-settings/lucky-draw': typeof AuthenticatedSystemSettingsLuckyDrawRoute
@@ -732,9 +754,11 @@ export interface FileRoutesByTo {
   '/503': typeof errors503Route
   '/chat2link': typeof AuthenticatedChat2linkRoute
   '/studio': typeof AuthenticatedStudioRoute
+  '/events/$slug': typeof EventsSlugRoute
   '/oauth/$provider': typeof OauthProviderRoute
   '/about': typeof AboutIndexRoute
   '/docs': typeof DocsIndexRoute
+  '/events': typeof EventsIndexRoute
   '/pricing': typeof PricingIndexRoute
   '/rankings': typeof RankingsIndexRoute
   '/setup': typeof SetupIndexRoute
@@ -749,6 +773,7 @@ export interface FileRoutesByTo {
   '/system-settings/concurrency': typeof AuthenticatedSystemSettingsConcurrencyRoute
   '/system-settings/documentation': typeof AuthenticatedSystemSettingsDocumentationRoute
   '/system-settings/email-templates': typeof AuthenticatedSystemSettingsEmailTemplatesRoute
+  '/system-settings/events': typeof AuthenticatedSystemSettingsEventsRoute
   '/system-settings/key-price-protection': typeof AuthenticatedSystemSettingsKeyPriceProtectionRoute
   '/system-settings/leaderboard': typeof AuthenticatedSystemSettingsLeaderboardRoute
   '/system-settings/lucky-draw': typeof AuthenticatedSystemSettingsLuckyDrawRoute
@@ -827,9 +852,11 @@ export interface FileRoutesById {
   '/(errors)/503': typeof errors503Route
   '/_authenticated/chat2link': typeof AuthenticatedChat2linkRoute
   '/_authenticated/studio': typeof AuthenticatedStudioRoute
+  '/events/$slug': typeof EventsSlugRoute
   '/oauth/$provider': typeof OauthProviderRoute
   '/about/': typeof AboutIndexRoute
   '/docs/': typeof DocsIndexRoute
+  '/events/': typeof EventsIndexRoute
   '/pricing/': typeof PricingIndexRoute
   '/rankings/': typeof RankingsIndexRoute
   '/setup/': typeof SetupIndexRoute
@@ -844,6 +871,7 @@ export interface FileRoutesById {
   '/_authenticated/system-settings/concurrency': typeof AuthenticatedSystemSettingsConcurrencyRoute
   '/_authenticated/system-settings/documentation': typeof AuthenticatedSystemSettingsDocumentationRoute
   '/_authenticated/system-settings/email-templates': typeof AuthenticatedSystemSettingsEmailTemplatesRoute
+  '/_authenticated/system-settings/events': typeof AuthenticatedSystemSettingsEventsRoute
   '/_authenticated/system-settings/key-price-protection': typeof AuthenticatedSystemSettingsKeyPriceProtectionRoute
   '/_authenticated/system-settings/leaderboard': typeof AuthenticatedSystemSettingsLeaderboardRoute
   '/_authenticated/system-settings/lucky-draw': typeof AuthenticatedSystemSettingsLuckyDrawRoute
@@ -921,9 +949,11 @@ export interface FileRouteTypes {
     | '/503'
     | '/chat2link'
     | '/studio'
+    | '/events/$slug'
     | '/oauth/$provider'
     | '/about/'
     | '/docs/'
+    | '/events/'
     | '/pricing/'
     | '/rankings/'
     | '/setup/'
@@ -938,6 +968,7 @@ export interface FileRouteTypes {
     | '/system-settings/concurrency'
     | '/system-settings/documentation'
     | '/system-settings/email-templates'
+    | '/system-settings/events'
     | '/system-settings/key-price-protection'
     | '/system-settings/leaderboard'
     | '/system-settings/lucky-draw'
@@ -1012,9 +1043,11 @@ export interface FileRouteTypes {
     | '/503'
     | '/chat2link'
     | '/studio'
+    | '/events/$slug'
     | '/oauth/$provider'
     | '/about'
     | '/docs'
+    | '/events'
     | '/pricing'
     | '/rankings'
     | '/setup'
@@ -1029,6 +1062,7 @@ export interface FileRouteTypes {
     | '/system-settings/concurrency'
     | '/system-settings/documentation'
     | '/system-settings/email-templates'
+    | '/system-settings/events'
     | '/system-settings/key-price-protection'
     | '/system-settings/leaderboard'
     | '/system-settings/lucky-draw'
@@ -1106,9 +1140,11 @@ export interface FileRouteTypes {
     | '/(errors)/503'
     | '/_authenticated/chat2link'
     | '/_authenticated/studio'
+    | '/events/$slug'
     | '/oauth/$provider'
     | '/about/'
     | '/docs/'
+    | '/events/'
     | '/pricing/'
     | '/rankings/'
     | '/setup/'
@@ -1123,6 +1159,7 @@ export interface FileRouteTypes {
     | '/_authenticated/system-settings/concurrency'
     | '/_authenticated/system-settings/documentation'
     | '/_authenticated/system-settings/email-templates'
+    | '/_authenticated/system-settings/events'
     | '/_authenticated/system-settings/key-price-protection'
     | '/_authenticated/system-settings/leaderboard'
     | '/_authenticated/system-settings/lucky-draw'
@@ -1191,9 +1228,11 @@ export interface RootRouteChildren {
   errors404Route: typeof errors404Route
   errors500Route: typeof errors500Route
   errors503Route: typeof errors503Route
+  EventsSlugRoute: typeof EventsSlugRoute
   OauthProviderRoute: typeof OauthProviderRoute
   AboutIndexRoute: typeof AboutIndexRoute
   DocsIndexRoute: typeof DocsIndexRoute
+  EventsIndexRoute: typeof EventsIndexRoute
   PricingIndexRoute: typeof PricingIndexRoute
   RankingsIndexRoute: typeof RankingsIndexRoute
   SetupIndexRoute: typeof SetupIndexRoute
@@ -1355,6 +1394,20 @@ declare module '@tanstack/react-router' {
       path: '/docs'
       fullPath: '/docs/'
       preLoaderRoute: typeof DocsIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/events/': {
+      id: '/events/'
+      path: '/events'
+      fullPath: '/events/'
+      preLoaderRoute: typeof EventsIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/events/$slug': {
+      id: '/events/$slug'
+      path: '/events/$slug'
+      fullPath: '/events/$slug'
+      preLoaderRoute: typeof EventsSlugRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/oauth/$provider': {
@@ -1586,6 +1639,13 @@ declare module '@tanstack/react-router' {
       path: '/email-templates'
       fullPath: '/system-settings/email-templates'
       preLoaderRoute: typeof AuthenticatedSystemSettingsEmailTemplatesRouteImport
+      parentRoute: typeof AuthenticatedSystemSettingsRouteRoute
+    }
+    '/_authenticated/system-settings/events': {
+      id: '/_authenticated/system-settings/events'
+      path: '/events'
+      fullPath: '/system-settings/events'
+      preLoaderRoute: typeof AuthenticatedSystemSettingsEventsRouteImport
       parentRoute: typeof AuthenticatedSystemSettingsRouteRoute
     }
     '/_authenticated/system-settings/key-price-protection': {
@@ -1883,6 +1943,7 @@ interface AuthenticatedSystemSettingsRouteRouteChildren {
   AuthenticatedSystemSettingsConcurrencyRoute: typeof AuthenticatedSystemSettingsConcurrencyRoute
   AuthenticatedSystemSettingsDocumentationRoute: typeof AuthenticatedSystemSettingsDocumentationRoute
   AuthenticatedSystemSettingsEmailTemplatesRoute: typeof AuthenticatedSystemSettingsEmailTemplatesRoute
+  AuthenticatedSystemSettingsEventsRoute: typeof AuthenticatedSystemSettingsEventsRoute
   AuthenticatedSystemSettingsKeyPriceProtectionRoute: typeof AuthenticatedSystemSettingsKeyPriceProtectionRoute
   AuthenticatedSystemSettingsLeaderboardRoute: typeof AuthenticatedSystemSettingsLeaderboardRoute
   AuthenticatedSystemSettingsLuckyDrawRoute: typeof AuthenticatedSystemSettingsLuckyDrawRoute
@@ -1927,6 +1988,8 @@ const AuthenticatedSystemSettingsRouteRouteChildren: AuthenticatedSystemSettings
       AuthenticatedSystemSettingsDocumentationRoute,
     AuthenticatedSystemSettingsEmailTemplatesRoute:
       AuthenticatedSystemSettingsEmailTemplatesRoute,
+    AuthenticatedSystemSettingsEventsRoute:
+      AuthenticatedSystemSettingsEventsRoute,
     AuthenticatedSystemSettingsKeyPriceProtectionRoute:
       AuthenticatedSystemSettingsKeyPriceProtectionRoute,
     AuthenticatedSystemSettingsLeaderboardRoute:
@@ -2078,9 +2141,11 @@ const rootRouteChildren: RootRouteChildren = {
   errors404Route: errors404Route,
   errors500Route: errors500Route,
   errors503Route: errors503Route,
+  EventsSlugRoute: EventsSlugRoute,
   OauthProviderRoute: OauthProviderRoute,
   AboutIndexRoute: AboutIndexRoute,
   DocsIndexRoute: DocsIndexRoute,
+  EventsIndexRoute: EventsIndexRoute,
   PricingIndexRoute: PricingIndexRoute,
   RankingsIndexRoute: RankingsIndexRoute,
   SetupIndexRoute: SetupIndexRoute,

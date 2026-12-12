@@ -20,6 +20,7 @@ import { LanguageSwitcher } from '@/components/language-switcher'
 import { ProfileDropdown } from '@/components/profile-dropdown'
 import { Search } from '@/components/search'
 import { ThemeSwitch } from '@/components/theme-switch'
+import { EventLink } from '@/extensions/events/event-link'
 import { TicketNotificationPopover } from '@/extensions/tickets/notifications'
 import { useNotifications } from '@/hooks/use-notifications'
 import { useTopNavLinks } from '@/hooks/use-top-nav-links'
@@ -129,6 +130,7 @@ export function AppHeader({
 
       {rightContent ?? (
         <div className='ms-auto flex min-w-0 items-center gap-0 sm:shrink-0 sm:gap-2 max-[360px]:[&>button]:max-w-8'>
+          {showTopNav && <EventLink compact />}
           <HeaderBalance />
           {showSearch && <Search />}
           <LanguageSwitcher />
