@@ -365,7 +365,7 @@ func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, billing
 	}
 	// Capture request facts required by any frozen retry price. Never reload
 	// live expressions after a request has started.
-	needsBody, needsImageCount := false, false
+	needsBody, needsImageCount, needsServiceTier := false, false, false
 	expressions := []string{defaultExpr}
 	for _, expression := range groupExpressions {
 		expressions = append(expressions, expression)
@@ -375,6 +375,7 @@ func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, billing
 		allFixedPricing = allFixedPricing && billingexpr.UsesFixedPricing(expression)
 		vars := billingexpr.UsedVars(expression)
 		needsBody = needsBody || vars["param"]
+		needsServiceTier = needsServiceTier || vars["serviceTier"]
 		needsImageCount = needsImageCount || vars["image_count"]
 		if vars["u"] {
 			return hosttypes.PriceData{}, errors.New(i18n.T(c, i18n.MsgRelayTaskUsagePriceUnsupported, map[string]any{"Model": billingModelName}))
@@ -414,6 +415,9 @@ func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, billing
 	requestInput, err := ResolveIncomingBillingExprRequestInput(c, info, needsBody)
 	if err != nil {
 		return hosttypes.PriceData{}, err
+	}
+	if needsServiceTier && requestInput.ServiceTier == "" {
+		requestInput.ServiceTier = requestedServiceTier(info.Request)
 	}
 	if needsImageCount {
 		requestInput, err = ResolveImageBillingRequestInput(c, info, requestInput)

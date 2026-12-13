@@ -277,6 +277,24 @@ func PrepareTieredBillingForSelectedGroup(c *gin.Context, relayInfo *relaycommon
 	return nil
 }
 
+// An upstream may silently serve a lower tier or upgrade an ordinary request.
+// Charge at most the requested tier, and only for confirmed acceleration.
+func confirmedServiceTier(requested, returned string) string {
+	switch requested {
+	case "fast", "priority", "ultrafast":
+		switch returned {
+		case "fast", "priority":
+			if requested == "ultrafast" {
+				return returned
+			}
+			return requested
+		case "ultrafast":
+			return requested
+		}
+	}
+	return ""
+}
+
 // TryTieredSettle checks if the request uses tiered_expr billing and, if so,
 // computes the actual quota using the captured BillingSnapshot. Returns:
 //   - ok=true, quota, result  when tiered billing applies
@@ -290,6 +308,7 @@ func TryTieredSettle(relayInfo *relaycommon.RelayInfo, params billingexpr.TokenP
 	requestInput := billingexpr.RequestInput{}
 	if relayInfo.BillingRequestInput != nil {
 		requestInput = *relayInfo.BillingRequestInput
+		requestInput.ServiceTier = confirmedServiceTier(requestInput.ServiceTier, relayInfo.ResponseServiceTier)
 	}
 	if relayInfo.BillingImageCount != nil {
 		requestInput.ImageCount = relayInfo.BillingImageCount

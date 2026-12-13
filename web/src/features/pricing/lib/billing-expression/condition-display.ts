@@ -166,6 +166,20 @@ function describeBillingCondition(
       timezone: '',
     }
   }
+  if (
+    node.kind === 'binary' &&
+    node.operator === '==' &&
+    node.left.kind === 'call' &&
+    node.left.name === 'serviceTier' &&
+    node.right.kind === 'literal' &&
+    typeof node.right.value === 'string'
+  ) {
+    return {
+      text: `service_tier = ${node.right.value}`,
+      kind: 'combined',
+      timezone: '',
+    }
+  }
   const single = timeComparison(node)
   if (single) return describeTimeRange([single], t, locale)
   if (node.kind !== 'binary' || !['&&', '||'].includes(node.operator)) {

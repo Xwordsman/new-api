@@ -197,6 +197,7 @@ type RelayInfo struct {
 	// and again before settlement. Non-nil only when billing mode is "tiered_expr".
 	TieredBillingSnapshot *billingexpr.BillingSnapshot
 	BillingRequestInput   *billingexpr.RequestInput
+	ResponseServiceTier   string
 	BillingImageCount     *int
 	// ImageRequestCount is the effective quantity sent on the current attempt;
 	// ImageQuotaBeforeGroup is the frozen legacy estimate before request ratios.
@@ -286,8 +287,27 @@ func (info *RelayInfo) RequestedImageCount() int {
 	return 1
 }
 
+// ObserveResponseServiceTier reads only the upstream envelope. Responses
+// streams supply the terminal event, while chat may omit it on usage chunks.
+func (info *RelayInfo) ObserveResponseServiceTier(raw []byte, path string) {
+	if info == nil || info.BillingRequestInput == nil || info.BillingRequestInput.ServiceTier == "" {
+		return
+	}
+	value := ojson.GetBytes(raw, path)
+	if !value.Exists() {
+		return
+	}
+	switch value.String() {
+	case "fast", "priority", "ultrafast", "default", "auto", "flex":
+		info.ResponseServiceTier = value.String()
+	default:
+		info.ResponseServiceTier = ""
+	}
+}
+
 func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 	info.ResponseModel = nil
+	info.ResponseServiceTier = ""
 	info.FinalRequestRelayFormat = ""
 	info.RequestConversionChain = nil
 	info.InitRequestConversionChain()

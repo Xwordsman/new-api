@@ -31,6 +31,10 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 		Model:       claudeRequest.Model,
 		Temperature: claudeRequest.Temperature,
 	}
+	switch claudeRequest.ServiceTier {
+	case "fast", "priority", "ultrafast":
+		openAIRequest.ServiceTier, _ = kitutil.Marshal(claudeRequest.ServiceTier)
+	}
 	if claudeRequest.MaxTokens != nil {
 		openAIRequest.MaxTokens = kitutil.GetPointer(*claudeRequest.MaxTokens)
 	}

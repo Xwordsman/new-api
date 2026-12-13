@@ -434,6 +434,15 @@ class BillingRuntime {
         this.matchedTier = name
         return { value }
       }
+      case 'serviceTier': {
+        const tier = readRequestPath(this.context.request?.body, 'service_tier')
+        return {
+          value:
+            tier === 'fast' || tier === 'priority' || tier === 'ultrafast'
+              ? tier
+              : '',
+        }
+      }
       case 'param': {
         const path = this.string(args[0])
         if (!this.context.request) {

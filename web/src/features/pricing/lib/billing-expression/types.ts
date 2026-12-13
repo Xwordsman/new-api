@@ -45,6 +45,7 @@ export const BILLING_FUNCTIONS: Readonly<Record<string, number>> = {
   tier: 2,
   fixed: 1,
   param: 1,
+  serviceTier: 0,
   header: 1,
   has: 2,
   u: 1,

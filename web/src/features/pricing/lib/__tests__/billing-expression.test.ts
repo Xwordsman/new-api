@@ -177,6 +177,33 @@ export const deepSeekExpression = `${peakCondition} ? tier("peak", p * 3 + cr * 
 afterEach(() => vi.useRealTimers())
 
 describe('local billing expression evaluation', () => {
+  test('keeps service tier multipliers separate from context prices and previews the requested tier', () => {
+    const base = 'len <= 272000 ? tier("short", p * 2) : tier("long", p * 4)'
+    const rules =
+      '((serviceTier() == "fast" || serviceTier() == "priority") ? 2 : 1) * (serviceTier() == "ultrafast" ? 6 : 1)'
+    const expression = combineBillingExpr(base, rules)
+    expect(splitBillingExprAndRequestRules(expression)).toEqual({
+      billingExpr: base,
+      requestRuleExpr: rules,
+    })
+    expect(
+      evaluateBillingExpression(expression, { tokens: { p: 10, len: 10 } })
+    ).toMatchObject({ status: 'success', cost: 20 })
+    for (const [tier, cost] of [
+      ['default', 20],
+      ['fast', 40],
+      ['priority', 40],
+      ['ultrafast', 120],
+    ] as const) {
+      expect(
+        evaluateBillingExpression(expression, {
+          tokens: { p: 10, len: 10 },
+          request: { body: { service_tier: tier } },
+        })
+      ).toMatchObject({ status: 'success', cost, matchedTier: 'short' })
+    }
+  })
+
   test('evaluates request prices without token inputs and retains an explicit zero price', () => {
     expect(
       evaluateBillingExpression('tier("request", fixed(0.01))')
@@ -218,6 +245,7 @@ describe('local billing expression evaluation', () => {
     ['zhTW', 'weekday("UTC") == 1', '週一 (UTC)'],
     ['zhCN', 'len > 32000', 'Full input length > 32,000'],
     ['zhTW', 'len > 32000', 'Full input length > 32,000'],
+    ['zhCN', 'serviceTier() == "ultrafast"', 'service_tier = ultrafast'],
   ])(
     'formats %s condition %s without falling back to source',
     async (language, source, expected) => {

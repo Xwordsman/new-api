@@ -101,9 +101,39 @@ func readIncomingBillingExprBody(c *gin.Context) ([]byte, error) {
 	return storage.Bytes()
 }
 
+// Use the decoded request so tier-only pricing doesn't retain large request
+// bodies, and duplicate fields resolve the same way as in the forwarded DTO.
+func requestedServiceTier(request dto.Request) string {
+	var tier string
+	switch req := request.(type) {
+	case *dto.GeneralOpenAIRequest:
+		if req != nil && len(req.ServiceTier) > 0 {
+			_ = common.Unmarshal(req.ServiceTier, &tier)
+		}
+	case *dto.OpenAIResponsesRequest:
+		if req != nil {
+			tier = req.ServiceTier
+		}
+	case *dto.OpenAIResponsesCompactionRequest:
+		if req != nil {
+			tier = req.ServiceTier
+		}
+	case *dto.ClaudeRequest:
+		if req != nil {
+			tier = req.ServiceTier
+		}
+	}
+	switch tier {
+	case "fast", "priority", "ultrafast":
+		return tier
+	}
+	return ""
+}
+
 func cloneRequestInput(src billingexpr.RequestInput) billingexpr.RequestInput {
 	input := billingexpr.RequestInput{
-		Headers: cloneStringMap(src.Headers),
+		Headers:     cloneStringMap(src.Headers),
+		ServiceTier: src.ServiceTier,
 	}
 	if src.ImageCount != nil {
 		count := *src.ImageCount

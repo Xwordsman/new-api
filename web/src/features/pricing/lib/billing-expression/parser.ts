@@ -401,8 +401,9 @@ function checkExpressionTypes(ast: ExpressionNode): void {
       if (['param', 'header', 'u', ...TIME_FUNCTIONS].includes(node.name)) {
         requireType(node.args[0], 'string')
       }
-      if (node.name === 'header') result = 'string'
-      else if (node.name === 'has') {
+      if (node.name === 'header' || node.name === 'serviceTier') {
+        result = 'string'
+      } else if (node.name === 'has') {
         requireType(node.args[1], 'string')
         result = 'boolean'
       } else if (node.name === 'tier') {
@@ -506,7 +507,7 @@ export function compileBillingExpression(source: string): CompilationResult {
       const calls = expressionDependencies(node.condition).functions
       if (
         ![...calls].some((name) =>
-          ['param', 'header', ...TIME_FUNCTIONS].includes(name)
+          ['param', 'header', 'serviceTier', ...TIME_FUNCTIONS].includes(name)
         )
       ) {
         return

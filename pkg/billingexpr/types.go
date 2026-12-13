@@ -11,6 +11,9 @@ type RequestInput struct {
 	Headers map[string]string
 	Body    []byte
 	Usage   map[string]any
+	// ServiceTier is the requested tier for estimates and the confirmed,
+	// request-capped tier for settlement. param() always sees the original body.
+	ServiceTier string
 	// ImageCount is a validated billing quantity, separate from the frozen
 	// request's n. Settlement can replace it with the actual returned count.
 	ImageCount *int

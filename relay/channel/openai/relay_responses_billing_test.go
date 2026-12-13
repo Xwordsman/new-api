@@ -16,11 +16,15 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
+	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -219,6 +223,116 @@ func TestOaiResponsesStreamHandlerCompletionLifecycle(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestServiceTierReservationAndSettlement(t *testing.T) {
+	saved := map[string]string{}
+	require.NoError(t, config.GlobalConfig.SaveToDB(func(key, value string) error {
+		saved[key] = value
+		return nil
+	}))
+	t.Cleanup(func() { require.NoError(t, config.GlobalConfig.LoadFromDB(saved)) })
+	const name = "gpt-tier-test"
+	const expr = `(len <= 272000 ? tier("short", p * 2) : tier("long", p * 4)) * ((serviceTier() == "fast" || serviceTier() == "priority") ? 2 : 1) * (serviceTier() == "ultrafast" ? 6 : 1)`
+	prices, err := common.Marshal(map[string]string{name: expr})
+	require.NoError(t, err)
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+		"billing_setting.billing_mode": `{"gpt-tier-test":"tiered_expr"}`,
+		"billing_setting.billing_expr": string(prices),
+	}))
+	for _, tc := range []struct {
+		name, requested, returned string
+		reserve, multiplier       int
+		stream                    bool
+	}{
+		{"default request upgraded", "", "priority", 100, 1, false},
+		{"fast alias", "fast", "priority", 200, 2, true},
+		{"priority capped", "priority", "ultrafast", 200, 2, false},
+		{"ultrafast", "ultrafast", "ultrafast", 600, 6, true},
+		{"downgraded", "ultrafast", "priority", 600, 2, false},
+		{"standard", "fast", "default", 200, 1, true},
+		{"automatic", "priority", "auto", 200, 1, false},
+		{"missing after retry", "ultrafast", "", 600, 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+			ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+			info := &relaycommon.RelayInfo{OriginModelName: name, UsingGroup: "default", UserGroup: "default",
+				Request: &dto.OpenAIResponsesRequest{Model: name, ServiceTier: tc.requested}}
+			if tc.stream {
+				raw, err := common.Marshal(tc.requested)
+				require.NoError(t, err)
+				chat := &dto.GeneralOpenAIRequest{Model: name, ServiceTier: raw, Messages: []dto.Message{{Role: "user", Content: "ok"}}}
+				converted, err := relayconvert.ChatCompletionsRequestToResponsesRequest(chat)
+				require.NoError(t, err)
+				assert.Equal(t, tc.requested, converted.ServiceTier)
+				info.Request = chat
+			}
+			price, err := helper.ModelPriceHelper(ctx, info, 100, &types.TokenCountMeta{})
+			require.NoError(t, err)
+			assert.Equal(t, tc.reserve, price.QuotaToPreConsume)
+			info.ResponseServiceTier = "ultrafast"
+			info.InitChannelMeta(ctx)
+			body := map[string]any{"metadata": map[string]string{"service_tier": "ultrafast"}}
+			if tc.returned != "" {
+				body["service_tier"] = tc.returned
+			}
+			if tc.stream {
+				acc := service.NewResponsesUsageAccumulator(info)
+				acc.Observe(&dto.ResponsesStreamResponse{Type: "response.created", Response: &dto.OpenAIResponsesResponse{}}, []byte(`{"response":{"service_tier":"ultrafast"}}`))
+				frame, err := common.Marshal(map[string]any{"type": "response.completed", "response": body})
+				require.NoError(t, err)
+				acc.Observe(&dto.ResponsesStreamResponse{Type: "response.completed", Response: &dto.OpenAIResponsesResponse{}}, frame)
+			} else {
+				payload, err := common.Marshal(body)
+				require.NoError(t, err)
+				_, apiErr := OaiResponsesHandler(ctx, info, &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(bytes.NewReader(payload))})
+				require.Nil(t, apiErr)
+			}
+			for length, base := range map[int]int{272000: 272000, 272001: 544002} {
+				ok, quota, result := service.TryTieredSettle(info, billingexpr.TokenParams{P: float64(length), Len: float64(length)})
+				require.True(t, ok)
+				require.NotNil(t, result)
+				assert.Equal(t, base*tc.multiplier, quota)
+				require.Len(t, result.RequestRules, 2)
+				assert.Equal(t, tc.multiplier == 2, result.RequestRules[0].Matched)
+				assert.Equal(t, tc.multiplier == 6, result.RequestRules[1].Matched)
+				assert.Equal(t, tc.requested, info.BillingRequestInput.ServiceTier)
+			}
+		})
+	}
+}
+
+func TestChatStreamServiceTierUsesLastReportedTier(t *testing.T) {
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 10
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	info := &relaycommon.RelayInfo{
+		ChannelMeta:         &relaycommon.ChannelMeta{UpstreamModelName: "gpt-tier-test"},
+		RelayFormat:         types.RelayFormatOpenAI,
+		DisablePing:         true,
+		BillingRequestInput: &billingexpr.RequestInput{ServiceTier: "ultrafast"},
+	}
+	stream := `data: {"service_tier":"ultrafast","choices":[{"index":0,"delta":{"role":"assistant"}}]}
+
+data: {"service_tier":"priority","choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}
+
+data: {"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":1,"total_tokens":6}}
+
+data: [DONE]
+
+`
+	usage, apiErr := OaiStreamHandler(ctx, info, &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body:       io.NopCloser(strings.NewReader(stream)),
+	})
+	require.Nil(t, apiErr)
+	require.NotNil(t, usage)
+	assert.Equal(t, 6, usage.TotalTokens)
+	assert.Equal(t, "priority", info.ResponseServiceTier)
 }
 
 func TestOaiResponsesHandlerCountsOutputCallsNotDeclarations(t *testing.T) {
