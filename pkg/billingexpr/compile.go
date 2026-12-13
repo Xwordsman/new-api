@@ -102,7 +102,7 @@ func usesRequestProbe(node ast.Node) bool {
 			return false
 		}
 		switch identifier.Value {
-		case "param", "serviceTier", "header", "hour", "minute", "weekday", "month", "day":
+		case "param", "serviceTier", "claudeSpeed", "header", "hour", "minute", "weekday", "month", "day":
 			return true
 		default:
 			return false
@@ -146,6 +146,7 @@ var compileEnvPrototypeV1 = map[string]any{
 	"header":      func(string) string { return "" },
 	"param":       func(string) any { return nil },
 	"serviceTier": func() string { return "" },
+	"claudeSpeed": func() string { return "" },
 	"u":           func(string) any { return nil },
 	"has":         func(any, string) bool { return false },
 	"hour":        func(string) int { return 0 },

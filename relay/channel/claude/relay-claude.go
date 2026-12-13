@@ -86,6 +86,23 @@ func FormatClaudeResponseInfo(claudeResponse *dto.ClaudeResponse, oaiResponse *d
 	return relayconvert.FormatClaudeResponseInfo(claudeResponse, oaiResponse, claudeInfo)
 }
 
+// A message_delta may report only output tokens. Keep the start speed unless
+// the upstream explicitly supplies a new one for this message.
+func observeClaudeStreamSpeed(info *relaycommon.RelayInfo, response *dto.ClaudeResponse) {
+	var usage *dto.ClaudeUsage
+	switch response.Type {
+	case "message_start":
+		if response.Message != nil {
+			usage = response.Message.Usage
+		}
+	case "message_delta":
+		usage = response.Usage
+	}
+	if usage != nil && len(usage.Speed) > 0 {
+		info.ResponseClaudeSpeed = relaycommon.ClaudeSpeed(usage.Speed)
+	}
+}
+
 func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo, data string) *types.NewAPIError {
 	var claudeResponse dto.ClaudeResponse
 	err := common.UnmarshalJsonStr(data, &claudeResponse)
@@ -96,6 +113,7 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 	if claudeError := claudeResponse.GetClaudeError(); claudeError != nil && claudeError.Type != "" {
 		return types.WithClaudeError(*claudeError, http.StatusInternalServerError)
 	}
+	observeClaudeStreamSpeed(info, &claudeResponse)
 	if claudeResponse.Type == "message_start" && claudeResponse.Message != nil {
 		info.ObserveResponseModel(claudeResponse.Message.Model)
 	}
@@ -370,6 +388,7 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		claudeInfo.Usage = &dto.Usage{}
 	}
 	if claudeResponse.Usage != nil {
+		info.ResponseClaudeSpeed = relaycommon.ClaudeSpeed(claudeResponse.Usage.Speed)
 		claudeInfo.Usage.PromptTokens = claudeResponse.Usage.InputTokens
 		claudeInfo.Usage.CompletionTokens = claudeResponse.Usage.OutputTokens
 		claudeInfo.Usage.TotalTokens = claudeResponse.Usage.InputTokens + claudeResponse.Usage.OutputTokens

@@ -14,6 +14,8 @@ type RequestInput struct {
 	// ServiceTier is the requested tier for estimates and the confirmed,
 	// request-capped tier for settlement. param() always sees the original body.
 	ServiceTier string
+	// ClaudeSpeed is fast only when requested and, at settlement, confirmed by usage.speed.
+	ClaudeSpeed string
 	// ImageCount is a validated billing quantity, separate from the frozen
 	// request's n. Settlement can replace it with the actual returned count.
 	ImageCount *int

@@ -2,6 +2,7 @@ package claude
 
 import (
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -9,11 +10,16 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/billing_setting"
+	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/tokenkit"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -22,6 +28,114 @@ import (
 
 func commonPointer[T any](value T) *T {
 	return &value
+}
+
+func TestClaudeSpeedReservationAndSettlement(t *testing.T) {
+	saved := map[string]string{}
+	require.NoError(t, config.GlobalConfig.SaveToDB(func(key, value string) error {
+		saved[key] = value
+		return nil
+	}))
+	t.Cleanup(func() { require.NoError(t, config.GlobalConfig.LoadFromDB(saved)) })
+	const factor = ` * (claudeSpeed() == "fast" ? 2 : 1)`
+	prices := map[string]string{
+		"claude-fable-5-2": `(tier("Standard", p * 8 + c * 40 + cc * 10 + cc1h * 16 + cr * 0.2))` + factor,
+		"claude-opus-5-5":  `(tier("Standard", p * 4 + c * 20 + cc * 5 + cc1h * 8 + cr * 0.2))` + factor,
+		"claude-opus-5":    `(tier("Standard", p * 5 + c * 25 + cc * 6.25 + cc1h * 10 + cr * 0.5))` + factor,
+	}
+	modes := map[string]string{}
+	for name, expression := range prices {
+		require.NoError(t, billing_setting.SmokeTestExpr(expression))
+		modes[name] = "tiered_expr"
+	}
+	modeJSON, err := common.Marshal(modes)
+	require.NoError(t, err)
+	priceJSON, err := common.Marshal(prices)
+	require.NoError(t, err)
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+		"billing_setting.billing_mode": string(modeJSON),
+		"billing_setting.billing_expr": string(priceJSON),
+	}))
+	const usage = `"input_tokens":100,"output_tokens":20,"cache_read_input_tokens":1000,"cache_creation_input_tokens":60,"cache_creation":{"ephemeral_5m_input_tokens":40,"ephemeral_1h_input_tokens":20}`
+	for _, tc := range []struct {
+		name, model, requested, start, delta, returned string
+		reserve, quota                                 int
+		stream, fast                                   bool
+	}{
+		{"fast message", "claude-fable-5-2", "fast", "fast", "", "fast", 800, 2520, false, true},
+		{"no request upgraded", "claude-fable-5-2", "", "fast", "", "fast", 400, 1260, false, false},
+		{"speed only on start", "claude-opus-5-5", "fast", "fast", "", "fast", 400, 1360, true, true},
+		{"downgraded on delta", "claude-opus-5-5", "fast", "fast", "standard", "standard", 400, 680, true, false},
+		{"speed only on delta", "claude-opus-5", "fast", "", "fast", "fast", 500, 1950, true, true},
+		{"missing after retry", "claude-opus-5", "fast", "", "", "", 500, 975, true, false},
+		{"standard", "claude-opus-5", "fast", "standard", "", "standard", 500, 975, false, false},
+		{"unknown speed", "claude-opus-5", "ultrafast", "fast", "", "fast", 250, 975, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+			ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			req := &dto.ClaudeRequest{Model: tc.model, ServiceTier: "fast"}
+			if tc.requested != "" {
+				req.Speed, err = common.Marshal(tc.requested)
+				require.NoError(t, err)
+			}
+			info := &relaycommon.RelayInfo{OriginModelName: tc.model, Request: req, RelayFormat: types.RelayFormatClaude, UsingGroup: "default", UserGroup: "default"}
+			price, err := helper.ModelPriceHelper(ctx, info, 100, &types.TokenCountMeta{})
+			require.NoError(t, err)
+			assert.Equal(t, tc.reserve, price.QuotaToPreConsume)
+			info.ResponseClaudeSpeed = "fast"
+			info.InitChannelMeta(ctx)
+			info.UpstreamModelName = tc.model
+			info.ChannelOtherSettings.AllowSpeed = true
+			header := http.Header{}
+			ctx.Request.Header.Set("anthropic-beta", "other-beta")
+			require.NoError(t, (&Adaptor{}).SetupRequestHeader(ctx, &header, info))
+			wantBeta := "other-beta"
+			if tc.model == "claude-opus-5" && tc.requested == "fast" {
+				wantBeta += ",fast-mode-2026-02-01"
+			}
+			assert.Equal(t, wantBeta, header.Get("anthropic-beta"))
+			ctx.Request.Header.Set("anthropic-beta", wantBeta)
+			require.NoError(t, (&Adaptor{}).SetupRequestHeader(ctx, &header, info))
+			assert.Equal(t, wantBeta, header.Get("anthropic-beta"))
+
+			startUsage := usage
+			if tc.start != "" {
+				startUsage += fmt.Sprintf(`,"speed":%q`, tc.start)
+			}
+			message := fmt.Sprintf(`{"type":"message","model":%q,"metadata":{"speed":"fast"},"usage":{%s}}`, tc.model, startUsage)
+			var actual *dto.Usage
+			if tc.stream {
+				state := &ClaudeResponseInfo{Usage: &dto.Usage{}}
+				require.Nil(t, HandleStreamResponseData(ctx, info, state, `{"type":"message_start","message":`+message+`}`))
+				delta := `"output_tokens":20`
+				if tc.delta != "" {
+					delta += fmt.Sprintf(`,"speed":%q`, tc.delta)
+				}
+				require.Nil(t, HandleStreamResponseData(ctx, info, state, `{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{`+delta+`}}`))
+				HandleStreamFinalResponse(ctx, info, state)
+				actual = state.Usage
+			} else {
+				var apiErr *types.NewAPIError
+				actual, apiErr = ClaudeHandler(ctx, &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(message))}, info)
+				require.Nil(t, apiErr)
+			}
+			params := service.BuildTieredTokenParams(actual, true, billingexpr.UsedVars(prices[tc.model]))
+			assert.Equal(t, 1160.0, params.Len)
+			ok, quota, result := service.TryTieredSettle(info, params)
+			require.True(t, ok)
+			require.NotNil(t, result)
+			assert.Equal(t, tc.quota, quota)
+			require.Len(t, result.RequestRules, 1)
+			assert.Equal(t, tc.fast, result.RequestRules[0].Matched)
+			assert.Equal(t, 2.0, result.RequestRules[0].Multiplier)
+			other := model.NewLogOther()
+			service.InjectTieredBillingInfo(other, info, result)
+			admin := other.Snapshot()["admin_info"].(map[string]any)
+			assert.Equal(t, tc.returned, admin["returned_claude_speed"])
+			assert.Equal(t, tc.requested == "fast", admin["requested_claude_speed"] == "fast")
+		})
+	}
 }
 
 func TestClaudeStreamFinalUsageEstimatesOnlyUncountedUsage(t *testing.T) {

@@ -434,6 +434,10 @@ class BillingRuntime {
         this.matchedTier = name
         return { value }
       }
+      case 'claudeSpeed': {
+        const speed = readRequestPath(this.context.request?.body, 'speed')
+        return { value: speed === 'fast' ? 'fast' : 'standard' }
+      }
       case 'serviceTier': {
         const tier = readRequestPath(this.context.request?.body, 'service_tier')
         return {

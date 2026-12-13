@@ -122,6 +122,10 @@ func (a *Adaptor) SetupRequestHeader(c *gin.Context, req *http.Header, info *rel
 	}
 	req.Set("anthropic-version", anthropicVersion)
 	CommonClaudeHeadersOperation(c, req, info)
+	if info.UpstreamModelName == "claude-opus-5" && info.ChannelOtherSettings.AllowSpeed &&
+		info.BillingRequestInput != nil && info.BillingRequestInput.ClaudeSpeed == "fast" {
+		model_setting.AppendClaudeHeader(req, "anthropic-beta", "fast-mode-2026-02-01")
+	}
 	return nil
 }
 

@@ -53,14 +53,15 @@ func GetClaudeSettings() *ClaudeSettings {
 func (c *ClaudeSettings) WriteHeaders(originModel string, httpHeader *http.Header) {
 	if headers, ok := c.HeadersSettings[originModel]; ok {
 		for headerKey, headerValues := range headers {
-			mergedValues := normalizeHeaderListValues(
-				append(append([]string(nil), httpHeader.Values(headerKey)...), headerValues...),
-			)
-			if len(mergedValues) == 0 {
-				continue
-			}
-			httpHeader.Set(headerKey, strings.Join(mergedValues, ","))
+			AppendClaudeHeader(httpHeader, headerKey, headerValues...)
 		}
+	}
+}
+
+func AppendClaudeHeader(header *http.Header, key string, values ...string) {
+	merged := normalizeHeaderListValues(append(append([]string(nil), header.Values(key)...), values...))
+	if len(merged) > 0 {
+		header.Set(key, strings.Join(merged, ","))
 	}
 }
 

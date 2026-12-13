@@ -177,6 +177,30 @@ export const deepSeekExpression = `${peakCondition} ? tier("peak", p * 3 + cr * 
 afterEach(() => vi.useRealTimers())
 
 describe('local billing expression evaluation', () => {
+  test('previews Claude fast pricing only for the native speed parameter', () => {
+    const base =
+      'tier("Standard", p * 4 + c * 20 + cc * 5 + cc1h * 8 + cr * 0.2)'
+    const rule = '(claudeSpeed() == "fast" ? 2 : 1)'
+    const expression = combineBillingExpr(base, rule)
+    expect(splitBillingExprAndRequestRules(expression)).toEqual({
+      billingExpr: base,
+      requestRuleExpr: rule,
+    })
+    for (const [body, cost] of [
+      [{ speed: 'fast' }, 100],
+      [{ speed: 'standard' }, 50],
+      [{ speed: 'ultrafast' }, 50],
+      [{ service_tier: 'fast' }, 50],
+    ] as const) {
+      expect(
+        evaluateBillingExpression(expression, {
+          tokens: { p: 10, c: 0, cr: 50, cc: 0, cc1h: 0 },
+          request: { body },
+        })
+      ).toMatchObject({ status: 'success', cost, matchedTier: 'Standard' })
+    }
+  })
+
   test('keeps service tier multipliers separate from context prices and previews the requested tier', () => {
     const base = 'len <= 272000 ? tier("short", p * 2) : tier("long", p * 4)'
     const rules =
@@ -246,6 +270,7 @@ describe('local billing expression evaluation', () => {
     ['zhCN', 'len > 32000', 'Full input length > 32,000'],
     ['zhTW', 'len > 32000', 'Full input length > 32,000'],
     ['zhCN', 'serviceTier() == "ultrafast"', 'service_tier = ultrafast'],
+    ['zhCN', 'claudeSpeed() == "fast"', 'speed = fast'],
   ])(
     'formats %s condition %s without falling back to source',
     async (language, source, expected) => {

@@ -309,6 +309,9 @@ func TryTieredSettle(relayInfo *relaycommon.RelayInfo, params billingexpr.TokenP
 	if relayInfo.BillingRequestInput != nil {
 		requestInput = *relayInfo.BillingRequestInput
 		requestInput.ServiceTier = confirmedServiceTier(requestInput.ServiceTier, relayInfo.ResponseServiceTier)
+		if requestInput.ClaudeSpeed == "fast" && relayInfo.ResponseClaudeSpeed != "fast" {
+			requestInput.ClaudeSpeed = "standard"
+		}
 	}
 	if relayInfo.BillingImageCount != nil {
 		requestInput.ImageCount = relayInfo.BillingImageCount

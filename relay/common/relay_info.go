@@ -198,6 +198,7 @@ type RelayInfo struct {
 	TieredBillingSnapshot *billingexpr.BillingSnapshot
 	BillingRequestInput   *billingexpr.RequestInput
 	ResponseServiceTier   string
+	ResponseClaudeSpeed   string
 	BillingImageCount     *int
 	// ImageRequestCount is the effective quantity sent on the current attempt;
 	// ImageQuotaBeforeGroup is the frozen legacy estimate before request ratios.
@@ -287,6 +288,19 @@ func (info *RelayInfo) RequestedImageCount() int {
 	return 1
 }
 
+// ClaudeSpeed accepts only documented speeds from request and usage fields.
+func ClaudeSpeed(raw []byte) string {
+	var speed string
+	if len(raw) == 0 || common.Unmarshal(raw, &speed) != nil {
+		return ""
+	}
+	switch speed {
+	case "fast", "standard":
+		return speed
+	}
+	return ""
+}
+
 // ObserveResponseServiceTier reads only the upstream envelope. Responses
 // streams supply the terminal event, while chat may omit it on usage chunks.
 func (info *RelayInfo) ObserveResponseServiceTier(raw []byte, path string) {
@@ -308,6 +322,7 @@ func (info *RelayInfo) ObserveResponseServiceTier(raw []byte, path string) {
 func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 	info.ResponseModel = nil
 	info.ResponseServiceTier = ""
+	info.ResponseClaudeSpeed = ""
 	info.FinalRequestRelayFormat = ""
 	info.RequestConversionChain = nil
 	info.InitRequestConversionChain()

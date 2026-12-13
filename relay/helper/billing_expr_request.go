@@ -134,6 +134,7 @@ func cloneRequestInput(src billingexpr.RequestInput) billingexpr.RequestInput {
 	input := billingexpr.RequestInput{
 		Headers:     cloneStringMap(src.Headers),
 		ServiceTier: src.ServiceTier,
+		ClaudeSpeed: src.ClaudeSpeed,
 	}
 	if src.ImageCount != nil {
 		count := *src.ImageCount

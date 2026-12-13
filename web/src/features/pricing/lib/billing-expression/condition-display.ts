@@ -170,12 +170,13 @@ function describeBillingCondition(
     node.kind === 'binary' &&
     node.operator === '==' &&
     node.left.kind === 'call' &&
-    node.left.name === 'serviceTier' &&
+    (node.left.name === 'serviceTier' || node.left.name === 'claudeSpeed') &&
     node.right.kind === 'literal' &&
     typeof node.right.value === 'string'
   ) {
+    const field = node.left.name === 'claudeSpeed' ? 'speed' : 'service_tier'
     return {
-      text: `service_tier = ${node.right.value}`,
+      text: `${field} = ${node.right.value}`,
       kind: 'combined',
       timezone: '',
     }

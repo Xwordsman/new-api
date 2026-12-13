@@ -113,6 +113,12 @@ func runProgram(prog *vm.Program, requestRules []RequestRuleTrace, usedVars map[
 			return headers[strings.ToLower(strings.TrimSpace(key))]
 		},
 		"serviceTier": func() string { return request.ServiceTier },
+		"claudeSpeed": func() string {
+			if request.ClaudeSpeed == "fast" {
+				return "fast"
+			}
+			return "standard"
+		},
 		"param": func(path string) any {
 			path = strings.TrimSpace(path)
 			if path == "" || len(request.Body) == 0 {

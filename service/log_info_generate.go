@@ -365,6 +365,10 @@ func InjectTieredBillingInfo(other *model.LogOther, relayInfo *relaycommon.Relay
 		other.SetAdmin("requested_service_tier", input.ServiceTier)
 		other.SetAdmin("returned_service_tier", relayInfo.ResponseServiceTier)
 	}
+	if input := relayInfo.BillingRequestInput; input != nil && input.ClaudeSpeed != "" {
+		other.SetAdmin("requested_claude_speed", input.ClaudeSpeed)
+		other.SetAdmin("returned_claude_speed", relayInfo.ResponseClaudeSpeed)
+	}
 	if result != nil {
 		if tokens := result.BillingTokens; tokens != nil && result.BillingUnit == billingexpr.BillingUnitToken {
 			other.SetPublic("image_cache_tokens", tokens.ImgCR)
