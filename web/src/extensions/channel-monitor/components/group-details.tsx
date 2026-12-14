@@ -26,6 +26,7 @@ import { Button } from '@/components/ui/button'
 import { ModelPriceCell } from '@/features/pricing/components/model-price-cell'
 import { usePricingData } from '@/features/pricing/hooks/use-pricing-data'
 import type { PricingModel } from '@/features/pricing/types'
+import { useIsAdmin } from '@/hooks/use-admin'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber, formatTimestamp } from '@/lib/format'
 import { getLobeIcon } from '@/lib/lobe-icon'
@@ -47,9 +48,13 @@ export function GroupDetails(props: {
   receivedAt?: number
 }) {
   const { t, i18n } = useTranslation()
+  const isAdmin = useIsAdmin()
   const pricing = usePricingData()
   const [selected, setSelected] = useState<PricingModel | null>(null)
   const group = props.group
+  const hasIdlePeriods = group.timeline.some(
+    (period) => period.status === 'idle'
+  )
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const ratioFormat = new Intl.NumberFormat(locale, {
     maximumFractionDigits: 8,
@@ -325,13 +330,17 @@ export function GroupDetails(props: {
         <div className='text-muted-foreground mt-3 flex flex-wrap gap-4 text-[10px]'>
           {[
             {
-              label: group.timeline.some((period) => period.status === 'idle')
-                ? `≥80% / ${t('Idle period')}`
-                : '≥80%',
+              label:
+                hasIdlePeriods && !isAdmin
+                  ? `≥80% / ${t('Idle period')}`
+                  : '≥80%',
               color: 'bg-success',
             },
             { label: '60–80%', color: 'bg-warning' },
             { label: '<60%', color: 'bg-destructive' },
+            ...(hasIdlePeriods && isAdmin
+              ? [{ label: t('Idle period'), color: 'bg-success/40' }]
+              : []),
             { label: t('Unobserved'), color: 'bg-muted-foreground/25' },
             {
               label: t('Active probe'),

@@ -30,6 +30,8 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
 import { createAppQueryClient } from '@/lib/query-client'
+import { ROLE } from '@/lib/roles'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { GroupRatio } from '../components/group-ratio'
 import { ChannelMonitorPage } from '../index'
@@ -79,6 +81,7 @@ const snapshot: MonitorSnapshot = {
 }
 
 afterEach(() => {
+  useAuthStore.setState(useAuthStore.getInitialState(), true)
   vi.restoreAllMocks()
   vi.useRealTimers()
 })
@@ -94,7 +97,58 @@ function renderMonitor() {
   return { ...result, client }
 }
 
-it('shows the idle legend and omits hidden request counts from the summary and details', async () => {
+it.each([
+  [ROLE.USER, 'bg-success/80', '≥80% / Idle period'],
+  [ROLE.ADMIN, 'bg-success/40', 'Idle period'],
+  [ROLE.SUPER_ADMIN, 'bg-success/40', 'Idle period'],
+] as const)(
+  'shows idle periods in the row and details for role %i',
+  async (role, idleColor, idleLabel) => {
+    useAuthStore.getState().auth.setUser({ id: 1, username: 'viewer', role })
+    const user = userEvent.setup()
+    const timeline: MonitorGroup['timeline'] = [
+      {
+        start: 1700000000,
+        end: 1700001800,
+        status: 'idle',
+        success_rate: null,
+      },
+      {
+        start: 1700001800,
+        end: 1700003600,
+        status: 'healthy',
+        success_rate: 100,
+      },
+    ]
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: {
+        success: true,
+        data: { ...snapshot, groups: [{ ...group, timeline }] },
+      },
+    })
+    const view = renderMonitor()
+    await user.click(
+      await screen.findByRole('button', { name: 'Details for Public group' })
+    )
+
+    const histories = screen.getAllByRole('group', { name: 'Observed history' })
+    expect(histories).toHaveLength(2)
+    for (const history of histories) {
+      const periods = within(history)
+      expect(periods.getByRole('button', { name: /Idle period/ })).toHaveClass(
+        idleColor
+      )
+      expect(
+        periods.getByRole('button', { name: /Operating normally/ })
+      ).toHaveClass('bg-success/80')
+    }
+    const details = screen.getByRole('region', { name: 'Public group' })
+    expect(within(details).getByText(idleLabel)).toBeVisible()
+    view.client.clear()
+  }
+)
+
+it('omits hidden request counts from the summary and details', async () => {
   const user = userEvent.setup()
   vi.spyOn(api, 'get').mockResolvedValue({
     data: {
@@ -126,7 +180,6 @@ it('shows the idle legend and omits hidden request counts from the summary and d
     await screen.findByRole('button', { name: 'Details for Public group' })
   )
   const details = screen.getByRole('region', { name: 'Public group' })
-  expect(within(details).getByText('≥80% / Idle period')).toBeVisible()
   expect(screen.queryByText('Recent sample')).toBeNull()
   expect(
     screen.getByText(

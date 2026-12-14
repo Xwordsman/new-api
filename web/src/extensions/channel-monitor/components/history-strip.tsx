@@ -25,6 +25,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
+import { useIsAdmin } from '@/hooks/use-admin'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber, formatTimestamp } from '@/lib/format'
 import { cn } from '@/lib/utils'
@@ -32,12 +33,11 @@ import { cn } from '@/lib/utils'
 import { useMonitorStatuses } from '../hooks/use-monitor-statuses'
 import type { MonitorBucket } from '../types'
 
-const healthyColor = 'bg-success/80'
 const colors = {
-  healthy: healthyColor,
+  healthy: 'bg-success/80',
   degraded: 'bg-warning/80',
   unhealthy: 'bg-destructive/80',
-  idle: healthyColor,
+  idle: 'bg-success/40',
   unknown: 'bg-muted-foreground/20',
   disabled: 'bg-muted-foreground/20',
 }
@@ -47,6 +47,7 @@ export function HistoryStrip(props: {
   className?: string
 }) {
   const { t, i18n } = useTranslation()
+  const isAdmin = useIsAdmin()
   const statuses = useMonitorStatuses()
   const [active, setActive] = useState(0)
   const periodRefs = useRef<(HTMLButtonElement | null)[]>([])
@@ -110,7 +111,9 @@ export function HistoryStrip(props: {
                   }}
                   className={cn(
                     'h-full min-w-0 flex-1 rounded-xs border-0 p-0 outline-offset-2',
-                    colors[bucket.status],
+                    bucket.status === 'idle' && !isAdmin
+                      ? colors.healthy
+                      : colors[bucket.status],
                     bucket.source === 'probe' &&
                       'opacity-60 ring-1 ring-inset ring-primary/60'
                   )}
