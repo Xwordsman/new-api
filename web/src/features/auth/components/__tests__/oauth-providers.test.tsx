@@ -125,6 +125,25 @@ test('keeps OAuth disabled before consent and starts the server flow after keybo
   )
 })
 
+test('uses the canonical callback supplied by the server when signing in from another origin', async () => {
+  const url = new URL(customProvider.authorization_endpoint)
+  url.searchParams.set('state', 'login-state')
+  url.searchParams.set('redirect_uri', 'https://main.example/oauth/yaohuo')
+  url.searchParams.set('code_challenge', 'server-challenge')
+  vi.spyOn(api, 'post').mockResolvedValue({
+    data: {
+      success: true,
+      data: { flow_token: 'login-state', authorization_url: url.toString() },
+    },
+  })
+  vi.spyOn(api, 'get').mockResolvedValue({ data: { success: true } })
+  const open = vi.spyOn(window, 'open').mockImplementation(() => null)
+  const user = userEvent.setup()
+  render(<OAuthProviders status={status} layout='grid' />)
+  await user.click(screen.getByRole('button', { name: 'Continue with 妖火' }))
+  expect(open).toHaveBeenCalledWith(url.toString(), '_self')
+})
+
 test('wraps compact cards and long names without stretching a single provider across the form', () => {
   const css = readFileSync('src/styles/auth.css', 'utf8')
   const style = document.createElement('style')

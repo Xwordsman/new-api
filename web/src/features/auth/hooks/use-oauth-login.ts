@@ -22,6 +22,7 @@ import { toast } from 'sonner'
 
 import { clearAuthentication } from '@/lib/api'
 import { handleServerError } from '@/lib/handle-server-error'
+import { buildOAuthAuthorizationUrl } from '@/lib/oauth'
 import { AuthOperationError } from '@/lib/secure-verification'
 import { createServerError } from '@/lib/server-error-message'
 
@@ -201,20 +202,17 @@ export function useOAuthLogin(
     setIsLoading(true)
     try {
       await resetSession()
-      const state = await createOAuthFlow(provider.slug, 'login')
-      rememberOAuthLoginRedirect(state, redirectTo)
-
-      const redirectUri = `${window.location.origin}/oauth/${provider.slug}`
-      const url = new URL(provider.authorization_endpoint)
-      url.searchParams.set('client_id', provider.client_id)
-      url.searchParams.set('redirect_uri', redirectUri)
-      url.searchParams.set('response_type', 'code')
-      url.searchParams.set('state', state)
-      if (provider.scopes) {
-        url.searchParams.set('scope', provider.scopes)
-      }
-
-      window.open(url.toString(), '_self')
+      const authorization = await createOAuthAuthorization(
+        provider.slug,
+        'login'
+      )
+      rememberOAuthLoginRedirect(authorization.state, redirectTo)
+      const url =
+        authorization.authorizationUrl ??
+        buildOAuthAuthorizationUrl(provider.slug, authorization.state, {
+          custom_oauth_providers: [provider],
+        })
+      window.open(url, '_self')
     } catch (error) {
       handleServerError(
         AuthOperationError.from(

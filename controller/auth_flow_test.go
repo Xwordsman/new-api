@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -29,6 +30,7 @@ import (
 	"github.com/pquerna/otp/totp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/oauth2"
 	"gorm.io/gorm"
 )
 
@@ -736,6 +738,181 @@ func TestGenerateOAuthCodeBindsFlowToAuthenticatedSession(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, identity.UserID, flow.UserId)
 	assert.Equal(t, identity.SessionID, flow.SessionId)
+}
+
+func TestYaohuoOAuthCallback(t *testing.T) {
+	const mainSite, edge = "https://example.com", "https://api.example.com"
+	const callback = mainSite + "/oauth/yaohuo"
+	const login = `{"provider":"yaohuo","intent":"login"}`
+	previousSite, previousSecure, previousTrusted := system_setting.ServerAddress, common.SessionCookieSecure, common.SessionCookieTrustedURLs
+	system_setting.ServerAddress, common.SessionCookieSecure, common.SessionCookieTrustedURLs = mainSite, true, []string{mainSite, edge}
+	t.Cleanup(func() {
+		system_setting.ServerAddress, common.SessionCookieSecure, common.SessionCookieTrustedURLs = previousSite, previousSecure, previousTrusted
+		oauth.Unregister("yaohuo")
+	})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/token":
+			assert.Equal(t, callback, r.FormValue("redirect_uri"))
+			assert.Equal(t, "provider-code", r.FormValue("code"))
+			assert.NotEmpty(t, r.FormValue("code_verifier"))
+			_, _ = w.Write([]byte(`{"access_token":"test-access","token_type":"Bearer"}`))
+		case "/userinfo":
+			assert.Equal(t, "Bearer test-access", r.Header.Get("Authorization"))
+			_, _ = w.Write([]byte(`{"sub":"external-user"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(upstream.Close)
+	oauth.RegisterCustom("yaohuo", oauth.NewGenericOAuthProvider(&model.CustomOAuthProvider{
+		Id: 42, Slug: "yaohuo", Name: "Yaohuo", Enabled: true, ClientId: "client", UserIdField: "sub",
+		AuthorizationEndpoint: "https://provider.example/authorize", TokenEndpoint: upstream.URL + "/token", UserInfoEndpoint: upstream.URL + "/userinfo",
+	}))
+	router := gin.New()
+	router.POST(OAuthHandoffPath, AcceptOAuthHandoff)
+	router.NoRoute(func(c *gin.Context) {
+		if !ServeOAuthHandoff(c) {
+			c.String(http.StatusOK, "dashboard")
+		}
+	})
+	start := func(origin, body, proof string, identity service.AuthIdentity) *httptest.ResponseRecorder {
+		return securityEnrollmentRequest("POST", origin+"/api/oauth/state", body, proof, identity, func(c *gin.Context) {
+			c.Request.Header.Set("Origin", origin)
+			GenerateOAuthCode(c)
+		})
+	}
+	assert.Equal(t, http.StatusForbidden, start("https://other.example.com", login, "", service.AuthIdentity{}).Code)
+	for _, tc := range []struct{ name, origin, body string }{
+		{"bind", edge, `{"provider":"yaohuo","intent":"bind"}`},
+		{"verify", edge, `{"provider":"yaohuo","intent":"verify","scope":"2fa.setup"}`},
+		{"login", edge, login}, {"main", mainSite, login}, {"cancel", edge, login}, {"expired", edge, login}, {"mfa", edge, login},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			user, identity := setupSecurityEnrollmentTest(t)
+			if tc.name != "bind" {
+				require.NoError(t, model.DB.Create(&model.UserOAuthBinding{UserId: user.Id, ProviderId: 42, ProviderUserId: "external-user"}).Error)
+			}
+			var proof string
+			switch tc.name {
+			case "bind":
+				proof = issueSecurityEnrollmentProof(t, identity, service.VerificationOperation{Scope: service.VerificationScopeAccountBind, Context: []byte(`{"provider":"yaohuo"}`)}, service.VerificationMethodPassword)
+			case "verify":
+				require.NoError(t, model.DB.Model(user).Update("password", "").Error)
+			case "mfa":
+				require.NoError(t, model.DB.Create(&model.TwoFA{UserId: user.Id, Secret: "JBSWY3DPEHPK3PXP", IsEnabled: true}).Error)
+			}
+			response := start(tc.origin, tc.body, proof, identity)
+			var started struct {
+				Data struct {
+					State string `json:"flow_token"`
+					URL   string `json:"authorization_url"`
+				} `json:"data"`
+			}
+			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &started))
+			state := started.Data.State
+			require.NotEmpty(t, state, response.Body.String())
+			authorization, err := url.Parse(started.Data.URL)
+			require.NoError(t, err)
+			query := authorization.Query()
+			assert.Equal(t, callback, query.Get("redirect_uri"))
+			assert.Equal(t, state, query.Get("state"))
+			require.Len(t, response.Result().Cookies(), 1)
+			cookie := response.Result().Cookies()[0]
+			assert.True(t, cookie.HttpOnly && cookie.Secure && cookie.Domain == "" && cookie.Path == "/")
+			assert.Equal(t, "S256", query.Get("code_challenge_method"))
+			assert.Equal(t, oauth2.S256ChallengeFromVerifier(cookie.Value), query.Get("code_challenge"))
+			exchange := func(session service.AuthIdentity, params string, browser *http.Cookie) *httptest.ResponseRecorder {
+				return securityEnrollmentRequest("GET", tc.origin+"/api/oauth/yaohuo?state="+state+params, "", "", session, func(c *gin.Context) {
+					c.Params = gin.Params{{Key: "provider", Value: "yaohuo"}}
+					if browser != nil {
+						c.Request.AddCookie(browser)
+					}
+					HandleOAuth(c)
+				})
+			}
+			params := "&code=provider-code"
+			if tc.name == "cancel" {
+				params = "&error=access_denied"
+			}
+			landing := func() *httptest.ResponseRecorder {
+				recorder := httptest.NewRecorder()
+				router.ServeHTTP(recorder, httptest.NewRequest("GET", callback+"?state="+state+params, nil))
+				return recorder
+			}
+			page := landing()
+			require.Equal(t, http.StatusOK, page.Code)
+			if tc.origin == mainSite {
+				assert.Equal(t, "dashboard", page.Body.String())
+			} else {
+				assert.Equal(t, "no-store", page.Header().Get("Cache-Control"))
+				assert.Contains(t, page.Body.String(), `action="`+edge+`/oauth/yaohuo/handoff"`)
+				assert.NotContains(t, page.Body.String(), "provider-code")
+				_, tail, found := strings.Cut(page.Body.String(), `name="ticket" value="`)
+				require.True(t, found)
+				ticket, _, _ := strings.Cut(tail, `"`)
+				post := func(origin, value string, browser *http.Cookie) *httptest.ResponseRecorder {
+					body := url.Values{"state": {state}, "ticket": {value}}
+					req := httptest.NewRequest("POST", edge+OAuthHandoffPath, strings.NewReader(body.Encode()))
+					req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+					req.Header.Set("Origin", origin)
+					if browser != nil {
+						req.AddCookie(browser)
+					}
+					recorder := httptest.NewRecorder()
+					router.ServeHTTP(recorder, req)
+					return recorder
+				}
+				assert.Equal(t, http.StatusForbidden, landing().Code)
+				assert.Equal(t, http.StatusForbidden, exchange(identity, "", cookie).Code)
+				assert.Equal(t, http.StatusForbidden, post(edge, ticket, cookie).Code)
+				assert.Equal(t, http.StatusForbidden, post(mainSite, ticket, nil).Code)
+				assert.Equal(t, http.StatusForbidden, post(mainSite, ticket+"x", cookie).Code)
+				if tc.name == "expired" {
+					require.NoError(t, model.DB.Model(&model.AuthFlow{}).Where("provider = ?", "yaohuo").Update("expires_at", time.Now().Add(-time.Minute)).Error)
+					assert.Equal(t, http.StatusForbidden, post(mainSite, ticket, cookie).Code)
+					return
+				}
+				accepted := post(mainSite, ticket, cookie)
+				require.Equal(t, http.StatusSeeOther, accepted.Code)
+				assert.Equal(t, "/oauth/yaohuo?handoff=ready&state="+state, accepted.Header().Get("Location"))
+				assert.Equal(t, http.StatusForbidden, post(mainSite, ticket, cookie).Code)
+				assert.Equal(t, http.StatusForbidden, exchange(identity, params, cookie).Code)
+				params = ""
+			}
+			if tc.name == "bind" || tc.name == "verify" {
+				other := identity
+				other.SessionID = "different-session"
+				assert.Equal(t, http.StatusForbidden, exchange(other, params, cookie).Code)
+			}
+			assert.Equal(t, http.StatusForbidden, exchange(identity, params, nil).Code)
+			finished := exchange(identity, params, cookie)
+			var result securityEnrollmentResponse
+			require.NoError(t, common.Unmarshal(finished.Body.Bytes(), &result))
+			require.Equal(t, tc.name != "cancel", result.Success, result.Message)
+			assert.Equal(t, http.StatusForbidden, exchange(identity, params, cookie).Code)
+			switch tc.name {
+			case "bind":
+				binding, err := model.GetUserOAuthBinding(user.Id, 42)
+				require.NoError(t, err)
+				require.NotNil(t, binding)
+				assert.Equal(t, "external-user", binding.ProviderUserId)
+			case "verify":
+				var issued service.SecurityProof
+				require.NoError(t, common.Unmarshal(result.Data, &issued))
+				_, err := service.ConsumeOperationProof(issued.ProofToken, identity, service.VerificationOperation{Scope: "2fa.setup"})
+				require.NoError(t, err)
+			case "main", "login":
+				var bundle service.AuthBundle
+				require.NoError(t, common.Unmarshal(result.Data, &bundle))
+				assert.NotEmpty(t, bundle.AccessToken)
+			case "mfa":
+				assert.Contains(t, string(result.Data), `"flow_token"`)
+				assert.NotContains(t, string(result.Data), `"access_token"`)
+			}
+		})
+	}
 }
 
 func TestOAuthLoginConsumesFlowOnlyAfterProviderIdentity(t *testing.T) {

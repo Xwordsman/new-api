@@ -77,6 +77,7 @@ function OAuthCallback() {
   }
   const search = useSearch({ from: '/oauth/$provider' }) as {
     code?: string
+    handoff?: string
     state?: string
     error?: string
     error_description?: string
@@ -197,7 +198,7 @@ function OAuthCallback() {
       void navigate({ href, replace: true })
     }
 
-    if (!code && !search.error) {
+    if (!code && !search.error && search.handoff !== 'ready') {
       toast.error(i18next.t('Missing code'))
       safeNavigate('/sign-in', '/sign-in')
       return
@@ -267,6 +268,7 @@ function OAuthCallback() {
     search.error_code,
     search.error_description,
     search.flow_token,
+    search.handoff,
     search.redirect,
     search.telegram_bind,
   ])
