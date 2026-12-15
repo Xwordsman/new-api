@@ -34,6 +34,7 @@ type oauthStateRequest struct {
 }
 
 type oauthFlowPayload struct {
+	Callback        *oauthCallbackFlow             `json:"callback,omitempty"`
 	AffiliateCode   string                         `json:"affiliate_code,omitempty"`
 	Verification    *service.OAuthVerificationFlow `json:"verification,omitempty"`
 	Telegram        *oauth.TelegramOAuthFlow       `json:"telegram,omitempty"`
@@ -56,7 +57,8 @@ func GenerateOAuthCode(c *gin.Context) {
 	request.Provider = strings.TrimSpace(request.Provider)
 	request.Intent = strings.TrimSpace(request.Intent)
 	request.Aff = strings.TrimSpace(request.Aff)
-	if oauth.GetProvider(request.Provider) == nil ||
+	provider := oauth.GetProvider(request.Provider)
+	if provider == nil ||
 		(request.Intent != model.AuthFlowIntentLogin && request.Intent != model.AuthFlowIntentBind && request.Intent != model.AuthFlowIntentVerify) ||
 		len(request.Aff) > 32 ||
 		(request.Intent != model.AuthFlowIntentLogin && request.Aff != "") ||
@@ -67,6 +69,20 @@ func GenerateOAuthCode(c *gin.Context) {
 	userID := 0
 	sessionID := ""
 	flowPayload := oauthFlowPayload{AffiliateCode: request.Aff}
+	var authorization *oauthAuthorization
+	if request.Provider == unifiedOAuthProvider && common.SessionCookieSecure && len(common.SessionCookieTrustedURLs) > 1 {
+		custom, ok := provider.(*oauth.GenericOAuthProvider)
+		if !ok || !custom.IsEnabled() {
+			common.ApiErrorT(c, "Invalid parameters")
+			return
+		}
+		authorization = newOAuthAuthorization(c.Request, custom.GetConfig())
+		if authorization == nil {
+			writeAccountStatusError(c, http.StatusForbidden, "Invalid parameters")
+			return
+		}
+		flowPayload.Callback = &authorization.flow
+	}
 	bindingStarted := false
 	if request.Provider == "telegram" {
 		telegramFlow, err := oauth.NewTelegramOAuthFlow()
@@ -136,6 +152,9 @@ func GenerateOAuthCode(c *gin.Context) {
 	}
 	bindingStarted = request.Intent == model.AuthFlowIntentBind
 	data := gin.H{"flow_token": state, "expires_at": expiresAt.Unix()}
+	if authorization != nil {
+		data["authorization_url"] = authorization.start(c, state)
+	}
 	if flowPayload.Telegram != nil {
 		data["authorization_url"] = flowPayload.Telegram.AuthorizationURL(state)
 	}
@@ -236,14 +255,30 @@ func HandleOAuth(c *gin.Context) {
 		return
 	}
 
-	// 4. Handle error from provider
+	code := c.Query("code")
 	errorCode := c.Query("error")
+	errorDescription := c.Query("error_description")
+	if providerName == unifiedOAuthProvider {
+		var payload oauthFlowPayload
+		if err := common.UnmarshalJsonStr(pendingFlow.Payload, &payload); err != nil {
+			writeSecurityOperationError(c, model.ErrAuthFlowInvalid)
+			return
+		}
+		if payload.Callback != nil {
+			result, ok := payload.finishCallback(c, state, pendingFlow, consumeMatch)
+			if !ok {
+				writeAccountStatusError(c, http.StatusForbidden, "State parameter is empty or mismatched")
+				return
+			}
+			code, errorCode, errorDescription = result.Code, result.Error, ""
+		}
+	}
+	// 4. Handle error from provider
 	if errorCode != "" {
 		if _, err := model.ConsumeAuthFlow(state, consumeMatch); err != nil {
 			writeAccountStatusError(c, http.StatusForbidden, "State parameter is empty or mismatched")
 			return
 		}
-		errorDescription := c.Query("error_description")
 		if errorDescription == "" {
 			errorDescription = errorCode
 		}
@@ -254,7 +289,6 @@ func HandleOAuth(c *gin.Context) {
 		return
 	}
 	// 5. Exchange code for token
-	code := c.Query("code")
 	token, err := provider.ExchangeToken(c.Request.Context(), code, c)
 	if err != nil {
 		if providerName == "telegram" {

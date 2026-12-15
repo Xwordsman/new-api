@@ -35,6 +35,13 @@ type GenericOAuthProvider struct {
 	config *model.CustomOAuthProvider
 }
 
+const GenericOAuthFlowContextKey = "generic_oauth_flow"
+
+type GenericOAuthFlow struct {
+	Verifier    string
+	RedirectURI string
+}
+
 type accessPolicy struct {
 	Logic      string            `json:"logic"`
 	Conditions []accessCondition `json:"conditions"`
@@ -95,6 +102,16 @@ func (p *GenericOAuthProvider) ExchangeToken(ctx context.Context, code string, c
 	values := url.Values{}
 	values.Set("grant_type", "authorization_code")
 	values.Set("code", code)
+	if c != nil {
+		if flow, ok := c.Get(GenericOAuthFlowContextKey); ok {
+			config, valid := flow.(GenericOAuthFlow)
+			if !valid || config.Verifier == "" || config.RedirectURI == "" {
+				return nil, NewOAuthError(common.NewMessage(msgInvalidCode))
+			}
+			redirectUri = config.RedirectURI
+			values.Set("code_verifier", config.Verifier)
+		}
+	}
 	values.Set("redirect_uri", redirectUri)
 
 	// Determine auth style

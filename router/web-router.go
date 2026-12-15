@@ -32,6 +32,7 @@ func (files dashboardStaticFiles) Exists(prefix, path string) bool {
 func SetWebRouter(router *gin.Engine, assets WebAssets, pluginDispatcher gin.HandlerFunc) {
 	frontendFS := dashboardStaticFiles{common.EmbedFolder(assets.BuildFS, "web/dist")}
 	compress := gzip.Gzip(gzip.DefaultCompression)
+	router.POST(controller.OAuthHandoffPath, middleware.CriticalRateLimit(), middleware.DisableCache(), controller.AcceptOAuthHandoff)
 
 	router.NoRoute(
 		pluginDispatcher,
@@ -49,6 +50,9 @@ func SetWebRouter(router *gin.Engine, assets WebAssets, pluginDispatcher gin.Han
 		func(c *gin.Context) {
 			if strings.HasPrefix(c.Request.RequestURI, "/v1") || strings.HasPrefix(c.Request.RequestURI, "/api") || strings.HasPrefix(c.Request.RequestURI, "/assets") {
 				controller.RelayNotFound(c)
+				return
+			}
+			if controller.ServeOAuthHandoff(c) {
 				return
 			}
 			c.Header("Cache-Control", "no-cache")
