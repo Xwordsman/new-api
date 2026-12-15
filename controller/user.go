@@ -54,9 +54,18 @@ func GetPasswordEncryptionKey(c *gin.Context) {
 	})
 }
 
-func Login(c *gin.Context) {
-	if !common.PasswordLoginEnabled {
+func requirePasswordLogin(c *gin.Context) bool {
+	common.OptionMapRWMutex.RLock()
+	enabled := common.PasswordLoginEnabled
+	common.OptionMapRWMutex.RUnlock()
+	if !enabled {
 		common.ApiErrorT(c, "Password login has been disabled by administrator")
+	}
+	return enabled
+}
+
+func Login(c *gin.Context) {
+	if !requirePasswordLogin(c) {
 		return
 	}
 	var loginRequest LoginRequest
@@ -221,20 +230,31 @@ func writeLoginResponse(c *gin.Context, user *model.User, bundle *service.AuthBu
 	})
 }
 
-func Register(c *gin.Context) {
+// Read the registration and email requirements together so a settings change
+// cannot make a single request skip verification and still bind an email.
+func passwordRegistrationPolicy() (requireEmail bool, err error) {
+	common.OptionMapRWMutex.RLock()
+	defer common.OptionMapRWMutex.RUnlock()
 	if !common.RegisterEnabled {
-		common.ApiErrorT(c, "New user registration has been disabled by administrator")
-		return
+		return false, common.NewMessage("New user registration has been disabled by administrator")
 	}
 	if !common.PasswordRegisterEnabled {
-		common.ApiErrorT(c, "Password registration has been disabled by administrator, please use third-party account verification")
+		return false, common.NewMessage("Password registration has been disabled by administrator, please use third-party account verification")
+	}
+	return common.EmailVerificationEnabled, nil
+}
+
+func Register(c *gin.Context) {
+	requireEmail, err := passwordRegistrationPolicy()
+	if err != nil {
+		common.ApiError(c, err)
 		return
 	}
 	var request struct {
 		model.User
 		InvitationCode string `json:"invitation_code"`
 	}
-	err := common.DecodeJson(c.Request.Body, &request)
+	err = common.DecodeJson(c.Request.Body, &request)
 	if err != nil {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
@@ -255,13 +275,14 @@ func Register(c *gin.Context) {
 		common.ApiErrorT(c, "Registration protection is temporarily unavailable")
 		return
 	}
-	requireEmail := common.EmailVerificationEnabled || settings.RequireEmail
+	requireEmail = requireEmail || settings.RequireEmail
 	inviterId, _ := model.GetUserIdByAffCode(user.AffCode)
 	decision, err := registrationrisk.Evaluate(c, "register", "password", user.Email, inviterId, requireEmail)
 	if err != nil {
 		common.ApiErrorT(c, "Registration cannot be completed. Please try later or contact support.")
 		return
 	}
+	verifiedEmail := ""
 	if requireEmail {
 		if user.Email == "" || user.VerificationCode == "" {
 			common.ApiErrorT(c, "Email verification is enabled, please enter email address and verification code")
@@ -279,12 +300,9 @@ func Register(c *gin.Context) {
 			common.ApiErrorT(c, "Database error, please contact the administrator")
 			return
 		}
+		verifiedEmail = user.Email
 	}
-	emailForExistCheck := ""
-	if requireEmail {
-		emailForExistCheck = user.Email
-	}
-	exist, err := model.CheckUserExistOrDeleted(user.Username, emailForExistCheck)
+	exist, err := model.CheckUserExistOrDeleted(user.Username, verifiedEmail)
 	if err != nil {
 		common.ApiErrorT(c, "Database error, please contact the administrator")
 		common.SysLog(common.LogText("CheckUserExistOrDeleted error: %v", err))
@@ -298,12 +316,10 @@ func Register(c *gin.Context) {
 	cleanUser := model.User{
 		Username:    user.Username,
 		Password:    user.Password,
+		Email:       verifiedEmail,
 		DisplayName: user.Username,
 		InviterId:   inviterId,
 		Role:        common.RoleCommonUser, // 明确设置角色为普通用户
-	}
-	if requireEmail {
-		cleanUser.Email = user.Email
 	}
 	err = model.DB.Transaction(func(tx *gorm.DB) error {
 		if err := cleanUser.InsertWithTx(registrationrisk.SignupContext(extensions.ReferralSignupContext(tx, c.ClientIP(), c.Request.UserAgent()), decision), inviterId); err != nil {

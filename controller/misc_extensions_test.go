@@ -55,7 +55,7 @@ func TestGetStatusExtensionFeaturesWithoutDatabase(t *testing.T) {
 	model.DB = nil
 	t.Cleanup(func() { model.DB = previousDB })
 	assert.Equal(t, map[string]bool{
-		"channel_monitor": false, "benchmark": false, "referrals": false, "checkin": false, "lucky_draw": false, "leaderboard": false, "documentation": false,
+		"channel_monitor": false, "benchmark": false, "referrals": false, "checkin": false, "lucky_draw": false, "studio": false, "leaderboard": false, "documentation": false,
 	}, extensionStatusResponse(t))
 }
 
@@ -108,7 +108,7 @@ func TestGetStatusExtensionFeaturesFromPersistedSettings(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, tx.Create(&checkinSettings).Error)
 			assert.Equal(t, map[string]bool{
-				"channel_monitor": false, "benchmark": false, "referrals": true, "checkin": false, "lucky_draw": false, "leaderboard": true, "documentation": true,
+				"channel_monitor": false, "benchmark": false, "referrals": true, "checkin": false, "lucky_draw": false, "studio": false, "leaderboard": true, "documentation": true,
 			}, extensionStatusResponse(t))
 
 			for _, enabled := range []bool{true, false, true} {
@@ -122,7 +122,7 @@ func TestGetStatusExtensionFeaturesFromPersistedSettings(t *testing.T) {
 				require.NoError(t, tx.Model(&ledger.Settings{}).Where("id = ?", 1).Update("enabled", enabled).Error)
 				require.NoError(t, tx.Model(&checkinpolicy.Settings{}).Where("id = ?", 1).Update("enabled", enabled).Error)
 				assert.Equal(t, map[string]bool{
-					"channel_monitor": enabled, "benchmark": enabled, "referrals": enabled, "checkin": enabled, "lucky_draw": false, "leaderboard": enabled, "documentation": enabled,
+					"channel_monitor": enabled, "benchmark": enabled, "referrals": enabled, "checkin": enabled, "lucky_draw": false, "studio": false, "leaderboard": enabled, "documentation": enabled,
 				}, extensionStatusResponse(t))
 			}
 
@@ -130,7 +130,7 @@ func TestGetStatusExtensionFeaturesFromPersistedSettings(t *testing.T) {
 			require.NoError(t, tx.Model(&model.Option{}).Where(clause.Eq{Column: "key", Value: "BenchmarkExtensionSettings"}).Update("value", `{"enabled":`).Error)
 			require.NoError(t, tx.Delete(&ledger.Settings{}, 1).Error)
 			assert.Equal(t, map[string]bool{
-				"channel_monitor": true, "benchmark": false, "referrals": false, "checkin": true, "lucky_draw": false, "leaderboard": true, "documentation": true,
+				"channel_monitor": true, "benchmark": false, "referrals": false, "checkin": true, "lucky_draw": false, "studio": false, "leaderboard": true, "documentation": true,
 			}, extensionStatusResponse(t))
 		})
 	}

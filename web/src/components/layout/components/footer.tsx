@@ -23,6 +23,7 @@ import { useTranslation } from 'react-i18next'
 import type { NavGroup } from '@/components/layout/types'
 import { Badge } from '@/components/ui/badge'
 import { useSidebarConfig } from '@/hooks/use-sidebar-config'
+import { HtmlContent } from '@/components/html-content'
 import { useStatus } from '@/hooks/use-status'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import { useTopNavLinks } from '@/hooks/use-top-nav-links'
@@ -223,9 +224,10 @@ export function Footer(props: FooterProps) {
       >
         <div className='w-full px-5 py-6 sm:px-8 lg:px-12'>
           <div className='bg-muted/20 border-border/50 flex flex-col items-center justify-between gap-4 rounded-2xl border px-4 py-4 backdrop-blur-sm sm:flex-row sm:px-5'>
-            <div
+            <HtmlContent
+              variant='embedded'
+              content={footerHtml}
               className='custom-footer text-muted-foreground min-w-0 text-center text-sm sm:text-left'
-              dangerouslySetInnerHTML={{ __html: footerHtml }}
             />
             <div className='border-border/60 text-muted-foreground/45 flex w-full flex-wrap items-center justify-center gap-x-3 gap-y-1 border-t pt-4 text-xs sm:w-auto sm:justify-end sm:border-t-0 sm:border-l sm:pt-0 sm:pl-5'>
               <LegalLinks />

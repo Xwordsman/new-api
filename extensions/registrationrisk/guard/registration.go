@@ -388,6 +388,17 @@ func IssueCode(db *gorm.DB, email string, now time.Time) (string, error) {
 	return code, nil
 }
 
+// RevokeCode clears only the undelivered challenge, preserving newer codes and failure limits.
+func RevokeCode(db *gorm.DB, email, code string) error {
+	salt, err := Salt(db)
+	if err != nil {
+		return err
+	}
+	key := Digest(salt, "email:"+strings.ToLower(strings.TrimSpace(email)))
+	return db.Model(&Challenge{}).Where("email_hash = ? AND code_hash = ?", key, Digest(salt, "code:"+key+":"+code)).
+		UpdateColumns(map[string]any{"code_hash": "", "expires_at": 0, "resend_at": 0}).Error
+}
+
 func ConsumeCode(db *gorm.DB, email, code string, now time.Time) error {
 	s, err := GetSettings(db)
 	if err != nil {

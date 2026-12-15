@@ -227,6 +227,7 @@ it('previews legacy conversion in the selected currency and applies only after c
     model_name: 'currency-model',
     pricing: {
       'billing_setting.billing_mode': 'ratio',
+      'billing_setting.group_billing_expr': {},
       ModelRatio: 1,
       CompletionRatio: 2,
       CacheRatio: 0,

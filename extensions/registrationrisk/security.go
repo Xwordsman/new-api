@@ -5,9 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
-	"io"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -15,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/extensions/referral/ledger"
 	"github.com/QuantumNous/new-api/extensions/registrationrisk/guard"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -82,37 +81,17 @@ func Captcha() gin.HandlerFunc {
 			c.Abort()
 			return
 		}
-		if !common.TurnstileCheckEnabled && !(s.Mode == "enforce" && s.Captcha) {
-			c.Next()
-			return
-		}
-		token := c.Query("turnstile")
-		if token == "" || len(token) > 2048 {
-			common.ApiErrorT(c, "Turnstile verification failed, please refresh and try again!")
-			c.Abort()
-			return
-		}
-		form := url.Values{"secret": {common.TurnstileSecretKey}, "response": {token}, "remoteip": {c.ClientIP()}}
-		req, err := http.NewRequestWithContext(c.Request.Context(), http.MethodPost, "https://challenges.cloudflare.com/turnstile/v0/siteverify", strings.NewReader(form.Encode()))
-		if err == nil {
-			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-			client := http.Client{Timeout: 8 * time.Second}
-			var response *http.Response
-			response, err = client.Do(req)
-			if err == nil {
-				defer response.Body.Close()
-				var result struct {
-					Success  bool   `json:"success"`
-					Hostname string `json:"hostname"`
-				}
-				err = common.DecodeJson(io.LimitReader(response.Body, 16384), &result)
-				if err == nil && response.StatusCode == 200 && result.Success && (s.CaptchaHostname == "" || strings.EqualFold(result.Hostname, s.CaptchaHostname)) {
-					c.Next()
-					return
-				}
+		common.OptionMapRWMutex.RLock()
+		enabled, secret := common.TurnstileCheckEnabled, common.TurnstileSecretKey
+		common.OptionMapRWMutex.RUnlock()
+		if enabled || (s.Mode == "enforce" && s.Captcha) {
+			token := strings.TrimSpace(c.Query("turnstile"))
+			if !middleware.VerifyTurnstile(c, secret, token, s.CaptchaHostname) {
+				common.ApiErrorT(c, "Turnstile verification failed, please refresh and try again!")
+				c.Abort()
+				return
 			}
 		}
-		common.ApiErrorT(c, "Turnstile verification failed, please refresh and try again!")
-		c.Abort()
+		c.Next()
 	}
 }

@@ -305,13 +305,15 @@ func openRedemptionRechargeDB(t *testing.T) *gorm.DB {
 	CheckinRedemptionPaymentHook, ReferralPaymentHook, CheckinRefundHook = payments.RecordRedemptionPayment, ledger.RecordPayment, payments.Refund
 	tables := []any{&Redemption{}, &TopUp{}, &Checkin{}, &Log{}, &User{},
 		&payments.Settings{}, &payments.Account{}, &payments.Audit{}, &payments.PaymentRecord{}, &payments.PaymentRefund{},
-		&lucky.Settings{}, &lucky.Account{}, &lucky.Pool{}, &lucky.Stock{}, &lucky.Record{}, &lucky.Audit{},
+		&lucky.Settings{}, &lucky.Account{}, &lucky.Pool{}, &lucky.Stock{}, &lucky.Record{}, &lucky.Audit{}, &lucky.ChancePayment{}, &lucky.ChanceAdjustment{},
 		&ledger.Settings{}, &ledger.Account{}, &ledger.Binding{}, &ledger.Signal{}, &ledger.PaymentIdentity{}, &ledger.Reward{}, &ledger.Transfer{}, &ledger.Audit{}, &ledger.RefundNotice{}}
 	for _, table := range tables {
 		require.NoError(t, db.Migrator().DropTable(table))
 	}
 	require.NoError(t, db.AutoMigrate(&User{}, &Log{}, &Checkin{}, &TopUp{}))
 	require.NoError(t, payments.Migrate(db))
+	previousPaymentChanged := payments.PaymentChanged
+	t.Cleanup(func() { payments.PaymentChanged = previousPaymentChanged })
 	require.NoError(t, lucky.Migrate(db))
 	require.NoError(t, ledger.Migrate(db))
 	s, err := payments.GetSettings(db)
@@ -402,6 +404,12 @@ func TestRedemptionRechargeQualifiesBothPluginsAndRefunds(t *testing.T) {
 	_, err = payments.UpdateSettings(db, s, 1)
 	require.NoError(t, err)
 	user := rechargeUser(t, db, "buyer")
+	// A draw payment freezes its eligibility when the sale is redeemed.
+	ls, err := lucky.GetSettings(db)
+	require.NoError(t, err)
+	ls.Enabled, ls.ThresholdAmount = true, "100"
+	_, err = lucky.UpdateSettings(db, ls, 1)
+	require.NoError(t, err)
 	gift := rechargeCode(t, "gift", "999", "USD", true, 500)
 	assert.Empty(t, gift.RechargeAmount)
 	assert.False(t, gift.ReferralEnabled)
@@ -421,7 +429,7 @@ func TestRedemptionRechargeQualifiesBothPluginsAndRefunds(t *testing.T) {
 		assert.Equal(t, payments.PaymentOriginRedemption, row.Origin)
 		assert.NotContains(t, row.Reference, sale.Key)
 	}
-	// Recording remains on while both reward plugins are off.
+	// Check-in totals track all sales. Draw progress excludes earned chances.
 	now := time.Now()
 	checkin, err := payments.Dashboard(db, user.Id, "", now)
 	require.NoError(t, err)
@@ -429,17 +437,13 @@ func TestRedemptionRechargeQualifiesBothPluginsAndRefunds(t *testing.T) {
 	assert.Equal(t, "109", checkin.Eligibility.QualifiedAmount)
 	draw, err := lucky.Dashboard(db, user.Id, now)
 	require.NoError(t, err)
-	assert.False(t, draw.Drawable)
-	assert.Equal(t, "109", draw.QualifiedAmount)
+	assert.True(t, draw.Drawable, draw.Reason)
+	assert.Equal(t, 1, draw.RemainingAttempts)
+	assert.Equal(t, "9", draw.QualifiedAmount)
 	s, err = payments.GetSettings(db)
 	require.NoError(t, err)
 	s.Enabled, s.ThresholdAmount = true, "100"
 	_, err = payments.UpdateSettings(db, s, 1)
-	require.NoError(t, err)
-	ls, err := lucky.GetSettings(db)
-	require.NoError(t, err)
-	ls.Enabled = true
-	_, err = lucky.UpdateSettings(db, ls, 1)
 	require.NoError(t, err)
 	checkin, err = payments.Dashboard(db, user.Id, "", now)
 	require.NoError(t, err)
@@ -463,6 +467,8 @@ func TestRedemptionRechargeQualifiesBothPluginsAndRefunds(t *testing.T) {
 	draw, err = lucky.Dashboard(db, user.Id, now)
 	require.NoError(t, err)
 	assert.False(t, draw.Drawable)
+	assert.Zero(t, draw.RemainingAttempts)
+	assert.Equal(t, "9", draw.QualifiedAmount)
 	var current User
 	require.NoError(t, db.First(&current, user.Id).Error)
 	assert.Equal(t, 9000600, current.Quota, "refund of qualification must not silently debit the wallet")

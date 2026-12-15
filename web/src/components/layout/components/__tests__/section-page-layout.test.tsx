@@ -21,6 +21,8 @@ import userEvent from '@testing-library/user-event'
 import { Wallet } from 'lucide-react'
 import { expect, test, vi } from 'vitest'
 
+import { SidebarInset } from '@/components/ui/sidebar'
+
 import { PageFooterPortal } from '../page-footer'
 import { SectionPageLayout } from '../section-page-layout'
 
@@ -79,24 +81,26 @@ test.each([false, true])(
   'fixed content %s preserves the page scrolling and footer contract',
   (fixedContent) => {
     render(
-      <SectionPageLayout fixedContent={fixedContent}>
-        <SectionPageLayout.Title
-          icon={Wallet}
-          eyebrow='WALLET'
-          description='Manage your balance.'
-        >
-          Wallet
-        </SectionPageLayout.Title>
-        <SectionPageLayout.Breadcrumb>
-          <nav aria-label='Breadcrumb'>Account / Wallet</nav>
-        </SectionPageLayout.Breadcrumb>
-        <SectionPageLayout.Content>
-          <div>Balance details</div>
-          <PageFooterPortal>
-            <button type='button'>Next page</button>
-          </PageFooterPortal>
-        </SectionPageLayout.Content>
-      </SectionPageLayout>
+      <SidebarInset>
+        <SectionPageLayout fixedContent={fixedContent}>
+          <SectionPageLayout.Title
+            icon={Wallet}
+            eyebrow='WALLET'
+            description='Manage your balance.'
+          >
+            Wallet
+          </SectionPageLayout.Title>
+          <SectionPageLayout.Breadcrumb>
+            <nav aria-label='Breadcrumb'>Account / Wallet</nav>
+          </SectionPageLayout.Breadcrumb>
+          <SectionPageLayout.Content>
+            <div>Balance details</div>
+            <PageFooterPortal>
+              <button type='button'>Next page</button>
+            </PageFooterPortal>
+          </SectionPageLayout.Content>
+        </SectionPageLayout>
+      </SidebarInset>
     )
 
     const content = screen.getByText('Balance details').parentElement
@@ -106,9 +110,9 @@ test.each([false, true])(
       fixedContent ? 'overflow-hidden' : 'overflow-auto'
     )
     expect(screen.getByRole('navigation', { name: 'Breadcrumb' })).toBeVisible()
-    expect(
-      screen.getByRole('button', { name: 'Next page' }).closest('main')
-    ).toBe(screen.getByRole('main'))
+    const nextPage = screen.getByRole('button', { name: 'Next page' })
+    expect(nextPage.closest('main')).toBe(screen.getByRole('main'))
+    expect(content).not.toContainElement(nextPage)
     expect(
       screen
         .getByRole('heading', { level: 1, name: 'Wallet' })

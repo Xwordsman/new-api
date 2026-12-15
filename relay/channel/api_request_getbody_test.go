@@ -408,9 +408,10 @@ func runGoAwayAfterFirstRequestServer(ln net.Listener) <-chan h2ServerResult {
 			res.attemptBodies = append(res.attemptBodies, body)
 
 			if attempt == 0 {
-				err = framer.WriteGoAway(0, http2.ErrCodeNo, nil)
-				conn.Close()
-				if err != nil {
+				// Keep the draining connection alive through the retry. Closing with
+				// an unread SETTINGS acknowledgement can reset TCP before GOAWAY arrives.
+				defer conn.Close()
+				if err := framer.WriteGoAway(0, http2.ErrCodeNo, nil); err != nil {
 					res.err = err
 					return
 				}

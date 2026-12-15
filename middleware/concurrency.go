@@ -149,7 +149,7 @@ func SelectAndSetupChannel(c *gin.Context, modelName string, retry *service.Retr
 				}
 				message := selectErr.Message
 				if selectErr.NoAvailableChannel {
-					message = noAvailableChannelMessage(c, retry.TokenGroup, modelName)
+					message = noAvailableChannelMessage(c, retry.TokenGroup, modelName, selectErr.MessageID)
 				} else if selectErr.MessageID != "" {
 					message = i18n.T(c, selectErr.MessageID, selectErr.Params)
 				}
