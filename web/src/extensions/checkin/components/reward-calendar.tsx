@@ -23,6 +23,7 @@ import {
   ChevronRight,
   CircleCheck,
   CircleX,
+  Gift,
 } from 'lucide-react'
 import { createContext, useContext, type ComponentProps } from 'react'
 import { Day } from 'react-day-picker'
@@ -32,11 +33,14 @@ import { Button } from '@/components/ui/button'
 import { Calendar } from '@/components/ui/calendar'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { toIntlLocale } from '@/i18n/languages'
-import { formatQuotaWithCurrency } from '@/lib/currency'
 import { formatNumber } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
-import { checkinCalendarDate, checkinDateKey } from '../lib/format'
+import {
+  checkinCalendarDate,
+  checkinDateKey,
+  formatCheckinReward,
+} from '../lib/format'
 import type { CheckinDashboard, CheckinRecord } from '../types'
 
 const RewardsContext = createContext<Map<string, CheckinRecord>>(new Map())
@@ -49,39 +53,43 @@ function RewardDay(props: ComponentProps<typeof Day>) {
   const date = new Intl.DateTimeFormat(locale, { dateStyle: 'long' }).format(
     props.day.date
   )
-  const amount = record
-    ? formatQuotaWithCurrency(record.quota_awarded, {
-        locale,
-        abbreviate: false,
-      })
-    : ''
+  const { today, missed } = props.modifiers
+  const amount = record ? formatCheckinReward(record.quota_awarded, locale) : ''
+  let label = date
+  if (record) label = t('Check-in on {{date}}: {{amount}}', { date, amount })
+  else if (missed) label += ` · ${t('Missed check-in')}`
 
   return (
     <Day
       {...props}
-      className={cn(
-        props.className,
-        'align-top',
-        record && 'bg-primary/8 text-primary'
-      )}
-      aria-label={
-        record ? t('Check-in on {{date}}: {{amount}}', { date, amount }) : date
-      }
+      aria-label={label}
+      title={label}
+      aria-current={today ? 'date' : undefined}
     >
-      <div className='flex min-h-14 flex-col items-center justify-center gap-1 p-1 sm:min-h-20'>
-        <span className='text-sm tabular-nums'>
-          {formatNumber(props.day.date.getDate(), locale)}
-        </span>
+      <div
+        className={cn(
+          'bg-muted/50 relative grid h-12 grid-cols-1 grid-rows-[1.25rem_1rem] place-content-center place-items-center gap-0.5 rounded-lg pt-1 text-sm font-medium tabular-nums @sm/calendar:h-14',
+          missed &&
+            !record &&
+            'text-muted-foreground bg-transparent ring-1 ring-inset ring-border',
+          record && 'bg-primary/10 text-accent-foreground',
+          today &&
+            'from-primary bg-linear-to-br to-indigo-600 text-white shadow-sm'
+        )}
+      >
+        <span>{formatNumber(props.day.date.getDate(), locale)}</span>
         {record ? (
-          <span
-            className='flex max-w-full items-center gap-1 text-[10px] tabular-nums sm:text-xs'
-            title={amount}
-          >
-            <Check aria-hidden='true' className='size-3 shrink-0' />
-            <span className='truncate'>{amount}</span>
-          </span>
+          <>
+            <Check
+              aria-hidden='true'
+              className='size-3.5 @sm/calendar:absolute @sm/calendar:end-1 @sm/calendar:top-1 @sm/calendar:size-3'
+            />
+            <span className='hidden max-w-full truncate text-[10px] @sm/calendar:block @lg/calendar:text-[11px]'>
+              {amount}
+            </span>
+          </>
         ) : (
-          <span className='h-4' aria-hidden='true' />
+          today && <Gift className='size-3.5' aria-hidden='true' />
         )}
       </div>
     </Day>
@@ -100,12 +108,7 @@ function OverviewDay(props: ComponentProps<typeof Day>) {
   )
   let label = date
   if (record) {
-    const amount = formatQuotaWithCurrency(record.quota_awarded, {
-      locale,
-      abbreviate: false,
-      digitsSmall: 6,
-      digitsLarge: 6,
-    })
+    const amount = formatCheckinReward(record.quota_awarded, locale)
     label = t('Check-in on {{date}}: {{amount}}', { date, amount })
   } else if (missed) label += ` · ${t('Missed check-in')}`
   return (
@@ -213,8 +216,11 @@ export function RewardCalendar(props: {
                 outside: 'text-muted-foreground/70 bg-muted/45',
               }
             : {
-                day: 'relative w-full min-w-0 rounded-lg text-center',
-                today: 'ring-primary/40 ring-1 ring-inset',
+                caption_label: 'text-base font-semibold tabular-nums',
+                weekdays: 'grid grid-cols-7 gap-1.5',
+                week: 'mt-1.5 grid grid-cols-7 gap-1.5',
+                day: 'relative min-w-0 text-center',
+                today: '',
               }
         }
         components={{ Day: props.overview ? OverviewDay : RewardDay }}
@@ -276,12 +282,7 @@ export function RewardCalendar(props: {
             <p>
               {t('Total earned')}{' '}
               <b className='text-foreground font-mono'>
-                {formatQuotaWithCurrency(props.data.stats.total_quota, {
-                  locale,
-                  abbreviate: false,
-                  digitsLarge: 6,
-                  digitsSmall: 6,
-                })}
+                {formatCheckinReward(props.data.stats.total_quota, locale)}
               </b>
             </p>
           </div>
@@ -292,29 +293,53 @@ export function RewardCalendar(props: {
       </div>
     )
   }
+  const currentMonth = props.data.today.slice(0, 7)
   return (
     <Card
+      role='region'
+      aria-label={t('Check-in calendar')}
       data-card-hover='false'
-      className='min-w-0 gap-4'
+      className='@container/calendar order-last min-w-0 justify-between gap-4 p-4 sm:p-6 @3xl/checkin:order-first'
       aria-busy={props.loading}
     >
-      <CardHeader>
-        <CardTitle>{t('Reward calendar')}</CardTitle>
+      <CardHeader className='flex flex-wrap items-center justify-between gap-2 px-0'>
+        <CardTitle className='flex items-center gap-2'>
+          <CalendarDays className='text-chart-1 size-5' aria-hidden='true' />
+          {t('Check-in calendar')}
+        </CardTitle>
+        {props.data.month !== currentMonth && (
+          <Button
+            variant='outline'
+            size='sm'
+            onClick={() => props.onMonthChange(currentMonth)}
+          >
+            {t('Today')}
+          </Button>
+        )}
         <p className='text-muted-foreground text-xs'>
           {t('Check-in time zone: {{timezone}}', {
             timezone: props.data.timezone,
           })}
         </p>
       </CardHeader>
-      <CardContent className='min-w-0'>
-        {calendar}
-        <p className='text-muted-foreground mt-5 flex items-center gap-2 text-xs'>
-          <Check aria-hidden='true' className='text-primary size-3.5' />
-          {t(
-            'Checked dates show the reward credited to your wallet. Missed days cannot be claimed later.'
-          )}
-        </p>
-      </CardContent>
+      <CardContent className='min-w-0 px-0'>{calendar}</CardContent>
+      <div className='text-muted-foreground flex flex-wrap items-center justify-center gap-x-5 gap-y-2 text-xs'>
+        <span className='flex items-center gap-1.5'>
+          <Check
+            aria-hidden='true'
+            className='bg-primary/10 text-accent-foreground size-4 rounded-sm p-0.5'
+          />
+          {t('Checked in')}
+        </span>
+        <span className='flex items-center gap-1.5'>
+          <span className='bg-primary size-3 rounded-sm' />
+          {t('Today')}
+        </span>
+        <span className='flex items-center gap-1.5'>
+          <span className='size-3 rounded-sm border' />
+          {t('Missed check-in')}
+        </span>
+      </div>
     </Card>
   )
 }

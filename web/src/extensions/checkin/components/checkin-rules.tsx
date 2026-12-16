@@ -16,14 +16,15 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { BookOpen } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Dialog } from '@/components/dialog'
+import { Button } from '@/components/ui/button'
 import { toIntlLocale } from '@/i18n/languages'
-import { formatQuotaWithCurrency } from '@/lib/currency'
 import { formatNumber } from '@/lib/format'
 
-import { formatCheckinPayment } from '../lib/format'
+import { formatCheckinPayment, formatCheckinReward } from '../lib/format'
 import type { CheckinDashboard } from '../types'
 
 export function CheckinRules(props: { data: CheckinDashboard }) {
@@ -31,10 +32,13 @@ export function CheckinRules(props: { data: CheckinDashboard }) {
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const rules = props.data.rules
   const requiresRecharge = Number(rules.threshold_amount) > 0
-  const amount = (quota: number) =>
-    formatQuotaWithCurrency(quota, { locale, abbreviate: false })
+  const amount = (quota: number) => formatCheckinReward(quota, locale)
   const ruleRows = [
-    { label: t('Daily reward'), value: t('Random') },
+    {
+      label: t('Daily reward'),
+      value:
+        rules.reward_mode === 'fixed' ? t('Fixed reward') : t('Random reward'),
+    },
     {
       label: t('Recharge threshold'),
       value: requiresRecharge
@@ -87,78 +91,86 @@ export function CheckinRules(props: { data: CheckinDashboard }) {
   ]
 
   return (
-    <Card data-card-hover='false' className='h-fit min-w-0'>
-      <CardHeader>
-        <CardTitle>{t('Check-in rules')}</CardTitle>
-      </CardHeader>
-      <CardContent className='space-y-5'>
-        <dl className='divide-y'>
-          {ruleRows.map((row) => (
-            <div
-              key={row.label}
-              className='flex items-start justify-between gap-4 py-3 first:pt-0'
-            >
-              <dt className='text-muted-foreground text-xs'>{row.label}</dt>
-              <dd className='text-right text-sm font-medium tabular-nums'>
-                {row.value}
-              </dd>
-            </div>
-          ))}
-        </dl>
-        <div className='text-muted-foreground space-y-2 text-xs leading-6'>
-          {requiresRecharge ? (
-            <>
+    <Dialog
+      title={t('Check-in rules')}
+      trigger={
+        <Button variant='outline' size='sm'>
+          <BookOpen aria-hidden='true' />
+          {t('Check-in rules')}
+        </Button>
+      }
+      bodyClassName='space-y-4'
+      contentClassName='sm:max-w-lg'
+    >
+      <dl className='divide-y'>
+        {ruleRows.map((row) => (
+          <div
+            key={row.label}
+            className='flex items-start justify-between gap-4 py-3 first:pt-0'
+          >
+            <dt className='text-muted-foreground text-xs'>{row.label}</dt>
+            <dd className='text-right text-sm font-medium tabular-nums'>
+              {row.value}
+            </dd>
+          </div>
+        ))}
+      </dl>
+      <div className='text-muted-foreground space-y-2 text-xs leading-6'>
+        <p>
+          {t(
+            'Checked dates show the reward credited to your wallet. Missed days cannot be claimed later.'
+          )}
+        </p>
+        {requiresRecharge ? (
+          <>
+            <p>
+              {t(
+                'Verified payments and the sale value of redeemed codes count after refunds. Gifts and administrator balance adjustments are excluded.'
+              )}
+            </p>
+            <p>
+              {rules.include_subscriptions
+                ? t(
+                    'Verified subscription payments also count toward qualification.'
+                  )
+                : t('Subscription payments do not count toward qualification.')}
+            </p>
+            {rules.eligibility_days > 0 && (
               <p>
-                {t(
-                  'Only verified payments count. Refunds are deducted; gifts, redemption codes and administrator balance adjustments do not count.'
-                )}
-              </p>
-              <p>
-                {rules.include_subscriptions
+                {rules.renew_on_recharge
                   ? t(
-                      'Verified subscription payments also count toward qualification.'
+                      'A new qualifying recharge renews the qualification period.'
                     )
                   : t(
-                      'Subscription payments do not count toward qualification.'
+                      'Later recharges do not extend the qualification period.'
                     )}
               </p>
-              {rules.eligibility_days > 0 && (
-                <p>
-                  {rules.renew_on_recharge
-                    ? t(
-                        'A new qualifying recharge renews the qualification period.'
-                      )
-                    : t(
-                        'Later recharges do not extend the qualification period.'
-                      )}
-                </p>
-              )}
-            </>
-          ) : (
-            <p>
-              {t(
-                'A zero recharge threshold removes recharge and qualification expiry requirements. Other checks still apply.'
-              )}
-            </p>
-          )}
-          {rules.follow_registration_risk && (
-            <p>
-              {t(
-                'Accounts under registration risk review cannot claim check-in rewards until cleared.'
-              )}
-            </p>
-          )}
+            )}
+          </>
+        ) : (
           <p>
-            {t('Next reset: {{date}}', {
-              date: new Intl.DateTimeFormat(locale, {
-                dateStyle: 'medium',
-                timeStyle: 'short',
-                timeZone: props.data.timezone,
-              }).format(props.data.next_reset_at * 1000),
-            })}
+            {t(
+              'A zero recharge threshold removes recharge and qualification expiry requirements. Other checks still apply.'
+            )}
           </p>
-        </div>
-      </CardContent>
-    </Card>
+        )}
+        {rules.follow_registration_risk && (
+          <p>
+            {t(
+              'Accounts under registration risk review cannot claim check-in rewards until cleared.'
+            )}
+          </p>
+        )}
+        <p>
+          {t('Next reset: {{date}}', {
+            date: new Intl.DateTimeFormat(locale, {
+              dateStyle: 'medium',
+              timeStyle: 'short',
+              timeZone: props.data.timezone,
+            }).format(props.data.next_reset_at * 1000),
+          })}
+        </p>
+      </div>
+    </Dialog>
   )
 }

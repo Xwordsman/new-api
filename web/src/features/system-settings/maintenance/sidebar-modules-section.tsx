@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useEffect, useMemo } from 'react'
-import { useForm } from 'react-hook-form'
+import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 
 import {
@@ -40,6 +40,7 @@ import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
 import { useUpdateOption } from '../hooks/use-update-option'
 import {
+  getSidebarExtensionLabels,
   SIDEBAR_MODULES_DEFAULT,
   type SidebarModulesAdminConfig,
   serializeSidebarModulesAdmin,
@@ -63,6 +64,7 @@ export function SidebarModulesSection({
 }: SidebarModulesSectionProps) {
   const { t } = useTranslation()
   const updateOption = useUpdateOption()
+  const extensions = getSidebarExtensionLabels(t)
 
   const sectionMeta: Record<string, { title: string; description: string }> = {
     chat: {
@@ -73,6 +75,7 @@ export function SidebarModulesSection({
       title: t('Console area'),
       description: t('Dashboards, tokens, and usage analytics.'),
     },
+    activities: extensions.activities,
     personal: {
       title: t('Personal area'),
       description: t('Wallet management and personal preferences.'),
@@ -98,14 +101,8 @@ export function SidebarModulesSection({
       },
     },
     console: {
-      benchmark: {
-        title: t('Model benchmark'),
-        description: t('Scheduled candy logic and SVG checks.'),
-      },
-      channel_monitor: {
-        title: t('Channel monitor'),
-        description: t('Published group health and effective multipliers.'),
-      },
+      channel_monitor: extensions.channel_monitor,
+      benchmark: extensions.benchmark,
       detail: {
         title: t('Dashboard'),
         description: t('Aggregated usage metrics and trend charts.'),
@@ -131,31 +128,18 @@ export function SidebarModulesSection({
         description: t('Background job tracker for queued work.'),
       },
     },
+    activities: {
+      checkin: extensions.checkin,
+      lucky_draw: extensions.lucky_draw,
+    },
     personal: {
-      lucky_draw: {
-        title: t('Lucky draw'),
-        description: t('View prize probabilities and draw wallet rewards.'),
-      },
-      checkin: {
-        title: t('Daily Check-in'),
-        description: t(
-          'View recharge qualification and claim daily check-in rewards.'
-        ),
-      },
-      leaderboard: {
-        title: t('Community leaderboard'),
-        description: t(
-          'Community activity, referral earnings, savings, and safety reminders.'
-        ),
-      },
       topup: {
         title: t('Wallet'),
         description: t('Top up balance and view billing history.'),
       },
-      tickets: {
-        title: t('Ticket center'),
-        description: t('Submit support tickets and follow up on replies.'),
-      },
+      referrals: extensions.referrals,
+      tickets: extensions.tickets,
+      leaderboard: extensions.leaderboard,
       personal: {
         title: t('Profile'),
         description: t('Personal settings and profile management.'),
@@ -197,6 +181,7 @@ export function SidebarModulesSection({
   const form = useForm<SidebarFormValues>({
     defaultValues: formDefaults,
   })
+  const values = useWatch({ control: form.control })
 
   useEffect(() => {
     form.reset(formDefaults)
@@ -244,8 +229,7 @@ export function SidebarModulesSection({
               <SettingsControlGroup key={sectionKey}>
                 <FormField
                   control={form.control}
-                  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                  name={`${sectionKey}.enabled` as any}
+                  name={`${sectionKey}.enabled`}
                   render={({ field }) => (
                     <SettingsSwitchItem>
                       <SettingsSwitchContent>
@@ -274,8 +258,7 @@ export function SidebarModulesSection({
                       <FormField
                         key={`${sectionKey}.${moduleKey}`}
                         control={form.control}
-                        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                        name={`${sectionKey}.${moduleKey}` as any}
+                        name={`${sectionKey}.${moduleKey}`}
                         render={({ field }) => (
                           <SettingsSwitchItem className='py-2'>
                             <SettingsSwitchContent>
@@ -288,10 +271,7 @@ export function SidebarModulesSection({
                               <Switch
                                 checked={Boolean(field.value)}
                                 onCheckedChange={field.onChange}
-                                disabled={
-                                  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                                  !form.watch(`${sectionKey}.enabled` as any)
-                                }
+                                disabled={!values[sectionKey]?.enabled}
                               />
                             </FormControl>
                           </SettingsSwitchItem>

@@ -24,7 +24,7 @@ import { toIntlLocale } from '@/i18n/languages'
 import zh from '@/i18n/locales/zh.json'
 
 import { RewardCalendar } from '../components/reward-calendar'
-import { formatCheckinPayment } from '../lib/format'
+import { formatCheckinPayment, formatCheckinReward } from '../lib/format'
 import { checkinDashboard } from './fixtures'
 
 afterEach(async () => {
@@ -49,8 +49,24 @@ test.each([
   }
 )
 
-test('an invalid interface language falls back without losing the payment amount', () => {
+test.each([
+  ['zhCN', '$0.000002'],
+  ['zhTW', '$0.000002'],
+  ['en', '$0.000002'],
+  ['fr', '0,000002\u00a0$'],
+  ['ru', '0,000002\u00a0$'],
+  ['ja', '$0.000002'],
+  ['vi', '0,000002\u00a0$'],
+])(
+  'a single quota unit keeps its full reward value in %s',
+  (language, expected) => {
+    expect(formatCheckinReward(1, toIntlLocale(language))).toBe(expected)
+  }
+)
+
+test('an invalid interface language falls back without losing the payment or reward amount', () => {
   const locale = toIntlLocale('invalid_locale_!')
+  expect(formatCheckinReward(1, locale)).toBe(formatCheckinReward(1, undefined))
   expect(formatCheckinPayment('1234.567891', 'USD', locale)).toBe(
     formatCheckinPayment('1234.567891', 'USD', undefined)
   )

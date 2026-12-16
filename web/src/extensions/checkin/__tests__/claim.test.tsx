@@ -229,6 +229,121 @@ test('a disabled check-in feature shows a closed state without exposing a claim 
   expect(api.post).not.toHaveBeenCalled()
 })
 
+test('the personal summary shows the fixed reward and stays above history with the calendar', async () => {
+  const user = userEvent.setup()
+  await renderCheckin()
+  const summary = await screen.findByRole('region', { name: 'alice' })
+  const calendar = screen.getByRole('region', { name: 'Check-in calendar' })
+  const history = screen.getByRole('region', { name: 'My check-in history' })
+  expect(summary.parentElement).toHaveClass('grid', '@3xl/checkin:grid-cols-2')
+  expect(summary.parentElement).toContainElement(calendar)
+  expect(summary.parentElement).not.toContainElement(history)
+  expect(calendar).toHaveClass('order-last', '@3xl/checkin:order-first')
+  expect(within(summary).getByLabelText('Fixed reward')).toHaveTextContent(
+    '$0.01'
+  )
+  expect(within(summary).getByLabelText('Total earned')).toHaveTextContent(
+    '$0.02'
+  )
+  expect(
+    within(history).getByRole('row', { name: /Nov 11, 2026/ })
+  ).toHaveTextContent('+$0.01')
+  expect(
+    within(calendar).getByRole('gridcell', { current: 'date' })
+  ).toHaveAccessibleName('November 12, 2026')
+  await user.click(screen.getByRole('button', { name: 'Check-in rules' }))
+  const rules = screen.getByRole('dialog', { name: 'Check-in rules' })
+  expect(within(rules).getByText('Fixed reward')).toBeVisible()
+  expect(within(rules).queryByText('Random')).not.toBeInTheDocument()
+  await user.keyboard('{Escape}')
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+})
+
+test('the monthly history pages through the actual wallet credits', async () => {
+  const user = userEvent.setup()
+  const records = ['11', '10', '09', '08', '07', '06'].map((day) => ({
+    checkin_date: `2026-11-${day}`,
+    quota_awarded: 5_000,
+  }))
+  const data = {
+    ...checkinDashboard,
+    records,
+    stats: {
+      month_checkins: 6,
+      total_checkins: 6,
+      month_quota: 30_000,
+      total_quota: 30_000,
+    },
+  }
+  vi.mocked(api.get).mockResolvedValue({ data: { success: true, data } })
+  await renderCheckin()
+  const history = within(
+    await screen.findByRole('region', { name: 'My check-in history' })
+  )
+  expect(history.getByText('Nov 11, 2026')).toBeVisible()
+  expect(history.queryByText('Nov 6, 2026')).not.toBeInTheDocument()
+  await user.click(history.getByRole('button', { name: 'Go to next page' }))
+  expect(history.getByRole('row', { name: /Nov 6, 2026/ })).toHaveTextContent(
+    '+$0.01'
+  )
+  expect(history.queryByText('Nov 11, 2026')).not.toBeInTheDocument()
+  await user.click(history.getByRole('button', { name: 'Go to previous page' }))
+  expect(history.getByText('Nov 11, 2026')).toBeVisible()
+})
+
+test('a successful random check-in replaces the range with the credited amount and updates history', async () => {
+  const user = userEvent.setup()
+  const data = {
+    ...checkinDashboard,
+    rules: {
+      ...checkinDashboard.rules,
+      reward_mode: 'random',
+      reward_max_quota: 25_000,
+    },
+  }
+  vi.mocked(api.get).mockResolvedValue({ data: { success: true, data } })
+  const reward = { checkin_date: data.today, quota_awarded: 12_345 }
+  vi.mocked(api.post).mockImplementation(async () => {
+    vi.mocked(api.get).mockResolvedValue({
+      data: {
+        success: true,
+        data: {
+          ...data,
+          claimable: false,
+          claim_reason: 'Already checked in today',
+          checked_in_today: true,
+          records: [reward, ...data.records],
+          stats: {
+            month_checkins: 2,
+            total_checkins: 3,
+            month_quota: 17_345,
+            total_quota: 22_345,
+          },
+        },
+      },
+    })
+    return { data: { success: true, data: reward } }
+  })
+  await renderCheckin()
+  expect(await screen.findByLabelText('Random reward')).toHaveTextContent(
+    '$0.01 – $0.05'
+  )
+  await user.click(screen.getByRole('button', { name: 'Check in now' }))
+  expect(
+    await screen.findByRole('button', { name: 'Checked in' })
+  ).toBeDisabled()
+  expect(screen.getByLabelText("Today's reward")).toHaveTextContent('+$0.02469')
+  expect(screen.getByLabelText('Check-ins this month')).toHaveTextContent('2')
+  expect(
+    screen.getByRole('gridcell', { current: 'date' })
+  ).toHaveAccessibleName('Check-in on November 12, 2026: $0.02469')
+  const history = screen.getByRole('region', { name: 'My check-in history' })
+  expect(
+    within(history).getByRole('row', { name: /Nov 12, 2026/ })
+  ).toHaveTextContent('+$0.02469')
+  expect(api.post).toHaveBeenCalledTimes(1)
+})
+
 test('insufficient verified recharge explains the missing amount and links to the wallet', async () => {
   vi.mocked(api.get).mockResolvedValue({
     data: {
@@ -258,24 +373,33 @@ test('insufficient verified recharge explains the missing amount and links to th
   expect(
     screen.getByText('Recharge CN¥30.00 more to reach the check-in threshold.')
   ).toBeVisible()
-  await user.click(screen.getByRole('button', { name: 'Go to wallet' }))
+  await user.click(screen.getByRole('link', { name: 'Go to wallet' }))
   await waitFor(() => expect(router.state.location.pathname).toBe('/wallet'))
   expect(api.post).not.toHaveBeenCalled()
 })
 
 test('the calendar uses the server month and prevents navigating beyond its current month', async () => {
   const user = userEvent.setup()
-  vi.mocked(api.get).mockImplementation(async (_url, config) => ({
-    data: {
-      success: true,
+  vi.mocked(api.get).mockImplementation(async (_url, config) => {
+    const month = (config?.params as { month?: string } | undefined)?.month
+    return {
       data: {
-        ...checkinDashboard,
-        month:
-          (config?.params as { month?: string } | undefined)?.month ??
-          checkinDashboard.month,
+        success: true,
+        data: month
+          ? {
+              ...checkinDashboard,
+              month,
+              records: [],
+              stats: {
+                ...checkinDashboard.stats,
+                month_checkins: 0,
+                month_quota: 0,
+              },
+            }
+          : checkinDashboard,
       },
-    },
-  }))
+    }
+  })
   await renderCheckin()
   expect(await screen.findByText('November 2026')).toBeVisible()
   expect(screen.getByRole('button', { name: 'Next month' })).toHaveAttribute(
@@ -293,6 +417,12 @@ test('the calendar uses the server month and prevents navigating beyond its curr
     params: { month: '2026-10' },
   })
   expect(screen.getByRole('button', { name: 'Next month' })).toBeEnabled()
+  expect(screen.getByText('No check-in records found')).toBeVisible()
+  expect(screen.getByLabelText('Check-ins this month')).toHaveTextContent('1')
+  expect(screen.getByRole('button', { name: 'Check in now' })).toBeEnabled()
+  await user.click(screen.getByRole('button', { name: 'Today' }))
+  expect(await screen.findByText('November 2026')).toBeVisible()
+  expect(screen.getByRole('row', { name: /Nov 11, 2026/ })).toBeVisible()
 })
 
 test('a duplicate claim refreshes the server state without reporting a second reward', async () => {
@@ -426,6 +556,7 @@ test('changing accounts closes an old verification challenge and does not retain
 })
 
 test('a zero recharge threshold explains that qualification has no expiry and omits recharge requirements', async () => {
+  const user = userEvent.setup()
   vi.mocked(api.get).mockResolvedValue({
     data: {
       success: true,
@@ -450,6 +581,8 @@ test('a zero recharge threshold explains that qualification has no expiry and om
   expect(
     await screen.findByRole('button', { name: 'Check in now' })
   ).toBeEnabled()
+  expect(screen.queryByRole('progressbar')).not.toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: 'Check-in rules' }))
   expect(
     screen.getByText(
       'A zero recharge threshold removes recharge and qualification expiry requirements. Other checks still apply.'

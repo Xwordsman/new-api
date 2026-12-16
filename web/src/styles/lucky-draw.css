@@ -16,13 +16,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-.draw-ticket {
-  background:
-    radial-gradient(ellipse at 94% 110%, #c2baff73 0 26%, transparent 26.5%),
-    radial-gradient(ellipse at 96% 130%, #d4e0ff2b 0 45%, transparent 45.5%),
-    linear-gradient(112deg, #5044dc, var(--primary) 44%, #8874f6);
-}
-
 .draw-stage {
   background:
     radial-gradient(

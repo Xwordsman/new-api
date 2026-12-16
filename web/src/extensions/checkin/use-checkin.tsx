@@ -27,10 +27,10 @@ import { Turnstile } from '@/components/turnstile'
 import { Button } from '@/components/ui/button'
 import { useStatus } from '@/hooks/use-status'
 import { toIntlLocale } from '@/i18n/languages'
-import { formatQuotaWithCurrency } from '@/lib/currency'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { CHECKIN_QUERY_KEY, claimCheckin, getCheckinDashboard } from './api'
+import { formatCheckinReward } from './lib/format'
 
 export function useCheckinDashboard(
   month?: string,
@@ -51,11 +51,10 @@ export function useCheckin(options?: { confirm?: boolean }) {
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const queryClient = useQueryClient()
   const { status } = useStatus()
-  const [month, setMonth] = useState<string>()
   const [verificationOpen, setVerificationOpen] = useState(false)
   const [token, setToken] = useState('')
   const [challenge, setChallenge] = useState(0)
-  const dashboard = useCheckinDashboard(month)
+  const dashboard = useCheckinDashboard()
   const claim = useMutation({
     mutationFn: claimCheckin,
     retry: false,
@@ -63,10 +62,7 @@ export function useCheckin(options?: { confirm?: boolean }) {
       setVerificationOpen(false)
       toast.success(
         t('Check-in successful! Earned {{quota}} quota', {
-          quota: formatQuotaWithCurrency(record.quota_awarded, {
-            locale,
-            abbreviate: false,
-          }),
+          quota: formatCheckinReward(record.quota_awarded, locale),
         })
       )
       await queryClient.invalidateQueries({ queryKey: ['account-balance'] })
@@ -187,6 +183,6 @@ export function useCheckin(options?: { confirm?: boolean }) {
     onClaim,
     verification,
     rewardDescription,
-    setMonth,
+    claiming: claim.isPending,
   }
 }

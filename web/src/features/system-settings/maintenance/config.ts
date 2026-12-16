@@ -16,6 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import type { TFunction } from 'i18next'
+
 export type HeaderNavAccessConfig = {
   enabled: boolean
   requireAuth: boolean
@@ -70,11 +72,15 @@ export const SIDEBAR_MODULES_DEFAULT: SidebarModulesAdminConfig = {
     midjourney: true,
     task: true,
   },
+  activities: {
+    enabled: true,
+    checkin: true,
+    lucky_draw: true,
+  },
   personal: {
     enabled: true,
     topup: true,
-    checkin: true,
-    lucky_draw: true,
+    referrals: true,
     tickets: true,
     leaderboard: true,
     personal: true,
@@ -89,6 +95,47 @@ export const SIDEBAR_MODULES_DEFAULT: SidebarModulesAdminConfig = {
     setting: true,
     subscription: true,
   },
+}
+
+export function getSidebarExtensionLabels(t: TFunction) {
+  return {
+    activities: {
+      title: t('Activities'),
+      description: t('Daily check-ins and lucky draws.'),
+    },
+    checkin: {
+      title: t('Daily Check-in'),
+      description: t(
+        'View recharge qualification and claim daily check-in rewards.'
+      ),
+    },
+    lucky_draw: {
+      title: t('Lucky draw'),
+      description: t('View prize probabilities and draw wallet rewards.'),
+    },
+    referrals: {
+      title: t('Referral program'),
+      description: t('Share your referral link and track rewards.'),
+    },
+    tickets: {
+      title: t('Ticket center'),
+      description: t('Submit support tickets and follow up on replies.'),
+    },
+    leaderboard: {
+      title: t('Community leaderboard'),
+      description: t(
+        'Community activity, referral earnings, savings, and safety reminders.'
+      ),
+    },
+    benchmark: {
+      title: t('Model benchmark'),
+      description: t('Scheduled candy logic and SVG checks.'),
+    },
+    channel_monitor: {
+      title: t('Channel monitor'),
+      description: t('Published group health and effective multipliers.'),
+    },
+  }
 }
 
 const toBoolean = (value: unknown, fallback: boolean): boolean => {
@@ -188,59 +235,58 @@ export function serializeHeaderNavModules(
   return JSON.stringify(config)
 }
 
+// Keep preferences sparse so new modules inherit the site's visibility.
+export function parseSidebarPreferences(
+  value: unknown
+): SidebarModulesAdminConfig | null {
+  if (!value) return null
+  try {
+    const parsed: unknown =
+      typeof value === 'string' ? JSON.parse(value) : value
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return null
+    }
+    const result: SidebarModulesAdminConfig = {}
+
+    for (const [sectionKey, raw] of Object.entries(parsed)) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue
+      if (sectionKey === '__proto__') continue
+      const sectionConfig: SidebarSectionConfig = { enabled: true }
+      for (const [moduleKey, value] of Object.entries(raw)) {
+        sectionConfig[moduleKey] = toBoolean(value, true)
+      }
+      result[sectionKey] = sectionConfig
+    }
+
+    // Before Activities had its own switch, hiding Personal hid both rewards.
+    const personal = result.personal
+    if (personal) {
+      const activities = result.activities ?? { enabled: personal.enabled }
+      for (const key of ['checkin', 'lucky_draw']) {
+        if (key in personal) {
+          activities[key] ??= personal[key]
+          delete personal[key]
+        }
+      }
+      result.activities = activities
+    }
+    return result
+  } catch {
+    return null
+  }
+}
+
 export function parseSidebarModulesAdmin(
   value: string | null | undefined
 ): SidebarModulesAdminConfig {
-  const defaults = cloneSidebarDefault()
-  // If empty string, null, or undefined, use default config
-  if (!value || value.trim() === '') return defaults
+  const config = cloneSidebarDefault()
+  const preferences = parseSidebarPreferences(value)
+  if (!preferences) return config
 
-  try {
-    const parsed = JSON.parse(value) as Record<string, unknown>
-    const result: SidebarModulesAdminConfig = {}
-
-    Object.entries(parsed).forEach(([sectionKey, raw]) => {
-      if (!raw || typeof raw !== 'object') return
-
-      const defaultSection = defaults[sectionKey] ?? { enabled: true }
-      const sectionConfig: SidebarSectionConfig = {
-        enabled: toBoolean(
-          (raw as Record<string, unknown>).enabled,
-          defaultSection.enabled ?? true
-        ),
-      }
-
-      Object.entries(raw as Record<string, unknown>).forEach(
-        ([moduleKey, moduleValue]) => {
-          if (moduleKey === 'enabled') return
-          sectionConfig[moduleKey] = toBoolean(
-            moduleValue,
-            defaultSection[moduleKey] ?? true
-          )
-        }
-      )
-
-      result[sectionKey] = sectionConfig
-    })
-
-    // Merge defaults to ensure expected sections exist
-    Object.entries(defaults).forEach(([sectionKey, config]) => {
-      if (!result[sectionKey]) {
-        result[sectionKey] = { ...config }
-        return
-      }
-
-      Object.entries(config).forEach(([moduleKey, moduleValue]) => {
-        if (!(moduleKey in result[sectionKey])) {
-          result[sectionKey][moduleKey] = moduleValue
-        }
-      })
-    })
-
-    return result
-  } catch {
-    return defaults
+  for (const [key, section] of Object.entries(preferences)) {
+    config[key] = { ...config[key], ...section }
   }
+  return config
 }
 
 export function serializeSidebarModulesAdmin(

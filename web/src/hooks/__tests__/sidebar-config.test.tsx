@@ -31,11 +31,13 @@ import {
   screen,
   waitFor,
 } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { checkIsActive } from '@/components/layout/lib/url-utils'
 import { invalidateModelPricing } from '@/features/model-pricing/api'
+import { SidebarModulesCard } from '@/features/profile/components/sidebar-modules-card'
 import {
   parseSidebarModulesAdmin,
   serializeSidebarModulesAdmin,
@@ -119,6 +121,157 @@ const allFeaturesEnabled = {
 }
 
 describe('extension sidebar visibility', () => {
+  it.each([
+    { saved: {}, drawEnabled: true },
+    {
+      saved: { personal: { lucky_draw: false, tickets: false } },
+      drawEnabled: false,
+    },
+  ])(
+    'saves independent personal and activity switches for $saved',
+    async ({ saved, drawEnabled }) => {
+      const user = userEvent.setup()
+      const { client, result } = sidebarFor(undefined, saved, true, {
+        ...allFeaturesEnabled,
+        leaderboard: false,
+      })
+      const put = vi
+        .spyOn(api, 'put')
+        .mockResolvedValue({ data: { success: true } })
+      render(
+        <QueryClientProvider client={client}>
+          <SidebarModulesCard initialConfig={JSON.stringify(saved)} />
+        </QueryClientProvider>
+      )
+
+      const draw = await screen.findByRole('switch', {
+        name: 'Lucky draw',
+        checked: drawEnabled,
+      })
+      expect(
+        screen.queryByRole('switch', { name: 'Community leaderboard' })
+      ).toBeNull()
+      if (!drawEnabled) await user.click(draw)
+      await user.click(
+        screen.getByRole('switch', { name: 'Personal Center Area' })
+      )
+      expect(draw).not.toHaveAttribute('aria-disabled', 'true')
+      expect(draw).toBeChecked()
+      expect(
+        screen.getByRole('switch', { name: 'Ticket center' })
+      ).toHaveAttribute('aria-disabled', 'true')
+      await user.click(screen.getByRole('button', { name: 'Save Changes' }))
+
+      await waitFor(() =>
+        expect(result.current.some((group) => group.id === 'personal')).toBe(
+          false
+        )
+      )
+      const serialized = useAuthStore.getState().auth.user?.sidebar_modules
+      expect(put).toHaveBeenCalledWith('/api/user/self', {
+        sidebar_modules: serialized,
+      })
+      const preferences = JSON.parse(serialized ?? '{}')
+      expect(preferences.personal).not.toHaveProperty('lucky_draw')
+      expect(preferences.activities.enabled).toBe(true)
+      expect(
+        result.current.find((group) => group.id === 'activities')?.items
+      ).toMatchObject([{ url: '/checkin' }, { url: '/lucky-draw' }])
+      client.clear()
+    }
+  )
+
+  it('groups check-in and lucky draw between general and personal without duplicating links', () => {
+    const { result } = sidebarFor(
+      undefined,
+      undefined,
+      true,
+      allFeaturesEnabled
+    )
+    const groups = result.current
+    const general = groups.findIndex((group) => group.id === 'general')
+    expect(groups[general + 1]).toMatchObject({
+      id: 'activities',
+      title: 'Activities',
+      items: [{ url: '/checkin' }, { url: '/lucky-draw' }],
+    })
+    expect(groups[general + 2].id).toBe('personal')
+    expect(groups[general + 2].items.map((item) => item.title)).toEqual([
+      'Wallet',
+      'Referral program',
+      'Ticket center',
+      'Community leaderboard',
+      'Profile',
+      'Security & Access',
+    ])
+  })
+
+  it('preserves legacy switches on save and lets the new group work independently', () => {
+    const config = parseSidebarModulesAdmin(
+      JSON.stringify({
+        personal: {
+          enabled: false,
+          checkin: true,
+          lucky_draw: false,
+          tickets: false,
+        },
+        custom: { enabled: true, reports: false },
+      })
+    )
+    expect(config.activities).toEqual({
+      enabled: false,
+      checkin: true,
+      lucky_draw: false,
+    })
+    config.activities.enabled = true
+    const saved = parseSidebarModulesAdmin(serializeSidebarModulesAdmin(config))
+    expect(saved.personal).not.toHaveProperty('checkin')
+    expect(saved.personal).not.toHaveProperty('lucky_draw')
+    expect(saved.personal.tickets).toBe(false)
+    expect(saved.custom.reports).toBe(false)
+    const { result } = sidebarFor(saved, undefined, true, allFeaturesEnabled)
+    expect(
+      result.current.find((group) => group.id === 'activities')?.items
+    ).toMatchObject([{ url: '/checkin' }])
+    expect(result.current.some((group) => group.id === 'personal')).toBe(false)
+  })
+
+  it.each([
+    [{ activities: { enabled: false } }, undefined],
+    [undefined, { activities: { enabled: false } }],
+    [undefined, { personal: { enabled: false } }],
+    [{ activities: { checkin: false } }, { personal: { lucky_draw: false } }],
+    [{ personal: { lucky_draw: false } }, { activities: { checkin: false } }],
+  ])(
+    'hides an empty activities group for site %j and user %j',
+    (admin, user) => {
+      const { result } = sidebarFor(admin, user, true, allFeaturesEnabled)
+      const titles = result.current.flatMap((group) =>
+        group.items.map((item) => item.title)
+      )
+      expect(titles).not.toContain('Daily Check-in')
+      expect(titles).not.toContain('Lucky draw')
+      expect(result.current.some((group) => group.id === 'activities')).toBe(
+        false
+      )
+    }
+  )
+
+  it('prioritizes explicit activity settings over old personal preferences', () => {
+    const { result } = sidebarFor(
+      { activities: { enabled: true }, personal: { enabled: false } },
+      {
+        activities: { checkin: true },
+        personal: { checkin: false, lucky_draw: false },
+      },
+      true,
+      allFeaturesEnabled
+    )
+    expect(
+      result.current.find((group) => group.id === 'activities')?.items
+    ).toMatchObject([{ url: '/checkin' }])
+  })
+
   it.each(extensionEntries)(
     'hides disabled %s even when sidebar preferences allow it',
     (feature, title) => {
@@ -157,6 +310,8 @@ describe('extension sidebar visibility', () => {
     ['personal', 'referrals', 'Referral program'],
     ['personal', 'checkin', 'Daily Check-in'],
     ['personal', 'lucky_draw', 'Lucky draw'],
+    ['activities', 'checkin', 'Daily Check-in'],
+    ['activities', 'lucky_draw', 'Lucky draw'],
     ['personal', 'tickets', 'Ticket center'],
     ['personal', 'leaderboard', 'Community leaderboard'],
   ])(

@@ -80,7 +80,12 @@ export function Profile() {
 
               <div className='space-y-4 sm:space-y-6 xl:sticky xl:top-6'>
                 {checkinEnabled && <CheckinEntryCard />}
-                {canConfigureSidebar && <SidebarModulesCard />}
+                {canConfigureSidebar && profile && (
+                  <SidebarModulesCard
+                    key={profile.id}
+                    initialConfig={profile.sidebar_modules}
+                  />
+                )}
               </div>
             </div>
           </CardStaggerItem>

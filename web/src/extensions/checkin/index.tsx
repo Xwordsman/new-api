@@ -16,26 +16,22 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { Link } from '@tanstack/react-router'
-import { CalendarCheck, RefreshCw, Wallet } from 'lucide-react'
+import { CalendarCheck, RefreshCw } from 'lucide-react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
 import { SectionPageLayout } from '@/components/layout'
 import { LoadingState } from '@/components/loading-state'
-import { StatCardValue } from '@/components/stat-card-value'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent } from '@/components/ui/card'
-import { toIntlLocale } from '@/i18n/languages'
-import { formatQuotaWithCurrency, getCurrencyDisplay } from '@/lib/currency'
-import { formatNumber } from '@/lib/format'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { CheckinEligibility } from './components/checkin-eligibility'
+import { CheckinHistory } from './components/checkin-history'
 import { CheckinRules } from './components/checkin-rules'
 import { RewardCalendar } from './components/reward-calendar'
-import { useCheckin } from './use-checkin'
+import { useCheckin, useCheckinDashboard } from './use-checkin'
 
 export function CheckinPage() {
   const userId = useAuthStore((state) => state.auth.user?.id)
@@ -43,49 +39,26 @@ export function CheckinPage() {
 }
 
 function AccountCheckin() {
-  const { t, i18n } = useTranslation()
-  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
-  const { dashboard, data, pending, onClaim, verification, setMonth } =
-    useCheckin()
-  const { meta } = getCurrencyDisplay()
-  const symbol = meta.kind === 'tokens' ? undefined : meta.symbol
-  const stats = data
-    ? [
-        {
-          title: t('Total check-ins'),
-          value: formatNumber(data.stats.total_checkins, locale),
-        },
-        {
-          title: t('Check-ins this month'),
-          value: formatNumber(data.stats.month_checkins, locale),
-        },
-        {
-          title: t('Rewards this month'),
-          value: formatQuotaWithCurrency(data.stats.month_quota, {
-            locale,
-            abbreviate: false,
-          }),
-          symbol,
-        },
-        {
-          title: t('Total earned'),
-          value: formatQuotaWithCurrency(data.stats.total_quota, {
-            locale,
-            abbreviate: false,
-          }),
-          symbol,
-        },
-      ]
-    : []
+  const { t } = useTranslation()
+  const {
+    dashboard,
+    data,
+    pending,
+    claiming,
+    onClaim,
+    verification,
+    rewardDescription,
+  } = useCheckin()
+  const [month, setMonth] = useState<string>()
+  const history = useCheckinDashboard(month, 'history')
+  const calendar = month ? history.data : data
 
   return (
     <SectionPageLayout>
       <SectionPageLayout.Title
         icon={CalendarCheck}
         eyebrow='DAILY CHECK-IN'
-        description={t(
-          'Unlock daily wallet rewards with verified recharge and keep track of every check-in.'
-        )}
+        description={data?.enabled ? rewardDescription : undefined}
       >
         {t('Daily Check-in')}
       </SectionPageLayout.Title>
@@ -93,19 +66,19 @@ function AccountCheckin() {
         <Button
           variant='outline'
           size='sm'
-          disabled={dashboard.isFetching}
-          onClick={() => void dashboard.refetch()}
+          disabled={pending || history.isFetching}
+          onClick={() => {
+            void dashboard.refetch()
+            if (month) void history.refetch()
+          }}
         >
           <RefreshCw aria-hidden='true' />
           {t('Refresh')}
         </Button>
-        <Button variant='outline' size='sm' render={<Link to='/wallet' />}>
-          <Wallet aria-hidden='true' />
-          {t('Wallet')}
-        </Button>
+        {data?.enabled && <CheckinRules data={data} />}
       </SectionPageLayout.Actions>
       <SectionPageLayout.Content>
-        <div className='w-full space-y-5 pb-6'>
+        <div className='@container/checkin space-y-5 pb-6'>
           {dashboard.isPending && <LoadingState />}
           {dashboard.isError && !data && (
             <ErrorState onRetry={() => void dashboard.refetch()} />
@@ -121,34 +94,40 @@ function AccountCheckin() {
           )}
           {data?.enabled && (
             <>
-              <div className='grid gap-4 sm:grid-cols-2 xl:grid-cols-4'>
-                {stats.map((stat) => (
-                  <Card key={stat.title} data-card-hover='false'>
-                    <CardContent className='space-y-4'>
-                      <p className='text-muted-foreground text-xs font-medium'>
-                        {stat.title}
-                      </p>
-                      <StatCardValue
-                        value={stat.value}
-                        currencySymbol={stat.symbol}
-                      />
-                    </CardContent>
-                  </Card>
-                ))}
-              </div>
-              <CheckinEligibility
-                data={data}
-                pending={pending}
-                onClaim={onClaim}
-              />
-              <div className='grid items-start gap-5 xl:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)]'>
-                <RewardCalendar
+              <div className='grid gap-5 @3xl/checkin:grid-cols-2'>
+                <CheckinEligibility
                   data={data}
-                  onMonthChange={setMonth}
-                  loading={dashboard.isFetching}
+                  pending={pending}
+                  claiming={claiming}
+                  onClaim={onClaim}
                 />
-                <CheckinRules data={data} />
+                {calendar && (
+                  <RewardCalendar
+                    data={calendar}
+                    onMonthChange={(next) =>
+                      setMonth(next === data.month ? undefined : next)
+                    }
+                    loading={month ? history.isFetching : dashboard.isFetching}
+                  />
+                )}
+                {!calendar && history.isError && (
+                  <ErrorState
+                    onRetry={() => void history.refetch()}
+                    action={
+                      <Button
+                        variant='outline'
+                        onClick={() => setMonth(undefined)}
+                      >
+                        {t('Today')}
+                      </Button>
+                    }
+                  />
+                )}
+                {!calendar && history.isPending && <LoadingState />}
               </div>
+              {calendar && (
+                <CheckinHistory key={calendar.month} data={calendar} />
+              )}
             </>
           )}
         </div>

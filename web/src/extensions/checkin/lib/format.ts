@@ -16,6 +16,17 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { formatQuotaWithCurrency } from '@/lib/currency'
+
+export function formatCheckinReward(quota: number, locale: string | undefined) {
+  return formatQuotaWithCurrency(quota, {
+    locale,
+    abbreviate: false,
+    digitsSmall: 6,
+    digitsLarge: 6,
+  })
+}
+
 // Payment currencies are independent from the wallet display currency.
 export function formatCheckinPayment(
   amount: string,

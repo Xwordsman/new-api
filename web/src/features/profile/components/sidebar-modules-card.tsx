@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { LayoutDashboard } from 'lucide-react'
-import { useCallback, useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -31,33 +31,51 @@ import {
 } from '@/components/ui/card'
 import { IconBadge } from '@/components/ui/icon-badge'
 import { Switch } from '@/components/ui/switch'
-import { parseSidebarModulesAdmin } from '@/features/system-settings/maintenance/config'
+import type { ExtensionFeatures } from '@/features/auth/types'
+import {
+  getSidebarExtensionLabels,
+  parseSidebarModulesAdmin,
+  parseSidebarPreferences,
+  type SidebarModulesAdminConfig as SidebarModulesConfig,
+} from '@/features/system-settings/maintenance/config'
 import { useStatus } from '@/hooks/use-status'
 import { api } from '@/lib/api'
 import { handleServerError } from '@/lib/handle-server-error'
 import { useAuthStore } from '@/stores/auth-store'
 
-type SidebarModuleConfig = {
-  enabled: boolean
-  [key: string]: boolean
-}
-
-type SidebarModulesConfig = Record<string, SidebarModuleConfig>
-
 type SectionDef = {
   key: string
   title: string
   description: string
-  modules: { key: string; title: string; description: string }[]
+  modules: {
+    key: string
+    title: string
+    description: string
+    feature?: keyof ExtensionFeatures
+  }[]
 }
 
-export function SidebarModulesCard() {
+export function SidebarModulesCard({
+  initialConfig,
+}: {
+  initialConfig?: string
+}) {
   const { t } = useTranslation()
   const { status } = useStatus()
   const [loading, setLoading] = useState(false)
-  const [config, setConfig] = useState<SidebarModulesConfig>({})
+  const [config, setConfig] = useState<SidebarModulesConfig>(
+    () => parseSidebarPreferences(initialConfig) ?? {}
+  )
   const currentUser = useAuthStore((s) => s.auth.user)
   const setUser = useAuthStore((s) => s.auth.setUser)
+  const extensions = getSidebarExtensionLabels(t)
+  const featureModule = (
+    key: keyof ExtensionFeatures & keyof typeof extensions
+  ) => ({
+    key,
+    feature: key,
+    ...extensions[key],
+  })
 
   const sectionDefs: SectionDef[] = [
     {
@@ -87,6 +105,8 @@ export function SidebarModulesCard() {
           title: t('Dashboard'),
           description: t('System data statistics'),
         },
+        featureModule('channel_monitor'),
+        featureModule('benchmark'),
         {
           key: 'token',
           title: t('Token Management'),
@@ -115,6 +135,11 @@ export function SidebarModulesCard() {
       ],
     },
     {
+      key: 'activities',
+      ...extensions.activities,
+      modules: [featureModule('checkin'), featureModule('lucky_draw')],
+    },
+    {
       key: 'personal',
       title: t('Personal Center Area'),
       description: t('User personal functions'),
@@ -124,18 +149,9 @@ export function SidebarModulesCard() {
           title: t('Wallet Management'),
           description: t('Balance and top-up management'),
         },
-        {
-          key: 'lucky_draw',
-          title: t('Lucky draw'),
-          description: t('View prize probabilities and draw wallet rewards.'),
-        },
-        {
-          key: 'checkin',
-          title: t('Daily Check-in'),
-          description: t(
-            'View recharge qualification and claim daily check-in rewards.'
-          ),
-        },
+        featureModule('referrals'),
+        { key: 'tickets', ...extensions.tickets },
+        featureModule('leaderboard'),
         {
           key: 'personal',
           title: t('Personal Settings'),
@@ -161,34 +177,12 @@ export function SidebarModulesCard() {
         const modules = section.modules.filter(
           (module) =>
             adminSection[module.key] === true &&
-            (module.key !== 'checkin' ||
-              status.extension_features?.checkin === true) &&
-            (module.key !== 'lucky_draw' ||
-              status.extension_features?.lucky_draw === true)
+            (!module.feature ||
+              status.extension_features?.[module.feature] === true)
         )
         return modules.length ? [{ ...section, modules }] : []
       })
     : []
-
-  const loadConfig = useCallback(async () => {
-    try {
-      const res = await api.get('/api/user/self')
-      if (res.data.success && res.data.data?.sidebar_modules) {
-        const raw = res.data.data.sidebar_modules
-        const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw
-        setConfig(parsed)
-      } else {
-        setConfig({})
-      }
-    } catch {
-      /* ignore */
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
-
-  useEffect(() => {
-    loadConfig()
-  }, [loadConfig])
 
   const toggleSection = (sectionKey: string, val: boolean) => {
     setConfig((prev) => ({
@@ -211,7 +205,11 @@ export function SidebarModulesCard() {
   const handleSave = async () => {
     setLoading(true)
     try {
-      const serialized = JSON.stringify(config)
+      // A saved Personal switch only governs Activities in legacy configs.
+      const serialized = JSON.stringify({
+        activities: { enabled: true },
+        ...config,
+      })
       const res = await api.put('/api/user/self', {
         sidebar_modules: serialized,
       })
@@ -281,6 +279,7 @@ export function SidebarModulesCard() {
                   </p>
                 </div>
                 <Switch
+                  aria-label={section.title}
                   checked={sectionEnabled}
                   onCheckedChange={(v) => toggleSection(section.key, v)}
                 />
@@ -297,11 +296,12 @@ export function SidebarModulesCard() {
                       <p className='truncate text-sm font-medium'>
                         {mod.title}
                       </p>
-                      <p className='text-muted-foreground truncate text-xs'>
+                      <p className='text-muted-foreground text-xs'>
                         {mod.description}
                       </p>
                     </div>
                     <Switch
+                      aria-label={mod.title}
                       checked={config[section.key]?.[mod.key] !== false}
                       onCheckedChange={(v) =>
                         toggleModule(section.key, mod.key, v)

@@ -126,6 +126,22 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
         ],
       },
       {
+        id: 'activities',
+        title: t('Activities'),
+        items: [
+          {
+            title: t('Daily Check-in'),
+            url: '/checkin',
+            icon: CalendarCheck,
+          },
+          {
+            title: t('Lucky draw'),
+            url: '/lucky-draw',
+            icon: Gift,
+          },
+        ],
+      },
+      {
         id: 'personal',
         title: t('Personal'),
         items: [
@@ -133,16 +149,6 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             title: t('Wallet'),
             url: '/wallet',
             icon: Wallet,
-          },
-          {
-            title: t('Lucky draw'),
-            url: '/lucky-draw',
-            icon: Gift,
-          },
-          {
-            title: t('Daily Check-in'),
-            url: '/checkin',
-            icon: CalendarCheck,
           },
           {
             title: t('Referral program'),
