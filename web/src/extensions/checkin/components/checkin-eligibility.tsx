@@ -63,17 +63,13 @@ export function CheckinEligibility({
     checked &&
     data.records?.find((record) => record.checkin_date === data.today)
   const blockedReason = data.claim_reason || eligibility.reason
-  let label =
-    rules.reward_mode === 'fixed' ? t('Fixed reward') : t('Random reward')
-  let amount = reward(rules.reward_min_quota)
+  let label = t("Today's reward")
+  let rewardText = t('Random reward')
   if (today) {
-    label = t("Today's reward")
-    amount = `+${reward(today.quota_awarded)}`
-  } else if (
-    rules.reward_mode === 'random' &&
-    rules.reward_max_quota !== rules.reward_min_quota
-  ) {
-    amount += ` – ${reward(rules.reward_max_quota)}`
+    rewardText = `+${reward(today.quota_awarded)}`
+  } else if (rules.reward_mode === 'fixed') {
+    label = t('Fixed reward')
+    rewardText = reward(rules.reward_min_quota)
   }
   let buttonLabel = t('Check in now')
   if (checked) buttonLabel = t('Checked in')
@@ -118,7 +114,7 @@ export function CheckinEligibility({
           >
             <p className='font-medium'>{label}</p>
             <p className='font-metric mt-1 text-2xl font-semibold wrap-anywhere tabular-nums @sm/summary:text-4xl'>
-              {amount}
+              {rewardText}
             </p>
           </div>
           <Button

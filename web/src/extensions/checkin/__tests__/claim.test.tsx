@@ -291,7 +291,7 @@ test('the monthly history pages through the actual wallet credits', async () => 
   expect(history.getByText('Nov 11, 2026')).toBeVisible()
 })
 
-test('a successful random check-in replaces the range with the credited amount and updates history', async () => {
+test('random check-in hides the range and shows the credited amount after claiming', async () => {
   const user = userEvent.setup()
   const data = {
     ...checkinDashboard,
@@ -325,9 +325,9 @@ test('a successful random check-in replaces the range with the credited amount a
     return { data: { success: true, data: reward } }
   })
   await renderCheckin()
-  expect(await screen.findByLabelText('Random reward')).toHaveTextContent(
-    '$0.01 – $0.05'
-  )
+  const banner = await screen.findByLabelText("Today's reward")
+  expect(banner).not.toHaveTextContent(/\d/)
+  expect(within(banner).getByText('Random reward')).toBeVisible()
   await user.click(screen.getByRole('button', { name: 'Check in now' }))
   expect(
     await screen.findByRole('button', { name: 'Checked in' })
