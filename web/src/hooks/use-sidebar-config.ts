@@ -186,25 +186,7 @@ function filterNavItems(
     .filter((item) => isNavItemVisible(item, adminConfig, userConfig, features))
 }
 
-/**
- * Filter sidebar navigation groups by admin × user sidebar_modules config.
- *
- * Three layers, AND-combined:
- *   0. Extension feature switches (status.extension_features). Unknown or
- *      disabled features stay hidden. Administrative settings remain reachable.
- *   1. Admin (status.SidebarModulesAdmin) — authoritative, falls back to
- *      SIDEBAR_MODULES_DEFAULT when empty/invalid. Disabling here hides the
- *      item for everyone regardless of user preference.
- *   2. User (auth.user.sidebar_modules) — narrower overlay, null sentinel
- *      means "don't narrow". A section/module is only hidden if the user
- *      explicitly set it to false; undefined fields default to visible so
- *      legacy users with empty sidebar_modules keep the full admin view.
- *      The overlay is also skipped entirely when the backend tells us the
- *      user cannot configure sidebar_settings (e.g. root accounts), so a
- *      stale historical value cannot lock them out of entries they have no
- *      UI to restore.
- */
-export function useSidebarConfig(navGroups: NavGroup[]): NavGroup[] {
+function useSidebarSettings() {
   const { status } = useStatus()
   const { auth } = useAuthStore()
   const features = status?.extension_features
@@ -229,6 +211,51 @@ export function useSidebarConfig(navGroups: NavGroup[]): NavGroup[] {
     return parseSidebarPreferences(auth?.user?.sidebar_modules)
   }, [auth?.user?.permissions?.sidebar_settings, auth?.user?.sidebar_modules])
 
+  return { adminConfig, userConfig, features }
+}
+
+export function useAccountSettingsNavigation() {
+  const { adminConfig, userConfig, features } = useSidebarSettings()
+  const showProfile = isModuleEnabled(
+    '/profile',
+    adminConfig,
+    userConfig,
+    features
+  )
+  const showSecurity = isModuleEnabled(
+    '/security',
+    adminConfig,
+    userConfig,
+    features
+  )
+  const sidebarUrl = !showProfile && showSecurity ? '/security' : '/profile'
+  // Keep preferences reachable from the avatar after hiding Profile in the sidebar.
+  const avatarUrl = isModuleEnabled('/profile', adminConfig, null, features)
+    ? '/profile'
+    : sidebarUrl
+  return { showProfile, showSecurity, sidebarUrl, avatarUrl } as const
+}
+
+/**
+ * Filter sidebar navigation groups by admin × user sidebar_modules config.
+ *
+ * Three layers, AND-combined:
+ *   0. Extension feature switches (status.extension_features). Unknown or
+ *      disabled features stay hidden. Administrative settings remain reachable.
+ *   1. Admin (status.SidebarModulesAdmin) — authoritative, falls back to
+ *      SIDEBAR_MODULES_DEFAULT when empty/invalid. Disabling here hides the
+ *      item for everyone regardless of user preference.
+ *   2. User (auth.user.sidebar_modules) — narrower overlay, null sentinel
+ *      means "don't narrow". A section/module is only hidden if the user
+ *      explicitly set it to false; undefined fields default to visible so
+ *      legacy users with empty sidebar_modules keep the full admin view.
+ *      The overlay is also skipped entirely when the backend tells us the
+ *      user cannot configure sidebar_settings (e.g. root accounts), so a
+ *      stale historical value cannot lock them out of entries they have no
+ *      UI to restore.
+ */
+export function useSidebarConfig(navGroups: NavGroup[]): NavGroup[] {
+  const { adminConfig, userConfig, features } = useSidebarSettings()
   const filteredNavGroups = useMemo(
     () =>
       navGroups
@@ -249,21 +276,6 @@ export function useSidebarConfig(navGroups: NavGroup[]): NavGroup[] {
  * dropdown's wallet link) so they honour the same "wallet display" toggle.
  */
 export function useIsSidebarModuleVisible(url: string): boolean {
-  const { status } = useStatus()
-  const { auth } = useAuthStore()
-
-  const adminConfig = parseSidebarModulesAdmin(
-    status?.SidebarModulesAdmin as string | null | undefined
-  )
-  const userConfig =
-    auth?.user?.permissions?.sidebar_settings === false
-      ? null
-      : parseSidebarPreferences(auth?.user?.sidebar_modules)
-
-  return isModuleEnabled(
-    url,
-    adminConfig,
-    userConfig,
-    status?.extension_features
-  )
+  const { adminConfig, userConfig, features } = useSidebarSettings()
+  return isModuleEnabled(url, adminConfig, userConfig, features)
 }

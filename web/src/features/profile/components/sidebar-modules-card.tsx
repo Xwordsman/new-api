@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { LayoutDashboard } from 'lucide-react'
-import { useState } from 'react'
+import { Fragment, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -154,7 +154,7 @@ export function SidebarModulesCard({
         featureModule('leaderboard'),
         {
           key: 'personal',
-          title: t('Personal Settings'),
+          title: t('Profile'),
           description: t('Personal info settings'),
         },
         {
@@ -264,56 +264,64 @@ export function SidebarModulesCard({
         </div>
       </CardHeader>
       <CardContent className='space-y-4 p-3 sm:space-y-5 sm:p-5'>
-        {visibleSectionDefs.map((section) => {
-          const sectionEnabled = config[section.key]?.enabled !== false
-          return (
-            <div
-              key={section.key}
-              className='bg-background/60 rounded-xl border p-3'
-            >
-              <div className='flex items-start justify-between gap-3'>
-                <div className='min-w-0'>
-                  <p className='text-sm font-medium'>{section.title}</p>
-                  <p className='text-muted-foreground text-xs'>
-                    {section.description}
-                  </p>
-                </div>
-                <Switch
-                  aria-label={section.title}
-                  checked={sectionEnabled}
-                  onCheckedChange={(v) => toggleSection(section.key, v)}
-                />
-              </div>
-              <div className='mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-1'>
-                {section.modules.map((mod) => (
-                  <div
-                    key={mod.key}
-                    className={`flex min-h-16 items-center justify-between rounded-lg border p-3 ${
-                      sectionEnabled ? '' : 'opacity-50'
-                    }`}
-                  >
-                    <div className='mr-2 min-w-0'>
-                      <p className='truncate text-sm font-medium'>
-                        {mod.title}
-                      </p>
-                      <p className='text-muted-foreground text-xs'>
-                        {mod.description}
-                      </p>
-                    </div>
-                    <Switch
-                      aria-label={mod.title}
-                      checked={config[section.key]?.[mod.key] !== false}
-                      onCheckedChange={(v) =>
-                        toggleModule(section.key, mod.key, v)
-                      }
-                      disabled={!sectionEnabled}
-                    />
+        <div className='grid gap-3 sm:grid-cols-2 xl:grid-cols-4'>
+          {visibleSectionDefs.map((section) => {
+            const sectionEnabled = config[section.key]?.enabled !== false
+            const firstTab =
+              section.key === 'personal'
+                ? section.modules.find(
+                    (mod) => mod.key === 'personal' || mod.key === 'security'
+                  )
+                : undefined
+            return (
+              <div
+                key={section.key}
+                className='bg-background/60 min-w-0 rounded-xl border p-3'
+              >
+                <div className='flex items-center justify-between gap-3 border-b pb-3'>
+                  <div className='min-w-0'>
+                    <p className='text-sm font-semibold'>{section.title}</p>
+                    <p className='text-muted-foreground text-xs'>
+                      {section.description}
+                    </p>
                   </div>
-                ))}
+                  <Switch
+                    aria-label={section.title}
+                    checked={sectionEnabled}
+                    onCheckedChange={(v) => toggleSection(section.key, v)}
+                  />
+                </div>
+                <div className='mt-1'>
+                  {section.modules.map((mod) => (
+                    <Fragment key={mod.key}>
+                      {mod === firstTab && (
+                        <h4 className='text-muted-foreground mt-1 border-t pt-2 text-xs font-semibold'>
+                          {t('Account settings')}
+                        </h4>
+                      )}
+                      <div className='flex min-h-9 items-center justify-between gap-2 py-1.5'>
+                        <span
+                          title={mod.description}
+                          className='min-w-0 text-sm'
+                        >
+                          {mod.title}
+                        </span>
+                        <Switch
+                          aria-label={mod.title}
+                          checked={config[section.key]?.[mod.key] !== false}
+                          onCheckedChange={(v) =>
+                            toggleModule(section.key, mod.key, v)
+                          }
+                          disabled={!sectionEnabled}
+                        />
+                      </div>
+                    </Fragment>
+                  ))}
+                </div>
               </div>
-            </div>
-          )
-        })}
+            )
+          })}
+        </div>
 
         <div className='flex flex-col-reverse gap-2 border-t pt-4 sm:flex-row sm:justify-end'>
           <Button variant='outline' onClick={handleReset}>

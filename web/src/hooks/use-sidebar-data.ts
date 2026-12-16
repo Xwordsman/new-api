@@ -35,11 +35,10 @@ import {
   Radio,
   ServerCog,
   Settings,
-  ShieldCheck,
   Sparkles,
   Ticket,
   Trophy,
-  User,
+  UserCog,
   Users,
   Wallet,
   Workflow,
@@ -47,6 +46,7 @@ import {
 import { useTranslation } from 'react-i18next'
 
 import type { SidebarBadges, SidebarData } from '@/components/layout/types'
+import { useAccountSettingsNavigation } from '@/hooks/use-sidebar-config'
 import { ROLE } from '@/lib/roles'
 
 /**
@@ -57,6 +57,7 @@ import { ROLE } from '@/lib/roles'
  */
 export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
   const { t } = useTranslation()
+  const { sidebarUrl } = useAccountSettingsNavigation()
 
   return {
     navGroups: [
@@ -166,14 +167,11 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             icon: Trophy,
           },
           {
-            title: t('Profile'),
-            url: '/profile',
-            icon: User,
-          },
-          {
-            title: t('Security & Access'),
-            url: '/security',
-            icon: ShieldCheck,
+            title: t('Account settings'),
+            url: sidebarUrl,
+            activeUrls: ['/profile', '/security'],
+            configUrls: ['/profile', '/security'],
+            icon: UserCog,
           },
         ],
       },

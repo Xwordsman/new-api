@@ -60,10 +60,13 @@ export function AccountActionCard(props: AccountActionCardProps) {
     <>
       <Card
         data-card-hover='false'
-        className={`gap-0 py-0 ${props.action === 'delete' ? 'ring-destructive/30' : ''}`}
+        className={`gap-0 py-0 ${props.action === 'delete' ? 'bg-destructive/5 ring-destructive/30' : ''}`}
       >
         <div className='flex items-center gap-3 px-3 py-2.5 sm:px-4'>
-          <IconBadge tone='neutral' size='sm'>
+          <IconBadge
+            tone={props.action === 'delete' ? 'destructive' : 'primary'}
+            size='sm'
+          >
             <action.icon />
           </IconBadge>
           <div className='min-w-0 flex-1 space-y-0.5'>

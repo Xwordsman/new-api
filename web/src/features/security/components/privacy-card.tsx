@@ -18,17 +18,16 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation } from '@tanstack/react-query'
 import { Loader2 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { Button } from '@/components/ui/button'
-import { Label } from '@/components/ui/label'
-import { Switch } from '@/components/ui/switch'
-import { TitledCard } from '@/components/ui/titled-card'
+import { Card } from '@/components/ui/card'
 import { updateUserSettings } from '@/features/profile/api'
 import { parseUserSettings } from '@/features/profile/lib/format'
 import type { UserProfile } from '@/features/profile/types'
+import { SettingsSwitchField } from '@/features/system-settings/components/settings-form-layout'
 import { handleServerError } from '@/lib/handle-server-error'
 import { createServerError } from '@/lib/server-error-message'
 
@@ -42,11 +41,6 @@ export function PrivacyCard(props: PrivacyCardProps) {
   const [recordIpLog, setRecordIpLog] = useState(() =>
     Boolean(parseUserSettings(props.profile.setting).record_ip_log)
   )
-  useEffect(() => {
-    setRecordIpLog(
-      Boolean(parseUserSettings(props.profile.setting).record_ip_log)
-    )
-  }, [props.profile.setting])
 
   const save = useMutation({
     mutationFn: async () => {
@@ -64,34 +58,29 @@ export function PrivacyCard(props: PrivacyCardProps) {
   })
 
   return (
-    <TitledCard
-      title={t('Show IP addresses in my logs')}
-      description={t(
-        'API IP addresses are retained for security. This setting controls their visibility in your logs.'
-      )}
-      disableHoverEffect
+    <Card
+      data-card-hover='false'
+      className='gap-3 p-3 sm:flex-row sm:items-center sm:gap-6 sm:p-4'
     >
-      <div className='flex items-center justify-between gap-4'>
-        <Label htmlFor='security-record-ip'>
-          {t('Show IP addresses in my logs')}
-        </Label>
-        <Switch
-          id='security-record-ip'
-          checked={recordIpLog}
-          onCheckedChange={setRecordIpLog}
-          disabled={save.isPending}
-        />
-      </div>
-      <div className='mt-4 flex justify-end'>
-        <Button
-          type='button'
-          onClick={() => save.mutate()}
-          disabled={save.isPending}
-        >
-          {save.isPending && <Loader2 className='size-4 animate-spin' />}
-          {save.isPending ? t('Saving...') : t('Save Settings')}
-        </Button>
-      </div>
-    </TitledCard>
+      <SettingsSwitchField
+        controlId='security-record-ip'
+        label={t('Show IP addresses in my logs')}
+        description={t(
+          'API IP addresses are retained for security. This setting controls their visibility in your logs.'
+        )}
+        checked={recordIpLog}
+        onCheckedChange={setRecordIpLog}
+        disabled={save.isPending}
+        className='flex-1 py-0'
+      />
+      <Button
+        type='button'
+        onClick={() => save.mutate()}
+        disabled={save.isPending}
+      >
+        {save.isPending && <Loader2 className='size-4 animate-spin' />}
+        {save.isPending ? t('Saving...') : t('Save Settings')}
+      </Button>
+    </Card>
   )
 }

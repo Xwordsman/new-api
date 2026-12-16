@@ -16,12 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { Settings } from 'lucide-react'
-import { useTranslation } from 'react-i18next'
-
 import { Card, CardContent, CardHeader } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
-import { TitledCard } from '@/components/ui/titled-card'
 
 import type { UserProfile } from '../types'
 import { NotificationTab } from './tabs/notification-tab'
@@ -45,8 +41,6 @@ export function ProfileSettingsCard({
   quotaRemindEnabled,
   quotaRemindThreshold,
 }: ProfileSettingsCardProps) {
-  const { t } = useTranslation()
-
   if (loading) {
     return (
       <Card data-card-hover='false' className='gap-0 overflow-hidden py-0'>
@@ -63,20 +57,15 @@ export function ProfileSettingsCard({
     )
   }
 
+  if (!profile) return null
+
   return (
-    <TitledCard
-      title={t('Settings')}
-      description={t('Settings & Preferences')}
-      icon={<Settings className='h-4 w-4' />}
-      iconTone='info'
-      disableHoverEffect
-    >
-      <NotificationTab
-        profile={profile}
-        onUpdate={onProfileUpdate}
-        quotaRemindEnabled={quotaRemindEnabled}
-        quotaRemindThreshold={quotaRemindThreshold}
-      />
-    </TitledCard>
+    <NotificationTab
+      key={profile.id}
+      profile={profile}
+      onUpdate={onProfileUpdate}
+      quotaRemindEnabled={quotaRemindEnabled}
+      quotaRemindThreshold={quotaRemindThreshold}
+    />
   )
 }

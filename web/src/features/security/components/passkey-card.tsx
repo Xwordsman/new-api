@@ -106,16 +106,16 @@ export function PasskeyCard({ loading: pageLoading }: PasskeyCardProps) {
       const failure = AuthOperationError.from(error)
       if (failure.code !== 'AUTH_CANCELLED') handleServerError(failure)
     }
-  }, [registering, remove, removing, t, verification])
+  }, [registering, remove, removing, setConfirmOpen, t, verification])
 
   if (pageLoading || loading) {
     return (
       <Card data-card-hover='false' className='gap-0 overflow-hidden py-0'>
-        <CardHeader className='p-3 sm:p-5'>
+        <CardHeader className='gap-1 p-3 sm:px-4 sm:py-3'>
           <Skeleton className='h-6 w-48' />
           <Skeleton className='mt-2 h-4 w-64' />
         </CardHeader>
-        <CardContent className='p-3 sm:p-5'>
+        <CardContent className='border-t p-3 sm:p-4'>
           <Skeleton className='h-20 w-full' />
         </CardContent>
       </Card>
@@ -164,19 +164,19 @@ export function PasskeyCard({ loading: pageLoading }: PasskeyCardProps) {
   return (
     <>
       <Card data-card-hover='false' className='gap-0 overflow-hidden py-0'>
-        <CardHeader className='p-3 sm:p-5'>
-          <CardTitle className='text-lg tracking-tight sm:text-xl'>
+        <CardHeader className='gap-1 p-3 sm:px-4 sm:py-3'>
+          <CardTitle className='text-base tracking-tight'>
             {t('Passkey Login')}
           </CardTitle>
-          <CardDescription className='text-xs sm:text-sm'>
+          <CardDescription className='text-xs'>
             {t('Use Passkey to sign in without entering your password.')}
           </CardDescription>
         </CardHeader>
 
-        <CardContent className='p-3 sm:p-5'>
-          <div className='space-y-6'>
-            <div className='flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between xl:flex-col 2xl:flex-row'>
-              <div className='flex items-start gap-4'>
+        <CardContent className='border-t p-3 sm:p-4'>
+          <div className='space-y-4'>
+            <div className='flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between'>
+              <div className='flex min-w-0 items-start gap-3'>
                 <IconBadge tone='info' size='sm'>
                   <KeyRound />
                 </IconBadge>
@@ -206,7 +206,7 @@ export function PasskeyCard({ loading: pageLoading }: PasskeyCardProps) {
 
               {!enabled && (
                 <Button
-                  className='w-full sm:w-auto xl:w-full 2xl:w-auto'
+                  className='w-full sm:w-auto'
                   onClick={handleRegister}
                   disabled={!supported || registering || verification.isActive}
                 >
@@ -219,7 +219,7 @@ export function PasskeyCard({ loading: pageLoading }: PasskeyCardProps) {
             </div>
 
             {enabled && (
-              <div className='flex flex-col gap-3 border-t pt-6 sm:flex-row xl:flex-col 2xl:flex-row'>
+              <div className='flex flex-col gap-3 border-t pt-4 sm:flex-row'>
                 <AlertDialog open={confirmOpen} onOpenChange={setConfirmOpen}>
                   <AlertDialogTrigger
                     render={

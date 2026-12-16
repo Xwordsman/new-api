@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { KeyRound, Plus } from 'lucide-react'
-import { useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
@@ -89,7 +89,13 @@ export function AccessTokensCard() {
     [catalog]
   )
   const atLimit = !!list && !!catalog && list.items.length >= catalog.max_tokens
-  const now = Date.now()
+  const [clock, setClock] = useState(Date.now)
+  const now = Math.max(clock, access.list.dataUpdatedAt)
+  useEffect(() => {
+    if (!list?.items.length) return
+    const timer = window.setInterval(() => setClock(Date.now()), 30_000)
+    return () => window.clearInterval(timer)
+  }, [list?.items.length])
 
   const confirmRevoke = async () => {
     const target = revokeTarget
@@ -174,7 +180,7 @@ export function AccessTokensCard() {
         {list.items.length === 0 ? (
           <EmptyState
             icon={KeyRound}
-            className='min-h-40'
+            className='min-h-24'
             title={t('No access tokens')}
           />
         ) : (
@@ -206,14 +212,14 @@ export function AccessTokensCard() {
   return (
     <>
       <Card data-card-hover='false'>
-        <CardHeader>
+        <CardHeader className='max-sm:flex max-sm:flex-col max-sm:gap-2'>
           <CardTitle>{t('Access tokens')}</CardTitle>
           <CardDescription>
             {t(
               'Use access tokens to call the dashboard API from scripts. Each token only has the permissions you select.'
             )}
           </CardDescription>
-          <CardAction className='flex flex-wrap justify-end gap-2'>
+          <CardAction className='flex flex-wrap gap-2 sm:justify-end'>
             <Button size='sm' variant='outline' onClick={() => setRecords({})}>
               {t('Access records')}
             </Button>

@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useEffect, useMemo } from 'react'
+import { Fragment, useEffect, useMemo } from 'react'
 import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 
@@ -255,28 +255,35 @@ export function SidebarModulesSection({
                       description: t('Custom module'),
                     }
                     return (
-                      <FormField
-                        key={`${sectionKey}.${moduleKey}`}
-                        control={form.control}
-                        name={`${sectionKey}.${moduleKey}`}
-                        render={({ field }) => (
-                          <SettingsSwitchItem className='py-2'>
-                            <SettingsSwitchContent>
-                              <FormLabel>{moduleInfo.title}</FormLabel>
-                              <FormDescription>
-                                {moduleInfo.description}
-                              </FormDescription>
-                            </SettingsSwitchContent>
-                            <FormControl>
-                              <Switch
-                                checked={Boolean(field.value)}
-                                onCheckedChange={field.onChange}
-                                disabled={!values[sectionKey]?.enabled}
-                              />
-                            </FormControl>
-                          </SettingsSwitchItem>
-                        )}
-                      />
+                      <Fragment key={`${sectionKey}.${moduleKey}`}>
+                        {sectionKey === 'personal' &&
+                          moduleKey === 'personal' && (
+                            <h4 className='col-span-full border-t pt-3 text-sm font-semibold'>
+                              {t('Account settings')}
+                            </h4>
+                          )}
+                        <FormField
+                          control={form.control}
+                          name={`${sectionKey}.${moduleKey}`}
+                          render={({ field }) => (
+                            <SettingsSwitchItem className='py-2'>
+                              <SettingsSwitchContent>
+                                <FormLabel>{moduleInfo.title}</FormLabel>
+                                <FormDescription>
+                                  {moduleInfo.description}
+                                </FormDescription>
+                              </SettingsSwitchContent>
+                              <FormControl>
+                                <Switch
+                                  checked={Boolean(field.value)}
+                                  onCheckedChange={field.onChange}
+                                  disabled={!values[sectionKey]?.enabled}
+                                />
+                              </FormControl>
+                            </SettingsSwitchItem>
+                          )}
+                        />
+                      </Fragment>
                     )
                   })}
                 </SettingsControlChildren>

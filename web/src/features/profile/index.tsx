@@ -16,20 +16,17 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { UserRound } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
-import { SectionPageLayout } from '@/components/layout'
+import { ErrorState } from '@/components/error-state'
 import {
   CardStaggerContainer,
   CardStaggerItem,
 } from '@/components/page-transition'
-import { useIsSidebarModuleVisible } from '@/hooks/use-sidebar-config'
 import { useStatus } from '@/hooks/use-status'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { CheckinEntryCard } from './components/checkin-calendar-card'
-import { LanguagePreferencesCard } from './components/language-preferences-card'
+import { AccountSettingsLayout } from './components/account-settings-layout'
 import { ProfileHeader } from './components/profile-header'
 import { ProfileSettingsCard } from './components/profile-settings-card'
 import { SidebarModulesCard } from './components/sidebar-modules-card'
@@ -37,60 +34,50 @@ import { useProfile } from './hooks'
 
 export function Profile() {
   const { t } = useTranslation()
-  const { profile, loading, refreshProfile } = useProfile()
+  const { profile, loading, refreshProfile, fetchProfile } = useProfile()
   const { status } = useStatus()
   const permissions = useAuthStore((s) => s.auth.user?.permissions)
 
-  const checkinEnabled = useIsSidebarModuleVisible('/checkin')
   const canConfigureSidebar = permissions?.sidebar_settings !== false
   // Older cached status payloads lack these fields; the site default is on.
   const quotaRemindEnabled = status?.quota_remind_enabled !== false
   const quotaRemindThreshold = status?.quota_remind_threshold ?? 0
 
+  if (!loading && !profile) {
+    return (
+      <AccountSettingsLayout activeTab='/profile'>
+        <ErrorState
+          title={t('Failed to load profile')}
+          onRetry={() => void fetchProfile()}
+        />
+      </AccountSettingsLayout>
+    )
+  }
+
   return (
-    <SectionPageLayout>
-      <SectionPageLayout.Title
-        icon={UserRound}
-        eyebrow='PROFILE'
-        description={t('Manage your profile, preferences and account details.')}
-      >
-        {t('Profile')}
-      </SectionPageLayout.Title>
-      <SectionPageLayout.Content>
-        <CardStaggerContainer className='flex w-full flex-col gap-4 sm:gap-6'>
+    <AccountSettingsLayout activeTab='/profile'>
+      <CardStaggerContainer className='flex w-full flex-col gap-4 sm:gap-5'>
+        <CardStaggerItem>
+          <ProfileHeader profile={profile} loading={loading} />
+        </CardStaggerItem>
+        <CardStaggerItem>
+          <ProfileSettingsCard
+            profile={profile}
+            loading={loading}
+            onProfileUpdate={refreshProfile}
+            quotaRemindEnabled={quotaRemindEnabled}
+            quotaRemindThreshold={quotaRemindThreshold}
+          />
+        </CardStaggerItem>
+        {canConfigureSidebar && profile && (
           <CardStaggerItem>
-            <ProfileHeader profile={profile} loading={loading} />
+            <SidebarModulesCard
+              key={profile.id}
+              initialConfig={profile.sidebar_modules}
+            />
           </CardStaggerItem>
-
-          <CardStaggerItem>
-            <div className='grid gap-4 sm:gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(360px,0.46fr)] xl:items-start'>
-              <div className='space-y-4 sm:space-y-6'>
-                <ProfileSettingsCard
-                  profile={profile}
-                  loading={loading}
-                  onProfileUpdate={refreshProfile}
-                  quotaRemindEnabled={quotaRemindEnabled}
-                  quotaRemindThreshold={quotaRemindThreshold}
-                />
-                <LanguagePreferencesCard
-                  profile={profile}
-                  onProfileUpdate={refreshProfile}
-                />
-              </div>
-
-              <div className='space-y-4 sm:space-y-6 xl:sticky xl:top-6'>
-                {checkinEnabled && <CheckinEntryCard />}
-                {canConfigureSidebar && profile && (
-                  <SidebarModulesCard
-                    key={profile.id}
-                    initialConfig={profile.sidebar_modules}
-                  />
-                )}
-              </div>
-            </div>
-          </CardStaggerItem>
-        </CardStaggerContainer>
-      </SectionPageLayout.Content>
-    </SectionPageLayout>
+        )}
+      </CardStaggerContainer>
+    </AccountSettingsLayout>
   )
 }

@@ -25,6 +25,7 @@ import {
   RouterProvider,
 } from '@tanstack/react-router'
 import {
+  act,
   cleanup,
   render,
   screen,
@@ -35,6 +36,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { Profile } from '@/features/profile'
+import * as profileApi from '@/features/profile/api'
 import type { UserProfile } from '@/features/profile/types'
 import { api } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth-store'
@@ -100,6 +102,20 @@ beforeEach(() => {
     if (url === '/api/user/sessions') {
       return { data: { success: true, data: [] } }
     }
+    if (url === '/api/user/oauth/bindings') {
+      return {
+        data: {
+          success: true,
+          data: [
+            {
+              provider_id: 1,
+              provider_name: 'Gitea',
+              provider_user_id: 'alice-gitea',
+            },
+          ],
+        },
+      }
+    }
     throw new Error(`Unexpected GET ${url}`)
   })
 })
@@ -111,11 +127,15 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-async function renderPage(path = '/security') {
+async function renderPage(
+  path = '/security',
+  personal?: Record<string, boolean>
+) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
   client.setQueryData(['status'], {
+    SidebarModulesAdmin: personal ? JSON.stringify({ personal }) : '',
     checkin_enabled: false,
     wechat_login: true,
     github_oauth: true,
@@ -137,13 +157,13 @@ async function renderPage(path = '/security') {
     path: '/security',
     component: Security,
   })
-  const personal = createRoute({
+  const profileRoute = createRoute({
     getParentRoute: () => root,
     path: '/profile',
     component: Profile,
   })
   const router = createRouter({
-    routeTree: root.addChildren([security, personal]),
+    routeTree: root.addChildren([security, profileRoute]),
     history: createMemoryHistory({ initialEntries: [path] }),
   })
   await router.load()
@@ -155,8 +175,42 @@ async function renderPage(path = '/security') {
   return { ...rendered, router }
 }
 
-describe('security page migration', () => {
-  it('places account management on the left and verification and privacy on the right', async () => {
+describe('account settings', () => {
+  it('tracks the selected tab in the address and browser history', async () => {
+    const user = userEvent.setup()
+    const { router } = await renderPage('/profile')
+    expect(
+      await screen.findByRole('tab', { name: 'Profile', selected: true })
+    ).toBeVisible()
+    await user.click(screen.getByRole('tab', { name: 'Security & Access' }))
+    expect(
+      await screen.findByRole('button', { name: 'Change Password' })
+    ).toBeVisible()
+    expect(router.state.location.pathname).toBe('/security')
+    expect(
+      screen.getByRole('tab', { name: 'Security & Access', selected: true })
+    ).toBeVisible()
+    router.history.back()
+    expect(
+      await screen.findByRole('tab', { name: 'Profile', selected: true })
+    ).toBeVisible()
+    expect(router.state.location.pathname).toBe('/profile')
+  })
+
+  it('shows only the enabled tab when opened from the sidebar', async () => {
+    await renderPage('/security', { personal: false, security: true })
+    expect(
+      await screen.findByRole('tab', {
+        name: 'Security & Access',
+        selected: true,
+      })
+    ).toBeVisible()
+    expect(
+      screen.queryByRole('tab', { name: 'Profile' })
+    ).not.toBeInTheDocument()
+  })
+
+  it('groups authentication with verification and places destructive actions last', async () => {
     await renderPage()
     const login = await screen.findByRole('region', {
       name: 'Login & Authentication',
@@ -167,41 +221,35 @@ describe('security page migration', () => {
         .map((region) => within(region).getAllByRole('heading')[0].textContent)
     ).toEqual([
       'Login & Authentication',
+      'Security verification',
       'Sessions & Access',
-      'Account Actions',
       'Privacy',
+      'Danger zone',
     ])
     expect(
       within(login).getByRole('button', { name: 'Change Password' })
     ).toBeVisible()
     expect(within(login).getByText('Account Bindings')).toBeVisible()
-    const verification = screen.getByRole('complementary', {
+    const verification = screen.getByRole('region', {
       name: 'Security verification',
     })
     expect(await within(verification).findByText('Passkey Login')).toBeVisible()
     expect(
       await within(verification).findByText('Two-Factor Authentication')
     ).toBeVisible()
-    expect(
-      within(verification).getByRole('switch', {
-        name: 'Show IP addresses in my logs',
-      })
-    ).toBeVisible()
-    expect(verification).toHaveClass('xl:sticky', 'xl:top-0')
-    expect(verification.parentElement).toHaveClass(
-      'grid',
-      'xl:grid-cols-[minmax(0,1fr)_minmax(360px,0.46fr)]'
-    )
     const access = screen.getByRole('region', { name: 'Sessions & Access' })
     expect(within(access).getByText('Access tokens')).toBeVisible()
     expect(
       await within(access).findByText('No active login sessions')
     ).toBeVisible()
     expect(
-      screen.getByRole('switch', { name: 'Show IP addresses in my logs' })
+      within(screen.getByRole('region', { name: 'Privacy' })).getByRole(
+        'switch',
+        { name: 'Show IP addresses in my logs' }
+      )
     ).toBeVisible()
     expect(
-      within(screen.getByRole('region', { name: 'Account Actions' })).getByRole(
+      within(screen.getByRole('region', { name: 'Danger zone' })).getByRole(
         'button',
         { name: 'Delete Account' }
       )
@@ -213,15 +261,44 @@ describe('security page migration', () => {
     const bindings = await screen.findByRole('list', {
       name: 'Account Bindings',
     })
+    expect(await within(bindings).findByText('alice-gitea')).toBeVisible()
     expect(within(bindings).getAllByRole('listitem')).toHaveLength(5)
     expect(within(bindings).getByText('Gitea')).toBeVisible()
     expect(bindings).toHaveClass(
       'grid-cols-1',
       'sm:grid-cols-2',
-      'lg:grid-cols-3',
+      'xl:grid-cols-2',
       'gap-2'
     )
     expect(screen.queryByText('Custom OAuth')).not.toBeInTheDocument()
+  })
+
+  it('retries a failed binding lookup and clears pending confirmation on sign-out', async () => {
+    const user = userEvent.setup()
+    vi.spyOn(profileApi, 'getSelfOAuthBindings').mockResolvedValueOnce({
+      success: false,
+    })
+    await renderPage()
+    const bindings = await screen.findByRole('list', {
+      name: 'Account Bindings',
+    })
+    expect(
+      await within(bindings).findByText('Failed to load data')
+    ).toBeVisible()
+    expect(
+      within(bindings).queryByRole('button', { name: 'Unbind' })
+    ).toBeNull()
+    await user.click(within(bindings).getByRole('button', { name: 'Retry' }))
+    await user.click(
+      await within(bindings).findByRole('button', { name: 'Unbind' })
+    )
+    expect(
+      await screen.findByText(/Are you sure you want to unbind/)
+    ).toBeVisible()
+    act(() => useAuthStore.getState().auth.reset())
+    await waitFor(() =>
+      expect(screen.queryByText(/Are you sure you want to unbind/)).toBeNull()
+    )
   })
 
   it('the password action opens the existing dialog by keyboard and Escape closes it', async () => {
@@ -262,6 +339,8 @@ describe('security page migration', () => {
     expect(api.get).not.toHaveBeenCalledWith('/api/user/passkey')
     expect(api.get).not.toHaveBeenCalledWith('/api/user/2fa/status')
     expect(api.get).not.toHaveBeenCalledWith('/api/user/sessions')
+    expect(api.get).not.toHaveBeenCalledWith('/api/user/oauth/bindings')
+    expect(api.get).not.toHaveBeenCalledWith('/api/user/access_tokens')
   })
 
   it('a failed profile load offers retry before exposing account actions', async () => {

@@ -163,6 +163,44 @@ describe('user settings saves across profile and security', () => {
     })
   })
 
+  it('keeps an unsaved notification draft when the interface language refreshes', () => {
+    const props = {
+      onUpdate: vi.fn(),
+      quotaRemindEnabled: true,
+      quotaRemindThreshold: 1000,
+    }
+    const { rerender } = render(
+      <NotificationTab
+        {...props}
+        profile={{
+          ...profile,
+          setting: JSON.stringify({ notify_type: 'email' }),
+        }}
+      />
+    )
+    fireEvent.change(screen.getByLabelText('Notification Email'), {
+      target: { value: 'me@example.org' },
+    })
+    fireEvent.click(
+      screen.getByRole('switch', { name: 'Accept Unpriced Models' })
+    )
+    rerender(
+      <NotificationTab
+        {...props}
+        profile={{
+          ...profile,
+          setting: JSON.stringify({ notify_type: 'email', language: 'ja' }),
+        }}
+      />
+    )
+    expect(screen.getByLabelText('Notification Email')).toHaveValue(
+      'me@example.org'
+    )
+    expect(
+      screen.getByRole('switch', { name: 'Accept Unpriced Models' })
+    ).toBeChecked()
+  })
+
   it('saving a stale notification form keeps the current IP setting and the notification edits', async () => {
     const onUpdate = vi.fn()
     vi.spyOn(api, 'get').mockResolvedValue({

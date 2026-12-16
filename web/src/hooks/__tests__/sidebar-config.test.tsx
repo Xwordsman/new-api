@@ -201,8 +201,7 @@ describe('extension sidebar visibility', () => {
       'Referral program',
       'Ticket center',
       'Community leaderboard',
-      'Profile',
-      'Security & Access',
+      'Account settings',
     ])
   })
 
@@ -368,8 +367,8 @@ describe('extension sidebar visibility', () => {
   })
 })
 
-describe('security sidebar visibility', () => {
-  it('old configurations show Security & Access immediately after Profile and keep API Keys', () => {
+describe('account settings navigation', () => {
+  it('legacy preferences give both account tabs one entry and keep API Keys', () => {
     const { result } = sidebarFor(
       { personal: { enabled: true, personal: true, topup: true } },
       { personal: { enabled: true, personal: true } }
@@ -378,7 +377,15 @@ describe('security sidebar visibility', () => {
       result.current
         .find((group) => group.id === 'personal')
         ?.items.map((item) => item.title)
-    ).toEqual(['Wallet', 'Ticket center', 'Profile', 'Security & Access'])
+    ).toEqual(['Wallet', 'Ticket center', 'Account settings'])
+    const account = result.current
+      .flatMap((group) => group.items)
+      .find((item) => item.title === 'Account settings')
+    expect(account?.url).toBe('/profile')
+    expect(account && checkIsActive('/profile/', account)).toBe(true)
+    expect(account && checkIsActive('/security/?from=bookmark', account)).toBe(
+      true
+    )
     expect(
       result.current
         .flatMap((group) => group.items)
@@ -386,32 +393,42 @@ describe('security sidebar visibility', () => {
     ).toBe(true)
   })
   it.each([
-    [{ personal: { enabled: true, security: false } }, undefined],
-    [{ personal: { enabled: false } }, { personal: { security: true } }],
-    [undefined, { personal: { enabled: true, security: false } }],
-    [undefined, { personal: { enabled: false } }],
-  ])(
-    'admin or user disablement hides Security & Access (%j, %j)',
-    (admin, user) => {
+    [{ personal: { security: false } }, undefined, '/profile'],
+    [{ personal: { personal: false } }, undefined, '/security'],
+    [undefined, { personal: { personal: false } }, '/security'],
+    [undefined, { personal: { security: false } }, '/profile'],
+    [
+      { personal: { enabled: false } },
+      { personal: { security: true } },
+      undefined,
+    ],
+    [undefined, { personal: { enabled: false } }, undefined],
+    [
+      { personal: { personal: false } },
+      { personal: { security: false } },
+      undefined,
+    ],
+  ] as const)(
+    'opens the first visible tab with admin %j and user %j',
+    (admin, user, expectedUrl) => {
       const { result } = sidebarFor(admin, user)
-      expect(
-        result.current
-          .flatMap((group) => group.items)
-          .some((item) => item.title === 'Security & Access')
-      ).toBe(false)
+      const account = result.current
+        .flatMap((group) => group.items)
+        .find((item) => item.title === 'Account settings')
+      expect(account?.url).toBe(expectedUrl)
     }
   )
   it('users without sidebar configuration permission retain the admin view', () => {
     const { result } = sidebarFor(
       undefined,
-      { personal: { security: false } },
+      { personal: { enabled: false } },
       false
     )
     expect(
       result.current
         .flatMap((group) => group.items)
-        .some((item) => item.title === 'Security & Access')
-    ).toBe(true)
+        .find((item) => item.title === 'Account settings')?.url
+    ).toBe('/profile')
   })
 })
 
