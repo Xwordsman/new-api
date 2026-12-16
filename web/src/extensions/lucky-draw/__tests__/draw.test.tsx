@@ -148,16 +148,13 @@ beforeEach(() => {
   dashboard = {
     rules: {
       ...structuredClone(settings),
-      prizes: settings.prizes.map(
-        ({ id, name, kind, quota, color, weight }) => ({
-          id,
-          name,
-          kind,
-          quota,
-          color,
-          weight,
-        })
-      ),
+      prizes: settings.prizes.map(({ id, name, kind, quota, color }) => ({
+        id,
+        name,
+        kind,
+        quota,
+        color,
+      })),
     },
     account: {
       user_id: 7,
@@ -355,7 +352,45 @@ test('a full threshold starts a new round and keeps its own currency across lang
   }
 })
 
-test('the user prize pool shows exact odds and accumulated chances when the language changes', async () => {
+test('site draw history is restricted to admins even when the role changes', async () => {
+  useAuthStore.getState().auth.setUser({ id: 7, username: 'alice', role: 100 })
+  vi.mocked(api.get).mockImplementation(async (url) => {
+    if (String(url).endsWith('/dashboard')) {
+      return { data: { success: true, data: dashboard } }
+    }
+    if (!String(url).endsWith('/site-history')) {
+      return { data: { success: true, data: { items: [], total: 0 } } }
+    }
+    const record = {
+      id: 12,
+      user_id: 8,
+      username: 'bob',
+      prize_name: 'Small prize',
+      quota_awarded: 5000,
+      created_at: 1792065600,
+    }
+    return { data: { success: true, data: { items: [record], total: 1 } } }
+  })
+  await renderDraw()
+  const history = within(
+    await screen.findByRole('region', { name: 'All draw records' })
+  )
+  expect(await history.findByText('bob')).toBeVisible()
+  expect(history.getByText('Small prize')).toBeVisible()
+  expect(api.get).toHaveBeenCalledWith(
+    '/api/extensions/lucky-draw/site-history',
+    {
+      params: { p: 1, page_size: 10 },
+    }
+  )
+  act(() => {
+    useAuthStore.getState().auth.setUser({ id: 7, username: 'alice', role: 1 })
+  })
+  expect(screen.queryByText('bob')).not.toBeInTheDocument()
+  expect(screen.getByRole('region', { name: 'My draw history' })).toBeVisible()
+})
+
+test('the prize pool shows rewards without odds when the language changes', async () => {
   const user = userEvent.setup()
   i18next.addResourceBundle('zhCN', 'translation', zh.translation)
   await renderDraw()
@@ -379,18 +414,14 @@ test('the user prize pool shows exact odds and accumulated chances when the lang
     const prizes = await screen.findByRole('list', {
       name: i18next.t('Prize pool'),
     })
-    expect(
-      within(prizes).getAllByText((text) => text.includes('%'))
-    ).toHaveLength(6)
+    expect(screen.getByRole('dialog')).not.toHaveTextContent(/[%％]/)
     for (const prize of settings.prizes) {
       expect(within(prizes).getByText(i18next.t(prize.name))).toBeVisible()
     }
     expect(
       within(prizes).queryByText(i18next.t('No reward'))
     ).not.toBeInTheDocument()
-    expect(
-      within(prizes).getByText((text) => text.endsWith(' · 30%'))
-    ).toBeVisible()
+    expect(prizes).toHaveTextContent('0.01')
   }
 })
 

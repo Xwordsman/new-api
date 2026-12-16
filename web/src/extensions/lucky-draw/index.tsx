@@ -30,6 +30,7 @@ import { LoadingState } from '@/components/loading-state'
 import { Turnstile } from '@/components/turnstile'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { useIsAdmin } from '@/hooks/use-admin'
 import { useStatus } from '@/hooks/use-status'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatQuotaWithCurrency } from '@/lib/currency'
@@ -50,6 +51,11 @@ import type { DrawRecord, Winner } from './types'
 
 import '@/styles/lucky-draw.css'
 
+type HistoryRow = Pick<
+  DrawRecord,
+  'id' | 'user_id' | 'prize_name' | 'quota_awarded' | 'created_at'
+> & { username?: string }
+
 export function LuckyDrawPage() {
   const userId = useAuthStore((state) => state.auth.user?.id)
   if (!userId) return <LoadingState />
@@ -60,6 +66,8 @@ function DrawPageContent(props: { userId: number }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const client = useQueryClient()
+  const isAdmin = useIsAdmin()
+  const historyTitle = isAdmin ? t('All draw records') : t('My draw history')
   const { status } = useStatus()
   const request = useDrawStore((s) => s.requests[props.userId])
   const remember = useDrawStore((s) => s.remember)
@@ -231,13 +239,7 @@ function DrawPageContent(props: { userId: number }) {
                     />
                     <span className='break-all'>{t(p.name)}</span>
                   </span>
-                  <span>
-                    {quota(p.quota)} ·{' '}
-                    {new Intl.NumberFormat(locale, {
-                      maximumFractionDigits: 4,
-                    }).format(p.weight / 10000)}
-                    %
-                  </span>
+                  <span>{quota(p.quota)}</span>
                 </li>
               ))}
             </ul>
@@ -322,7 +324,7 @@ function DrawPageContent(props: { userId: number }) {
               </div>
               <Card
                 role='region'
-                aria-label={t('My draw history')}
+                aria-label={historyTitle}
                 data-card-hover='false'
                 className='sm:p-6'
               >
@@ -332,7 +334,7 @@ function DrawPageContent(props: { userId: number }) {
                       aria-hidden='true'
                       className='text-chart-1 size-5'
                     />
-                    {t('My draw history')}
+                    {historyTitle}
                   </CardTitle>
                   {data.rules.enabled &&
                     data.rules.show_winners &&
@@ -358,21 +360,26 @@ function DrawPageContent(props: { userId: number }) {
                     )}
                 </CardHeader>
                 <CardContent className='sm:px-0'>
-                  <DrawTable<DrawRecord>
-                    resource='history'
-                    userId={props.userId}
+                  <DrawTable<HistoryRow>
+                    key={isAdmin ? 'site-history' : 'history'}
+                    resource={isAdmin ? 'site-history' : 'history'}
+                    userId={isAdmin ? undefined : props.userId}
                     getRowKey={(r) => r.id}
                     columns={[
                       {
                         id: 'date',
                         header: t('Time'),
-                        className: 'w-[46%] sm:w-1/3',
+                        className: isAdmin ? 'w-[30%]' : 'w-[46%] sm:w-1/3',
                         cellClassName: 'whitespace-normal',
                         cell: (r) => (
                           <div className='wrap-anywhere'>
                             {date(r.created_at)}
                             <span
-                              className='text-muted-foreground block sm:hidden'
+                              className={
+                                isAdmin
+                                  ? 'text-muted-foreground block text-xs'
+                                  : 'text-muted-foreground block sm:hidden'
+                              }
                               data-table-text='secondary'
                             >
                               #{r.id}
@@ -383,7 +390,7 @@ function DrawPageContent(props: { userId: number }) {
                       {
                         id: 'prize',
                         header: t('Prize'),
-                        className: 'max-sm:w-1/4',
+                        className: isAdmin ? 'w-[22%]' : 'max-sm:w-1/4',
                         cell: (r) => (
                           <div className='flex items-center gap-2'>
                             <Gift
@@ -399,7 +406,7 @@ function DrawPageContent(props: { userId: number }) {
                       {
                         id: 'amount',
                         header: t('Wallet credit'),
-                        className: 'w-[29%] sm:w-1/4',
+                        className: isAdmin ? 'w-[23%]' : 'w-[29%] sm:w-1/4',
                         cellClassName:
                           'text-teal-700 dark:text-teal-300 whitespace-normal wrap-anywhere',
                         cell: (r) => (
@@ -409,14 +416,28 @@ function DrawPageContent(props: { userId: number }) {
                           </span>
                         ),
                       },
-                      {
-                        id: 'id',
-                        header: t('Draw ID'),
-                        className: 'hidden text-right sm:table-cell',
-                        cellClassName:
-                          'text-muted-foreground hidden text-right sm:table-cell',
-                        cell: (r) => <span>#{r.id}</span>,
-                      },
+                      isAdmin
+                        ? {
+                            id: 'user',
+                            header: t('User'),
+                            cellClassName: 'whitespace-normal wrap-anywhere',
+                            cell: (r) => (
+                              <>
+                                <span>{r.username}</span>
+                                <span className='text-muted-foreground block text-xs'>
+                                  #{r.user_id}
+                                </span>
+                              </>
+                            ),
+                          }
+                        : {
+                            id: 'id',
+                            header: t('Draw ID'),
+                            className: 'hidden text-right sm:table-cell',
+                            cellClassName:
+                              'text-muted-foreground hidden text-right sm:table-cell',
+                            cell: (r) => <span>#{r.id}</span>,
+                          },
                     ]}
                   />
                 </CardContent>

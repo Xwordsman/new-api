@@ -21,6 +21,7 @@ func RegisterRoutes(api *gin.RouterGroup) {
 	users.GET("/result/:key", result)
 	users.GET("/winners", winners)
 	users.POST("/draw", middleware.StrictSessionCookieOriginGuard(), middleware.UserCriticalRateLimit("lucky-draw"), draw)
+	api.GET("/extensions/lucky-draw/site-history", middleware.AdminAuth(), middleware.DisableCache(), siteHistory)
 	admin := api.Group("/extensions/lucky-draw", middleware.RootAuth(), middleware.DisableCache())
 	admin.GET("/settings", getSettings)
 	admin.GET("/summary", summary)

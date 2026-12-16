@@ -1060,6 +1060,41 @@ func checkinHTTPRequest(router *gin.Engine, method, path, token string, headers 
 	return response
 }
 
+func TestCheckinHTTPSiteHistory(t *testing.T) {
+	db := checkinDB(t)
+	first, token := checkinHTTPUser(t, db, common.RoleCommonUser)
+	second, _ := checkinHTTPUser(t, db, common.RoleCommonUser)
+	_, admin := checkinHTTPUser(t, db, common.RoleAdminUser)
+	_, root := checkinHTTPUser(t, db, common.RoleRootUser)
+	records := []policy.Checkin{
+		{UserID: first.Id, CheckinDate: "2026-11-30", QuotaAwarded: 125, CreatedAt: 1795996800},
+		{UserID: second.Id, CheckinDate: "2026-12-01", QuotaAwarded: 225, CreatedAt: 1796083200},
+	}
+	require.NoError(t, db.Create(&records).Error)
+	router := checkinHTTPRouter()
+	const path = "/api/extensions/checkin/site-history?page_size=1"
+	assert.Equal(t, http.StatusForbidden, checkinHTTPRequest(router, http.MethodGet, path, token, nil, nil).Code)
+	for i, credential := range []string{admin, root} {
+		response := checkinHTTPRequest(router, http.MethodGet, path+"&p="+fmt.Sprint(i+1), credential, nil, nil)
+		require.Equal(t, http.StatusOK, response.Code)
+		assert.Contains(t, response.Header().Get("Cache-Control"), "no-store")
+		var payload struct {
+			Data struct {
+				Total int
+				Items []struct {
+					policy.Checkin
+					Username string
+				}
+			}
+		}
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &payload))
+		assert.Equal(t, 2, payload.Data.Total)
+		require.Len(t, payload.Data.Items, 1)
+		assert.Equal(t, records[1-i], payload.Data.Items[0].Checkin)
+		assert.Equal(t, []string{second.Username, first.Username}[i], payload.Data.Items[0].Username)
+	}
+}
+
 func TestCheckinHTTPAuthenticationAndAdministrativeAuthority(t *testing.T) {
 	db := checkinDB(t)
 	checkinSettings(t, db, func(value *policy.Settings) {
@@ -1100,6 +1135,7 @@ func TestCheckinHTTPAuthenticationAndAdministrativeAuthority(t *testing.T) {
 		t.Run(credential.name, func(t *testing.T) {
 			for _, endpoint := range []struct{ method, path string }{
 				{http.MethodGet, "/api/extensions/checkin/dashboard"},
+				{http.MethodGet, "/api/extensions/checkin/site-history"},
 				{http.MethodPost, "/api/extensions/checkin/claim"},
 				{http.MethodPost, "/api/user/checkin"},
 			} {

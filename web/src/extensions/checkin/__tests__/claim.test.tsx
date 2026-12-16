@@ -259,6 +259,44 @@ test('the personal summary shows the fixed reward and stays above history with t
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
 })
 
+test('admins page through site check-ins independently of their own calendar', async () => {
+  const user = userEvent.setup()
+  useAuthStore.getState().auth.setUser({ id: 7, username: 'alice', role: 10 })
+  vi.mocked(api.get).mockImplementation(async (url, config) => {
+    if (!String(url).endsWith('/site-history')) {
+      return { data: { success: true, data: checkinDashboard } }
+    }
+    const page = (config?.params as { p: number } | undefined)?.p
+    const record = {
+      id: 12,
+      user_id: 8,
+      username: page === 1 ? 'bob' : 'carol',
+      checkin_date: '2026-10-15',
+      created_at: 1792065600,
+      quota_awarded: 5000,
+    }
+    return { data: { success: true, data: { items: [record], total: 11 } } }
+  })
+  await renderCheckin()
+  const history = within(
+    await screen.findByRole('region', { name: 'All check-in records' })
+  )
+  expect(await history.findByText('bob')).toBeVisible()
+  expect(history.getByText('#8')).toBeVisible()
+  await user.click(history.getByRole('button', { name: 'Go to next page' }))
+  expect(await history.findByText('carol')).toBeVisible()
+  expect(api.get).toHaveBeenCalledWith('/api/extensions/checkin/site-history', {
+    params: { p: 2, page_size: 10 },
+  })
+  act(() => {
+    useAuthStore.getState().auth.setUser({ id: 7, username: 'alice', role: 1 })
+  })
+  expect(screen.queryByText('carol')).not.toBeInTheDocument()
+  expect(
+    screen.getByRole('region', { name: 'My check-in history' })
+  ).toBeVisible()
+})
+
 test('the monthly history pages through the actual wallet credits', async () => {
   const user = userEvent.setup()
   const records = ['11', '10', '09', '08', '07', '06'].map((day) => ({

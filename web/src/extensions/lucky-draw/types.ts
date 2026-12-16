@@ -28,7 +28,7 @@ export type Prize = {
 
 export type PublicPrize = Pick<
   Prize,
-  'id' | 'name' | 'kind' | 'quota' | 'color' | 'weight'
+  'id' | 'name' | 'kind' | 'quota' | 'color'
 >
 
 export type DrawSettings = {

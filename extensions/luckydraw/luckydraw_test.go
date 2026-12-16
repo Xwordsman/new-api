@@ -483,6 +483,31 @@ func TestLuckyHTTPAuthorityHistoryIsolationAndReplay(t *testing.T) {
 	}
 	awarded := request("POST", "draw", token, body)
 	assert.Equal(t, 200, awarded.Code)
+	adminToken := luckyToken(t, db, luckyUser(t, db, common.RoleAdminUser))
+	assert.Equal(t, http.StatusUnauthorized, request("GET", "site-history", "", nil).Code)
+	assert.Equal(t, http.StatusForbidden, request("GET", "site-history", token, nil).Code)
+	assert.Equal(t, http.StatusForbidden, request("GET", "records", adminToken, nil).Code)
+	for _, credential := range []string{adminToken, rootToken} {
+		response := request("GET", "site-history", credential, nil)
+		require.Equal(t, http.StatusOK, response.Code)
+		assert.Contains(t, response.Header().Get("Cache-Control"), "no-store")
+		var payload struct {
+			Data struct {
+				Total int
+				Items []map[string]any
+			}
+		}
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &payload))
+		require.Equal(t, 1, payload.Data.Total)
+		require.Len(t, payload.Data.Items, 1)
+		row := payload.Data.Items[0]
+		assert.Equal(t, user.Username, row["username"])
+		assert.Equal(t, float64(user.Id), row["user_id"])
+		assert.NotEmpty(t, row["prize_name"])
+		assert.Contains(t, row, "quota_awarded")
+		assert.NotContains(t, row, "request_key")
+		assert.NotContains(t, row, "snapshot")
+	}
 	assert.Contains(t, awarded.Body.String(), `"success":true`)
 	replay := request("POST", "draw", token, body)
 	assert.Contains(t, replay.Body.String(), `"replay":true`)
@@ -512,7 +537,7 @@ func TestLuckyHTTPAuthorityHistoryIsolationAndReplay(t *testing.T) {
 		}
 		require.Len(t, prizes, len(s.Prizes))
 		for i, prize := range prizes {
-			assert.Equal(t, float64(s.Prizes[i].Weight), prize["weight"], "published odds match settlement")
+			assert.NotContains(t, prize, "weight")
 			assert.Equal(t, s.Prizes[i].ID, prize["id"])
 			assert.Equal(t, s.Prizes[i].Name, prize["name"])
 			assert.Equal(t, s.Prizes[i].Kind, prize["kind"])

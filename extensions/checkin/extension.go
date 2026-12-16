@@ -29,6 +29,7 @@ func RegisterRoutes(api *gin.RouterGroup) {
 	users.GET("/dashboard", dashboard)
 	users.POST("/claim", middleware.StrictSessionCookieOriginGuard(), middleware.UserCriticalRateLimit("checkin-claim"), ClaimHandler)
 
+	api.GET("/extensions/checkin/site-history", middleware.AdminAuth(), middleware.DisableCache(), siteHistory)
 	admin := api.Group("/extensions/checkin", middleware.RootAuth(), middleware.DisableCache())
 	admin.GET("/settings", getSettings)
 	admin.GET("/accounts", accounts)

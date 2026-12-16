@@ -64,7 +64,7 @@ export async function saveCheckinSettings(settings: CheckinSettings) {
 }
 
 export async function getCheckinList<T>(
-  resource: 'accounts' | 'payments' | 'audit',
+  resource: 'accounts' | 'payments' | 'audit' | 'site-history',
   params: CheckinListParams
 ) {
   const result = await api.get<Envelope<CheckinPage<T>>>(

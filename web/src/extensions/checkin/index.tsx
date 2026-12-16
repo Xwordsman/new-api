@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useQueryClient } from '@tanstack/react-query'
 import { CalendarCheck, RefreshCw } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -25,8 +26,10 @@ import { ErrorState } from '@/components/error-state'
 import { SectionPageLayout } from '@/components/layout'
 import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
+import { useIsAdmin } from '@/hooks/use-admin'
 import { useAuthStore } from '@/stores/auth-store'
 
+import { CHECKIN_QUERY_KEY } from './api'
 import { CheckinEligibility } from './components/checkin-eligibility'
 import { CheckinHistory } from './components/checkin-history'
 import { CheckinRules } from './components/checkin-rules'
@@ -40,6 +43,8 @@ export function CheckinPage() {
 
 function AccountCheckin() {
   const { t } = useTranslation()
+  const client = useQueryClient()
+  const isAdmin = useIsAdmin()
   const {
     dashboard,
     data,
@@ -67,10 +72,9 @@ function AccountCheckin() {
           variant='outline'
           size='sm'
           disabled={pending || history.isFetching}
-          onClick={() => {
-            void dashboard.refetch()
-            if (month) void history.refetch()
-          }}
+          onClick={() =>
+            void client.invalidateQueries({ queryKey: CHECKIN_QUERY_KEY })
+          }
         >
           <RefreshCw aria-hidden='true' />
           {t('Refresh')}
@@ -125,8 +129,12 @@ function AccountCheckin() {
                 )}
                 {!calendar && history.isPending && <LoadingState />}
               </div>
-              {calendar && (
-                <CheckinHistory key={calendar.month} data={calendar} />
+              {isAdmin ? (
+                <CheckinHistory siteWide data={data} />
+              ) : (
+                calendar && (
+                  <CheckinHistory key={calendar.month} data={calendar} />
+                )
               )}
             </>
           )}

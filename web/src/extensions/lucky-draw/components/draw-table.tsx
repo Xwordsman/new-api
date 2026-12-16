@@ -35,6 +35,7 @@ import { DRAW_QUERY_KEY, getDrawData } from '../api'
 export function DrawTable<T>(props: {
   resource:
     | 'history'
+    | 'site-history'
     | 'records'
     | 'accounts'
     | 'audit'
@@ -45,6 +46,8 @@ export function DrawTable<T>(props: {
   getRowKey: (row: T) => number
 }) {
   const { t } = useTranslation()
+  const isHistory =
+    props.resource === 'history' || props.resource === 'site-history'
   const [pagination, setPagination] = useState({ pageIndex: 0, pageSize: 10 })
   const query = useQuery({
     queryKey: [...DRAW_QUERY_KEY, props.resource, props.userId, pagination],
@@ -75,20 +78,16 @@ export function DrawTable<T>(props: {
         columns={props.columns}
         getRowKey={props.getRowKey}
         tableClassName={
-          props.resource === 'history'
+          isHistory
             ? 'table-fixed [&_th]:whitespace-normal [&_th]:bg-muted/60 [&_td]:sm:px-4 [&_th]:sm:px-4'
             : 'min-w-[640px]'
         }
         emptyContent={
           <EmptyState
             title={t('No draw records yet')}
-            className={
-              props.resource === 'history'
-                ? 'min-h-40 whitespace-normal'
-                : undefined
-            }
+            className={isHistory ? 'min-h-40 whitespace-normal' : undefined}
             description={
-              props.resource === 'history'
+              isHistory
                 ? undefined
                 : t('Records matching your filters will appear here.')
             }

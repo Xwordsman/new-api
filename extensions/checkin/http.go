@@ -144,6 +144,31 @@ func adminPage(c *gin.Context) (int, int, int, error) {
 	return page, pageSize, userID, nil
 }
 
+func siteHistory(c *gin.Context) {
+	page, pageSize, userID, err := adminPage(c)
+	if err != nil {
+		respond(c, nil, err)
+		return
+	}
+	query := model.DB.WithContext(c.Request.Context()).Model(&policy.Checkin{})
+	if userID > 0 {
+		query = query.Where("checkins.user_id = ?", userID)
+	}
+	var total int64
+	if err := query.Count(&total).Error; err != nil {
+		respond(c, nil, err)
+		return
+	}
+	var rows []struct {
+		policy.Checkin
+		Username string `json:"username"`
+	}
+	err = query.Select("checkins.id, checkins.user_id, checkins.checkin_date, checkins.quota_awarded, checkins.created_at, users.username").
+		Joins("LEFT JOIN users ON users.id = checkins.user_id").
+		Order("checkins.created_at DESC, checkins.id DESC").Offset((page - 1) * pageSize).Limit(pageSize).Find(&rows).Error
+	respond(c, gin.H{"items": rows, "total": total, "page": page, "page_size": pageSize}, err)
+}
+
 func accounts(c *gin.Context) {
 	page, pageSize, userID, err := adminPage(c)
 	if err != nil {

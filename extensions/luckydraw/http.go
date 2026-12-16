@@ -15,14 +15,12 @@ import (
 	"gorm.io/gorm"
 )
 
-// Published odds match the exact integer weights used by the draw.
 type publicPrize struct {
-	Weight int    `json:"weight"`
-	ID     string `json:"id"`
-	Name   string `json:"name"`
-	Kind   string `json:"kind"`
-	Quota  int    `json:"quota"`
-	Color  string `json:"color"`
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Kind  string `json:"kind"`
+	Quota int    `json:"quota"`
+	Color string `json:"color"`
 }
 
 type publicRules struct {
@@ -44,7 +42,7 @@ type publicResult struct {
 func publicPrizes(prizes []policy.Prize) []publicPrize {
 	data := make([]publicPrize, 0, len(prizes))
 	for _, prize := range prizes {
-		data = append(data, publicPrize{ID: prize.ID, Name: prize.Name, Kind: prize.Kind, Quota: prize.Quota, Color: prize.Color, Weight: prize.Weight})
+		data = append(data, publicPrize{ID: prize.ID, Name: prize.Name, Kind: prize.Kind, Quota: prize.Quota, Color: prize.Color})
 	}
 	return data
 }
@@ -174,8 +172,13 @@ func paginated(c *gin.Context, query *gorm.DB, rows any) {
 		return
 	}
 	order := "created_at DESC, id DESC"
-	if _, ok := rows.(*[]policy.ChancePayment); ok {
+	switch rows.(type) {
+	case *[]policy.ChancePayment:
 		order = "created_at DESC, payment_id DESC"
+	case *[]siteDraw:
+		query = query.Select("draws.id, draws.created_at, draws.user_id, users.username, draws.prize_name, draws.quota_awarded").
+			Joins("LEFT JOIN users ON users.id = draws.user_id")
+		order = "draws.created_at DESC, draws.id DESC"
 	}
 	err = query.Order(order).Offset((page - 1) * size).Limit(size).Find(rows).Error
 	respond(c, gin.H{"items": rows, "total": total, "page": page, "page_size": size}, err)
@@ -184,6 +187,21 @@ func paginated(c *gin.Context, query *gorm.DB, rows any) {
 func history(c *gin.Context) {
 	rows := make([]policy.Record, 0)
 	paginated(c, model.DB.WithContext(c.Request.Context()).Model(&policy.Record{}).Where("user_id = ?", c.GetInt("id")), &rows)
+}
+
+type siteDraw struct {
+	ID           int    `json:"id"`
+	CreatedAt    int64  `json:"created_at"`
+	UserID       int    `json:"user_id"`
+	Username     string `json:"username"`
+	PrizeName    string `json:"prize_name"`
+	QuotaAwarded int    `json:"quota_awarded"`
+}
+
+func siteHistory(c *gin.Context) {
+	var rows []siteDraw
+	query := model.DB.WithContext(c.Request.Context()).Table(policy.Record{}.TableName() + " AS draws")
+	paginated(c, query, &rows)
 }
 
 func records(c *gin.Context) {
