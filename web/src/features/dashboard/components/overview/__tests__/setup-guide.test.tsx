@@ -33,7 +33,17 @@ import {
   within,
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import i18next from 'i18next'
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest'
 
 import { api } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth-store'
@@ -46,8 +56,20 @@ const storageKey = 'dashboard_overview_setup_guide_expanded'
 let client: QueryClient
 let keyLookupError: Error | null
 let usageRows: QuotaDataItem[]
+let statusOverrides: Record<string, unknown>
 let usageError: boolean
 let userStatsError: boolean
+
+// The scrollable information panels use the Web Animations API in browsers.
+const needsAnimations = !HTMLElement.prototype.getAnimations
+beforeAll(() => {
+  if (needsAnimations) HTMLElement.prototype.getAnimations = () => []
+})
+afterAll(() => {
+  if (needsAnimations) {
+    Reflect.deleteProperty(HTMLElement.prototype, 'getAnimations')
+  }
+})
 
 beforeEach(() => {
   window.localStorage.clear()
@@ -65,6 +87,7 @@ beforeEach(() => {
   })
   keyLookupError = null
   usageRows = []
+  statusOverrides = {}
   usageError = false
   userStatsError = false
   vi.spyOn(api, 'get').mockImplementation(async (url, config) => {
@@ -88,9 +111,20 @@ beforeEach(() => {
               announcements_enabled: false,
               faq_enabled: false,
               uptime_kuma_enabled: false,
+              ...statusOverrides,
             },
           },
         }
+      case '/api/extensions/channel-monitor/snapshot': {
+        const groups = [null, 0, 97, 91, 93, 90, 99].map((rate, index) => ({
+          group: `Group ${index}`,
+          success_rate: rate,
+          timeline: [],
+          status_source: index === 3 ? 'probe' : 'logs',
+          probe_summary: { success_rate: 100 },
+        }))
+        return { data: { success: true, data: { enabled: true, groups } } }
+      }
       case '/api/user/models':
         return { data: { success: true, data: ['gpt-4o-mini'] } }
       case '/api/user/self':
@@ -160,19 +194,33 @@ beforeEach(() => {
       }
       case '/api/data/flow/self':
         return { data: { success: true, data: [] } }
-      case '/api/data/self':
+      case '/api/data/self': {
         if (usageError) {
           return { data: { success: false, message: 'Unavailable' } }
         }
-        return { data: { success: true, data: usageRows } }
+        if (!config?.params) throw new Error('Expected dashboard time range')
+        const { start_timestamp, end_timestamp } = config.params as {
+          start_timestamp: number
+          end_timestamp: number
+        }
+        if (end_timestamp - start_timestamp > 30 * 86400) {
+          return { data: { success: false, message: 'Time range too long' } }
+        }
+        const rows = usageRows.filter(
+          (row) =>
+            row.created_at >= start_timestamp && row.created_at <= end_timestamp
+        )
+        return { data: { success: true, data: rows } }
+      }
       default:
         throw new Error(`Unexpected dashboard request: ${url}`)
     }
   })
 })
 
-afterEach(() => {
+afterEach(async () => {
   cleanup()
+  await i18next.changeLanguage('en')
   client.clear()
   useAuthStore.setState(useAuthStore.getInitialState(), true)
   useSystemConfigStore.setState(useSystemConfigStore.getInitialState(), true)
@@ -193,6 +241,168 @@ async function renderOverview() {
 }
 
 describe('overview dashboard', () => {
+  it('ends the admin overview with API info, help and announcements even when FAQ is empty', async () => {
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 1, username: 'owner', role: 100 })
+    statusOverrides = {
+      api_info_enabled: true,
+      api_info: [{ url: 'https://api.example.com', description: 'API' }],
+      faq_enabled: true,
+      faq: [],
+      docs_link: 'https://example.com/docs',
+      announcements_enabled: true,
+      announcements: [{ content: 'Welcome' }],
+      uptime_kuma_enabled: true,
+    }
+    await renderOverview()
+    const apiTitle = await screen.findByText('API Info')
+    const row = apiTitle.closest('.lg\\:grid-cols-3')
+    expect(row).toHaveTextContent(/API Info.*Help.*Announcements/)
+    expect(
+      screen.getByText('Documentation center').closest('a')
+    ).toHaveAttribute('href', 'https://example.com/docs')
+    expect(screen.queryByText('Performance health')).not.toBeInTheDocument()
+    expect(screen.queryByText('Uptime')).not.toBeInTheDocument()
+    expect(vi.mocked(api.get).mock.calls.map(([url]) => url)).not.toContain(
+      '/api/data/perf-metrics/summary'
+    )
+  })
+
+  it('selects the top six channels by displayed success rate, including probes and zeroes', async () => {
+    statusOverrides = { extension_features: { channel_monitor: true } }
+    await renderOverview()
+    await screen.findByText('Group 3')
+    expect(screen.getAllByTitle(/^Group /).map((el) => el.textContent)).toEqual(
+      ['Group 3', 'Group 6', 'Group 2', 'Group 4', 'Group 5', 'Group 1']
+    )
+  })
+
+  it('shows seven daily costs, the average, previous period change and dated peak', async () => {
+    const now = Math.floor(Date.now() / 1000)
+    const row = { model_name: 'alpha', count: 1, token_used: 2, quota: 335150 }
+    usageRows = [
+      { ...row, created_at: now },
+      { ...row, created_at: now - 7 * 86400, quota: 167575 },
+    ]
+    await renderOverview()
+    const card = within(
+      await screen.findByRole('region', { name: 'Last 7 days' })
+    )
+    expect(card.getByText(/Daily average/)).toHaveTextContent('$0.0958')
+    expect(card.getByText('+100%')).toBeVisible()
+    expect(card.getByText(/^\$0\.6703 · \d{2}-\d{2}$/)).toBeVisible()
+    expect(card.getAllByRole('link')).toHaveLength(7)
+    expect(card.getAllByText('0')).toHaveLength(6)
+    const today = card.getByRole('link', { current: 'date' })
+    expect(today).toHaveTextContent('0.67')
+    expect(today).toHaveTextContent('Today')
+    expect(today.querySelector('.bg-chart-1')).toBeVisible()
+    expect(today.getAttribute('href')).toContain(
+      `startTime=${new Date().setHours(0, 0, 0, 0)}`
+    )
+  })
+
+  it('localizes daily amounts as the language changes and handles tiny costs without a previous week', async () => {
+    const now = Math.floor(Date.now() / 1000)
+    const row = { model_name: 'alpha', count: 1, token_used: 2 }
+    usageRows = [
+      { ...row, created_at: now, quota: 335150 },
+      { ...row, created_at: now - 86400, quota: 50 },
+    ]
+    await renderOverview()
+    const card = within(
+      await screen.findByRole('region', { name: 'Last 7 days' })
+    )
+    expect(card.getByText('—')).toBeVisible()
+    expect(card.getByText('0.0001')).toBeVisible()
+    const today = card.getByRole('link', { current: 'date' })
+    for (const language of [
+      'zhCN',
+      'zhTW',
+      'en',
+      'fr',
+      'ru',
+      'ja',
+      'vi',
+      'invalid_locale_!',
+    ]) {
+      i18next.addResourceBundle(language, 'translation', { Today: 'Today' })
+      await act(() => i18next.changeLanguage(language))
+      expect(today).toHaveTextContent(
+        ['fr', 'ru', 'vi'].includes(language) ? '0,67' : '0.67'
+      )
+    }
+  })
+
+  it('shows the hourly cost split and usage totals, and switches to daily log links', async () => {
+    const user = userEvent.setup()
+    const hour = Math.floor(Date.now() / 3600000) * 3600000
+    usageRows = [
+      {
+        created_at: hour / 1000,
+        model_name: 'alpha',
+        count: 70,
+        token_used: 6992000,
+        quota: 301650,
+      },
+      {
+        created_at: hour / 1000,
+        model_name: 'beta',
+        count: 2,
+        token_used: 1000,
+        quota: 33500,
+      },
+    ]
+    await renderOverview()
+    const bar = await screen.findByRole('link', {
+      name: /^Usage Logs · .*:00–.*:59 · \$0\.6703$/,
+    })
+    expect(bar.getAttribute('href')).toContain(`startTime=${hour}`)
+    expect(bar.getAttribute('href')).toContain(`endTime=${hour + 3599999}`)
+    expect(bar.querySelector('[data-model="alpha"]')).toHaveStyle({
+      backgroundColor: 'var(--chart-1)',
+    })
+    expect(bar.querySelector('[data-model="beta"]')).toHaveStyle({
+      backgroundColor: 'var(--chart-2)',
+    })
+    await user.hover(bar)
+    const detail = await screen.findByRole('tooltip')
+    expect(detail).toHaveTextContent(/\d{2}-\d{2} \d{2}:00–\d{2}:59/)
+    expect(detail).toHaveTextContent(/alpha\$0\.6033.*beta\$0\.067/)
+    expect(detail).toHaveTextContent('7M Tokens · 72 requests')
+    expect(detail).toHaveTextContent('Click to view logs for this hour')
+    await user.unhover(bar)
+    const models = within(screen.getByRole('table', { name: 'Usage by model' }))
+    expect(models.queryByRole('link')).not.toBeInTheDocument()
+    const alpha = models.getByRole('button', { name: 'alpha' })
+    const beta = models.getByRole('button', { name: 'beta' })
+    await user.click(alpha)
+    expect(alpha).toHaveAttribute('aria-pressed', 'true')
+    expect(models.getByRole('row', { name: /beta/ })).toHaveClass('opacity-50!')
+    expect(bar.querySelector('[data-model="beta"]')).toHaveClass('opacity-25')
+    expect(bar.getAttribute('href')).toContain(`startTime=${hour}`)
+    await user.click(beta)
+    expect(alpha).toHaveAttribute('aria-pressed', 'false')
+    expect(bar.querySelector('[data-model="alpha"]')).toHaveClass('opacity-25')
+    await user.keyboard('{Enter}')
+    expect(beta).toHaveAttribute('aria-pressed', 'false')
+    expect(bar.querySelector('[data-model="alpha"]')).not.toHaveClass(
+      'opacity-25'
+    )
+    await user.click(screen.getByRole('button', { name: '7 days' }))
+    const day = await screen.findByRole('link', {
+      name: /^Usage Logs · \d{2}-\d{2} · \$0\.6703$/,
+    })
+    expect(day.getAttribute('href')).toContain(
+      `startTime=${new Date(hour).setHours(0, 0, 0, 0)}`
+    )
+    await user.hover(day)
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(
+      'Click to view logs for this day'
+    )
+  })
+
   it.each([10, 100])(
     'shows site totals, rankings and unfiltered log links for role %i',
     async (role) => {
@@ -221,10 +431,11 @@ describe('overview dashboard', () => {
           screen.getByLabelText('Usage heatmap', { selector: 'dl' })
         ).getByText('1,460')
       ).toBeVisible()
-      const model = within(
-        await screen.findByRole('table', { name: 'Usage by model' })
-      ).getByRole('link', { name: /site-model/ })
-      expect(model.getAttribute('href')).not.toContain('username=')
+      expect(screen.getByRole('button', { name: 'site-model' })).toBeVisible()
+      const bars = screen.getAllByRole('link', { name: /^Usage Logs · .*:00–/ })
+      for (const bar of bars) {
+        expect(bar.getAttribute('href')).not.toContain('username=')
+      }
       const ranking = await screen.findByRole('list', {
         name: 'User Consumption Ranking',
       })
@@ -257,7 +468,7 @@ describe('overview dashboard', () => {
     auth.setUser({ id: 1, username: 'operator', role: 10 })
     await renderOverview()
     expect(
-      await screen.findByRole('link', { name: /site-model/ })
+      await screen.findByRole('button', { name: 'site-model' })
     ).toBeVisible()
     act(() =>
       auth.setUser({
@@ -312,18 +523,18 @@ describe('overview dashboard', () => {
     await renderOverview()
     const grid = await screen.findByRole('group', { name: 'Usage heatmap' })
     const dates = within(grid).getAllByRole('button')
-    expect(dates).toHaveLength(30)
-    expect(dates[29]).toHaveClass('aspect-square')
-    expect(dates[29]).toHaveAttribute('aria-current', 'date')
-    await user.hover(dates[29])
+    expect(dates).toHaveLength(365)
+    expect(dates[364]).toHaveClass('aspect-square')
+    expect(dates[364]).toHaveAttribute('aria-current', 'date')
+    await user.hover(dates[364])
     const detail = await screen.findByRole('tooltip')
     for (const value of ['Today', '6,744,183', '70', '$0.6139', '1', 'alpha']) {
       expect(within(detail).getByText(value)).toBeVisible()
     }
-    await user.unhover(dates[29])
-    act(() => dates[29].focus())
+    await user.unhover(dates[364])
+    act(() => dates[364].focus())
     await user.keyboard('{ArrowLeft}')
-    expect(dates[22]).toHaveFocus()
+    expect(dates[357]).toHaveFocus()
     expect(
       await within(await screen.findByRole('tooltip')).findByText('—')
     ).toBeVisible()
@@ -345,7 +556,7 @@ describe('overview dashboard', () => {
         quota: 6950,
       },
       {
-        created_at: now - 7 * 86400,
+        created_at: now - 300 * 86400,
         model_name: 'beta',
         token_used: 6740000,
         count: 60,
@@ -378,10 +589,97 @@ describe('overview dashboard', () => {
     )
   })
 
+  it('filters the annual calendar by intensity and resets the selection when the metric changes', async () => {
+    const user = userEvent.setup()
+    usageRows = [
+      {
+        created_at: Math.floor(Date.now() / 1000),
+        model_name: 'alpha',
+        count: 2,
+        token_used: 500,
+        quota: 35000,
+      },
+    ]
+    await renderOverview()
+    const grid = await screen.findByRole('group', { name: 'Usage heatmap' })
+    expect(
+      screen.queryByRole('combobox', { name: 'Heatmap range' })
+    ).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Calendar' })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    )
+    const days = within(grid).getAllByRole('button')
+    const scale = within(
+      screen.getByRole('group', { name: 'Usage intensity' })
+    ).getAllByRole('button')
+    expect(scale).toHaveLength(6)
+    expect(days[364]).toHaveClass('bg-chart-1')
+    expect(scale[5].querySelector('.bg-chart-1')).toBeVisible()
+    await user.hover(scale[5])
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('500 Tokens')
+    await user.click(scale[5])
+    await user.unhover(scale[5])
+    expect(scale[5]).toHaveAttribute('aria-pressed', 'true')
+    expect(days[364]).toHaveClass('ring-ring')
+    expect(days[363]).toHaveClass('opacity-20')
+    expect(days[364]).not.toHaveClass('opacity-20')
+    await user.click(scale[5])
+    expect(days[363]).not.toHaveClass('opacity-20')
+    await user.click(scale[0])
+    expect(days[364]).toHaveClass('opacity-20')
+    await user.click(
+      within(screen.getByLabelText('Heatmap metric')).getByRole('button', {
+        name: 'Requests',
+      })
+    )
+    expect(days[364]).not.toHaveClass('opacity-20')
+  })
+
+  it('distinguishes unused hours from hours outside the selected period and restores the full calendar', async () => {
+    const user = userEvent.setup()
+    usageRows = [
+      {
+        created_at: Math.floor(Date.now() / 1000),
+        model_name: 'alpha',
+        count: 5,
+        token_used: 123,
+        quota: 100000,
+      },
+    ]
+    await renderOverview()
+    await user.click(
+      await screen.findByRole('button', { name: 'Weekday × hour' })
+    )
+    const grid = await screen.findByRole('group', { name: 'Usage heatmap' })
+    const hours = within(grid).getAllByRole('button')
+    expect(hours).toHaveLength(168)
+    expect(hours.filter((hour) => hour.hasAttribute('disabled'))).toHaveLength(
+      144
+    )
+    const active = within(grid).getByRole('button', { name: /123 Tokens/ })
+    expect(active).toHaveClass('bg-chart-1')
+    await user.hover(active)
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('$0.2')
+    await user.unhover(active)
+    await user.click(screen.getByRole('button', { name: '14 days' }))
+    expect(
+      within(screen.getByRole('group', { name: 'Usage heatmap' }))
+        .getAllByRole('button')
+        .filter((hour) => hour.hasAttribute('disabled'))
+    ).toHaveLength(0)
+    await user.click(screen.getByRole('button', { name: 'Calendar' }))
+    expect(
+      within(screen.getByRole('group', { name: 'Usage heatmap' })).getAllByRole(
+        'button'
+      )
+    ).toHaveLength(365)
+  })
+
   it('preserves every calendar day when there are no requests', async () => {
     await renderOverview()
     const grid = await screen.findByRole('group', { name: 'Usage heatmap' })
-    expect(within(grid).getAllByRole('button')).toHaveLength(30)
+    expect(within(grid).getAllByRole('button')).toHaveLength(365)
   })
 
   it('presents the ambient header and responsive summary without losing metric labels or the wallet action', async () => {
@@ -426,7 +724,7 @@ describe('overview dashboard', () => {
     ).toHaveClass('ring-0', 'border-0')
   })
 
-  it('uses the selected period for model totals and the log time filter', async () => {
+  it('drops a model highlight when the selected period no longer includes it', async () => {
     const user = userEvent.setup()
     const hour = Math.floor(Date.now() / 3600000) * 3600000
     usageRows = [
@@ -447,27 +745,20 @@ describe('overview dashboard', () => {
     const table = await screen.findByRole('table', { name: 'Usage by model' })
     expect(within(table).getByText('alpha')).toBeVisible()
     expect(within(table).queryByText('beta')).not.toBeInTheDocument()
-    const first = within(table).getByRole('link', { name: /alpha/ })
-    expect(first.getAttribute('href')).toContain(
-      `startTime=${hour - 23 * 3600000}`
-    )
-    expect(first.getAttribute('href')).toContain(
-      `endTime=${hour + 3600000 - 1}`
-    )
-
     await user.click(screen.getByRole('button', { name: '7 days' }))
-    const beta = within(table).getByRole('link', { name: /beta/ })
-    expect(beta.getAttribute('href')).toContain('model=beta')
-    const firstDay = new Date(hour)
-    firstDay.setDate(firstDay.getDate() - 6)
-    expect(beta.getAttribute('href')).toContain(
-      `startTime=${firstDay.setHours(0, 0, 0, 0)}`
-    )
+    const beta = within(table).getByRole('button', { name: 'beta' })
+    await user.click(beta)
+    expect(beta).toHaveAttribute('aria-pressed', 'true')
     expect(
       within(
         screen.getByRole('region', { name: 'Usage at a glance' })
       ).getByText('7')
     ).toBeVisible()
+    await user.click(screen.getByRole('button', { name: '24 hours' }))
+    expect(within(table).queryByText('beta')).not.toBeInTheDocument()
+    expect(within(table).getByRole('row', { name: /alpha/ })).not.toHaveClass(
+      'opacity-50!'
+    )
   })
 
   it('retries failed usage requests without treating them as an empty period', async () => {

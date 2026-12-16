@@ -42,8 +42,8 @@ export function ApiInfoItemComponent(props: ApiInfoItemProps) {
   const status = props.status
 
   return (
-    <div className='group hover:bg-muted/40 flex items-center justify-between gap-2 px-3 py-2.5 transition-colors sm:gap-3 sm:px-5 sm:py-3'>
-      <div className='flex min-w-0 flex-1 items-center gap-2 sm:gap-3'>
+    <div className='group hover:bg-muted/40 flex flex-col justify-between gap-2 px-3 py-2.5 transition-colors sm:px-5 sm:py-3 @sm:flex-row @sm:items-center @sm:gap-3'>
+      <div className='flex min-w-0 items-center gap-2 sm:gap-3 @sm:flex-1'>
         <span
           className={cn(
             'inline-block size-2 shrink-0 rounded-full',
@@ -66,7 +66,7 @@ export function ApiInfoItemComponent(props: ApiInfoItemProps) {
         </div>
       </div>
 
-      <div className='flex shrink-0 items-center gap-2'>
+      <div className='flex shrink-0 flex-wrap items-center justify-end gap-2'>
         <div className='flex items-center'>
           {status.testing && (
             <StatusBadge

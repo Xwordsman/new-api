@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Link } from '@tanstack/react-router'
-import { ChartColumn, ChevronDown, ChevronUp } from 'lucide-react'
+import { ArrowRight, ChartColumn, ChevronDown, ChevronUp } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -31,13 +31,122 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip'
 import { toIntlLocale } from '@/i18n/languages'
+import dayjs from '@/lib/dayjs'
 import { formatNumber } from '@/lib/format'
+import { formatChartTime } from '@/lib/time'
+import { cn } from '@/lib/utils'
 
 import type { OverviewUsageDashboard } from '../../hooks/use-overview-usage'
-import { getDashboardChartColors } from '../../lib/charts'
-import { formatUsage, type UsageMetric } from '../../lib/overview-usage'
+import {
+  formatUsage,
+  type UsageBucket,
+  type UsageMetric,
+} from '../../lib/overview-usage'
 import { LineSparkline } from '../ui/stat-card'
 import { MetricSwitch } from './usage-controls'
+
+const chartColors = [
+  'var(--chart-1)',
+  'var(--chart-2)',
+  'var(--chart-4)',
+  'var(--chart-5)',
+  'var(--info)',
+  'color-mix(in oklab, var(--chart-3) 65%, var(--primary))',
+  'var(--success)',
+]
+const modelColors = [
+  ...chartColors,
+  ...chartColors.map(
+    (color) => `color-mix(in oklab, ${color} 65%, var(--card))`
+  ),
+  ...chartColors.map(
+    (color) => `color-mix(in oklab, ${color} 65%, var(--foreground))`
+  ),
+]
+
+function TrendTooltip({
+  bucket,
+  period,
+  hourly,
+  metric,
+  parts,
+  focusModel,
+}: {
+  bucket: UsageBucket
+  period: string
+  hourly: boolean
+  metric: UsageMetric
+  parts: { name: string; color: string; value: number }[]
+  focusModel?: string
+}) {
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const sorted = [...parts].sort((a, b) => b.value - a.value)
+  if (sorted.length > 8) {
+    const selected = sorted.findIndex((part) => part.name === focusModel)
+    if (selected >= 7) {
+      const [highlight] = sorted.splice(selected, 1)
+      sorted.splice(6, 0, highlight)
+    }
+    const rest = sorted.splice(7)
+    sorted.push({
+      name: t('Other'),
+      color: 'var(--muted-foreground)',
+      value: rest.reduce((sum, part) => sum + part.value, 0),
+    })
+  }
+  const tokens = `${formatUsage(bucket.token_used, 'token_used', locale, true)} ${t('Tokens')}`
+  const requests = t('{{requests}} requests', {
+    requests: formatNumber(bucket.count, locale),
+  })
+  const cost = formatUsage(bucket.quota, 'quota', locale)
+  return (
+    <>
+      <div className='flex flex-wrap items-center justify-between gap-x-2 font-medium'>
+        <span>{period}</span>
+        <span className='ml-auto'>
+          {formatUsage(bucket[metric], metric, locale)}
+        </span>
+      </div>
+      {sorted.length > 0 && (
+        <ul className='mt-2 space-y-1.5 border-t pt-2'>
+          {sorted.map((part) => (
+            <li
+              key={part.name + part.color}
+              className={cn(
+                'flex items-center gap-2',
+                focusModel !== undefined &&
+                  part.name !== focusModel &&
+                  'opacity-60'
+              )}
+            >
+              <span
+                className='size-2 shrink-0 rounded-[2px]'
+                style={{ backgroundColor: part.color }}
+              />
+              <span className='text-muted-foreground min-w-0 flex-1 truncate'>
+                {part.name || t('Unknown')}
+              </span>
+              <span>{formatUsage(part.value, metric, locale)}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      <footer className='text-muted-foreground mt-2 border-t pt-2 text-[11px] leading-4'>
+        <p>
+          {metric === 'token_used' ? cost : tokens} ·{' '}
+          {metric === 'count' ? cost : requests}
+        </p>
+        <p>
+          {hourly
+            ? t('Click to view logs for this hour')
+            : t('Click to view logs for this day')}{' '}
+          <ArrowRight aria-hidden className='inline size-3' />
+        </p>
+      </footer>
+    </>
+  )
+}
 
 export function ModelUsagePanel({
   dashboard,
@@ -46,13 +155,17 @@ export function ModelUsagePanel({
 }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
-  const [metric, setMetric] = useState<UsageMetric>('token_used')
+  const [selectedMetric, setMetric] = useState<UsageMetric>()
   const [expanded, setExpanded] = useState(false)
+  const [selectedModel, setSelectedModel] = useState<string>()
   const { usage, history, search, days } = dashboard
   const { buckets, totals, models } = usage
-  const colors = getDashboardChartColors(models.length)
+  const metric = selectedMetric ?? (totals.quota > 0 ? 'quota' : 'token_used')
   const ranked = models
-    .map((model, i) => ({ ...model, color: colors[i % colors.length] }))
+    .map((model, i) => ({
+      ...model,
+      color: modelColors[i % modelColors.length],
+    }))
     .sort((a, b) => b[metric] - a[metric])
   const max = Math.max(...buckets.map((bucket) => bucket[metric]))
   const axis = new Intl.DateTimeFormat(
@@ -61,20 +174,17 @@ export function ModelUsagePanel({
       ? { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }
       : { month: 'numeric', day: 'numeric' }
   )
-  const tooltipDate = new Intl.DateTimeFormat(
-    locale,
-    days === 1
-      ? {
-          month: 'numeric',
-          day: 'numeric',
-          hour: '2-digit',
-          minute: '2-digit',
-          hourCycle: 'h23',
-        }
-      : { dateStyle: 'medium' }
-  )
   const format = (amount: number) => formatUsage(amount, metric, locale, true)
   const legend = ranked.slice(0, 6)
+  const visible = expanded ? ranked : legend
+  const focused = visible.find((model) => model.name === selectedModel)
+  const focusModel = focused?.name
+  const dimmed = (name: string) =>
+    focusModel !== undefined && name !== focusModel
+  const legendItems =
+    focused && !legend.includes(focused)
+      ? [...legend.slice(0, 5), focused]
+      : legend
   const metricLabel = {
     token_used: t('Tokens'),
     quota: t('Cost'),
@@ -107,10 +217,13 @@ export function ModelUsagePanel({
           {max > 0 && (
             <>
               <div className='flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs'>
-                {legend.map((model) => (
+                {legendItems.map((model) => (
                   <span
                     key={model.name}
-                    className='text-muted-foreground flex min-w-0 items-center gap-1.5'
+                    className={cn(
+                      'text-muted-foreground flex min-w-0 items-center gap-1.5',
+                      dimmed(model.name) && 'opacity-50'
+                    )}
                   >
                     <span
                       className='size-2 shrink-0 rounded-full'
@@ -145,15 +258,22 @@ export function ModelUsagePanel({
                       />
                     ))}
                     {buckets.map((bucket, i) => {
-                      const parts = ranked.filter(
-                        (model) => model.series[i][metric] > 0
-                      )
-                      const title = `${tooltipDate.format(
-                        bucket.start
-                      )} · ${format(bucket[metric])}`
+                      const parts = ranked
+                        .filter((model) => model.series[i][metric] > 0)
+                        .map((model) => ({
+                          name: model.name,
+                          color: model.color,
+                          value: model.series[i][metric],
+                        }))
+                      const period =
+                        days === 1
+                          ? `${formatChartTime(bucket.start / 1000, 'hour')}–${dayjs(bucket.end).format('HH:mm')}`
+                          : formatChartTime(bucket.start / 1000)
+                      const title = `${period} · ${format(bucket[metric])}`
                       return (
-                        <Tooltip key={bucket.start}>
+                        <Tooltip key={bucket.start} disableHoverablePopup>
                           <TooltipTrigger
+                            delay={0}
                             render={
                               <Link
                                 aria-label={`${t('Usage Logs')} · ${title}`}
@@ -177,31 +297,35 @@ export function ModelUsagePanel({
                               {parts.map((model) => (
                                 <span
                                   key={model.name}
+                                  data-model={model.name}
+                                  className={cn(
+                                    'transition-opacity',
+                                    dimmed(model.name) && 'opacity-25'
+                                  )}
                                   style={{
                                     backgroundColor: model.color,
-                                    flexGrow: model.series[i][metric],
+                                    flexGrow: model.value,
+                                    minHeight: `min(2px, ${100 / parts.length}%)`,
                                   }}
                                 />
                               ))}
                             </span>
                           </TooltipTrigger>
-                          <TooltipContent className='space-y-1 tabular-nums'>
-                            <p className='font-medium'>{title}</p>
-                            {parts.slice(0, 8).map((model) => (
-                              <div
-                                key={model.name}
-                                className='flex items-center gap-2'
-                              >
-                                <span
-                                  className='size-2 rounded-full'
-                                  style={{ backgroundColor: model.color }}
-                                />
-                                {model.name || t('Unknown')}
-                                <span className='ml-auto pl-3'>
-                                  {format(model.series[i][metric])}
-                                </span>
-                              </div>
-                            ))}
+                          <TooltipContent
+                            role='tooltip'
+                            side='left'
+                            align='start'
+                            sideOffset={8}
+                            className='bg-popover text-popover-foreground pointer-events-none block w-60 max-w-[90vw] rounded-xl border px-3.5 py-3 tabular-nums shadow-lg [&>div:last-child]:hidden'
+                          >
+                            <TrendTooltip
+                              bucket={bucket}
+                              period={period}
+                              hourly={days === 1}
+                              metric={metric}
+                              parts={parts}
+                              focusModel={focusModel}
+                            />
                           </TooltipContent>
                         </Tooltip>
                       )
@@ -228,18 +352,31 @@ export function ModelUsagePanel({
           <StaticDataTable
             className='min-w-0'
             tableProps={{ 'aria-label': t('Usage by model') }}
-            data={expanded ? ranked : ranked.slice(0, 6)}
+            data={visible}
             getRowKey={(model) => model.name}
+            getRowClassName={(model) =>
+              cn(
+                'relative transition-opacity',
+                focusModel === model.name && 'bg-muted/70',
+                dimmed(model.name) &&
+                  'opacity-50! hover:opacity-100! focus-within:opacity-100!'
+              )
+            }
             columns={[
               {
                 id: 'model',
                 header: t('Model'),
                 cell: (model) => (
-                  <Link
-                    className='hover:text-primary flex max-w-[46vw] items-center gap-1.5 text-xs font-medium sm:max-w-60 sm:gap-2'
-                    to='/usage-logs/$section'
-                    params={{ section: 'common' }}
-                    search={{ ...search, model: model.name }}
+                  <Button
+                    variant='ghost'
+                    aria-label={model.name || t('Unknown')}
+                    aria-pressed={focusModel === model.name}
+                    className='hover:text-primary flex h-auto max-w-[46vw] cursor-pointer items-center gap-1.5 p-0 text-left text-xs font-medium after:absolute after:inset-0 after:z-10 hover:bg-transparent active:translate-none! sm:max-w-60 sm:gap-2'
+                    onClick={() =>
+                      setSelectedModel(
+                        focusModel === model.name ? undefined : model.name
+                      )
+                    }
                   >
                     <span
                       className='size-2.5 shrink-0 rounded-full'
@@ -272,7 +409,7 @@ export function ModelUsagePanel({
                         </span>
                       </span>
                     </span>
-                  </Link>
+                  </Button>
                 ),
               },
               {
@@ -352,7 +489,12 @@ export function ModelUsagePanel({
               className='self-center'
               variant='ghost'
               aria-expanded={expanded}
-              onClick={() => setExpanded(!expanded)}
+              onClick={() => {
+                if (expanded && focused && !legend.includes(focused)) {
+                  setSelectedModel(undefined)
+                }
+                setExpanded(!expanded)
+              }}
             >
               {expanded ? <ChevronUp /> : <ChevronDown />}
               {expanded ? t('Collapse') : t('View all')}

@@ -73,7 +73,7 @@ export function AnnouncementsPanel() {
       empty={!list.length}
       emptyMessage={t('No announcements at this time')}
       height='h-72'
-      contentClassName='p-0'
+      contentClassName='p-0 sm:p-0'
     >
       <ScrollArea className='h-72'>
         <div>

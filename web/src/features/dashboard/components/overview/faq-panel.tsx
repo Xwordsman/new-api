@@ -16,7 +16,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { HelpCircle } from 'lucide-react'
+import { Link } from '@tanstack/react-router'
+import {
+  ArrowUpRight,
+  BookOpen,
+  ChevronRight,
+  HelpCircle,
+  Tickets,
+} from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import {
@@ -25,17 +32,24 @@ import {
   AccordionItem,
   AccordionTrigger,
 } from '@/components/ui/accordion'
+import { Button } from '@/components/ui/button'
 import { IconBadge } from '@/components/ui/icon-badge'
 import { Markdown } from '@/components/ui/markdown'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { useFAQ } from '@/features/dashboard/hooks/use-status-data'
 import type { FAQItem } from '@/features/dashboard/types'
+import { useIsSidebarModuleVisible } from '@/hooks/use-sidebar-config'
+import { useStatus } from '@/hooks/use-status'
+import { getDocumentationLink } from '@/lib/documentation-link'
 
 import { PanelWrapper } from '../ui/panel-wrapper'
 
 export function FAQPanel() {
   const { t } = useTranslation()
   const { items: list, loading } = useFAQ()
+  const { status } = useStatus()
+  const docs = getDocumentationLink(status)
+  const showTickets = useIsSidebarModuleVisible('/tickets')
 
   return (
     <PanelWrapper
@@ -45,17 +59,49 @@ export function FAQPanel() {
           <IconBadge tone='chart-4' size='sm'>
             <HelpCircle />
           </IconBadge>
-          {t('FAQ')}
+          {t('Help')}
         </span>
       }
       description={t('Answers for common access and billing questions')}
       loading={loading}
-      empty={!list.length}
+      empty={!list.length && !docs && !showTickets}
       emptyMessage={t('No FAQ entries available')}
-      height='h-80'
-      contentClassName='p-0'
+      height='h-72'
+      contentClassName='p-0 sm:p-0'
     >
-      <ScrollArea className='h-80'>
+      <ScrollArea className='h-72'>
+        {!list.length && (
+          <div className='grid gap-3 px-4 py-4 sm:px-5'>
+            {docs && (
+              <Button
+                variant='outline'
+                className='h-12 justify-start gap-3'
+                render={
+                  <a
+                    href={docs.href}
+                    target={docs.external ? '_blank' : undefined}
+                    rel='noopener noreferrer'
+                  />
+                }
+              >
+                <BookOpen className='text-primary' />
+                {t('Documentation center')}
+                <ArrowUpRight className='text-muted-foreground ml-auto' />
+              </Button>
+            )}
+            {showTickets && (
+              <Button
+                variant='outline'
+                className='h-12 justify-start gap-3'
+                render={<Link to='/tickets' search={{ view: 'mine' }} />}
+              >
+                <Tickets className='text-primary' />
+                {t('Ticket center')}
+                <ChevronRight className='text-muted-foreground ml-auto' />
+              </Button>
+            )}
+          </div>
+        )}
         <Accordion className='w-full px-4 sm:px-5'>
           {list.map((item: FAQItem, idx: number) => {
             const key = item.id ?? `faq-${idx}`

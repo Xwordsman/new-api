@@ -68,6 +68,12 @@ export function dayStart(time: number, offset = 0) {
 
 const HOUR = 3600000
 
+function localWeekHour(time: number): number {
+  const date = new Date(time)
+  const weekday = (date.getDay() + 6) % 7
+  return weekday * 24 + date.getHours()
+}
+
 // The API stores hourly samples in seconds. Log filters use inclusive milliseconds.
 export function periodStart(hour: number, days: number) {
   return days === 1 ? hour - 23 * HOUR : dayStart(hour, 1 - days)
@@ -97,6 +103,11 @@ export function buildOverviewUsage(
         }))
       : daily.slice(-days)
   const indices = new Map(buckets.map((bucket, i) => [bucket.start, i]))
+  // Only elapsed hours have a sample slot. Repeated local hours share one slot.
+  const weekHours = Array<UsageTotals | null>(7 * 24).fill(null)
+  for (let time = hour; time >= start; time -= HOUR) {
+    weekHours[localWeekHour(time)] ??= emptyTotals()
+  }
   const byModel = new Map<string, ModelUsage>()
   const totals = emptyTotals()
   const dailyModels = new Map<number, Map<string, number>>()
@@ -121,6 +132,8 @@ export function buildOverviewUsage(
       days === 1 ? Math.floor(time / HOUR) * HOUR : date
     )
     if (index === undefined) continue
+    const slot = weekHours[localWeekHour(time)]
+    if (slot) addUsage(slot, item)
     if (days === 1) addUsage(buckets[index], item)
     addUsage(totals, item)
     let model = byModel.get(name)
@@ -165,6 +178,7 @@ export function buildOverviewUsage(
     totals,
     models,
     buckets,
+    weekHours,
     days,
     daily,
     history,

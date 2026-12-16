@@ -63,9 +63,9 @@ export function ApiInfoPanel() {
       empty={!list.length}
       emptyMessage={t('No API routes configured')}
       height='h-72'
-      contentClassName='p-0'
+      contentClassName='p-0 sm:p-0'
     >
-      <ScrollArea className='h-72'>
+      <ScrollArea className='@container h-72'>
         <div>
           {list.map((item: ApiInfoItem, idx: number) => (
             <div

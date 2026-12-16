@@ -36,6 +36,9 @@ import {
   periodStart,
   summarizeUsers,
 } from '../lib/overview-usage'
+import type { QuotaDataItem } from '../types'
+
+const calendarDays = 365
 
 function currentHour() {
   return Math.floor(Date.now() / 3600000) * 3600000
@@ -64,8 +67,6 @@ export function useOverviewUsage() {
   const balance = useAccountBalance(!isAdmin)
   const maxDays = isAdmin ? 365 : status?.log_max_range_days || 365
   const [range, setDays] = useState(1)
-  const [historyRange, setHistory] = useState(365)
-  const historyDays = Math.min(historyRange, maxDays)
   const days = range <= maxDays ? range : 1
   const [hour, setHour] = useState(currentHour)
   useEffect(() => {
@@ -85,8 +86,7 @@ export function useOverviewUsage() {
     earliestTime,
     Math.min(dayStart(hour, 1 - Math.min(30, maxDays)), periodStart(hour, 1))
   )
-  const historyStart = dayStart(hour, 1 - historyDays)
-  const showOlder = historyStart < firstDay && historyDays > 30
+  const historyStart = dayStart(hour, 1 - calendarDays)
   const common = {
     enabled: !!user?.id && !!status,
     staleTime: 60_000,
@@ -99,9 +99,19 @@ export function useOverviewUsage() {
     queryFn: () => loadOverviewUsage(firstDay, endTime, isAdmin),
   })
   const older = useQuery({
-    queryKey: [...scope, 'models', historyStart, firstDay - 1],
-    queryFn: () => loadOverviewUsage(historyStart, firstDay - 1, isAdmin),
-    enabled: common.enabled && showOlder,
+    queryKey: [...scope, 'models', historyStart, firstDay - 1, maxDays],
+    queryFn: async ({ signal }) => {
+      // The self endpoint limits the span of a single query. Keep windows disjoint.
+      const windows: QuotaDataItem[][] = []
+      const span = maxDays * 86400000
+      for (let start = historyStart; start < firstDay; start += span) {
+        signal.throwIfAborted()
+        const end = Math.min(firstDay, start + span) - 1
+        windows.push(await loadOverviewUsage(start, end, isAdmin))
+      }
+      return windows.flat()
+    },
+    enabled: common.enabled && !!history.data,
     staleTime: 3600000,
   })
   const flow = useQuery({
@@ -119,16 +129,16 @@ export function useOverviewUsage() {
     queryFn: async () =>
       requireServerSuccess(await getUserQuotaDataByUsers(period)).data ?? [],
   })
-  const olderRows = showOlder ? older.data : undefined
+  const olderRows = older.data
   const usage = useMemo(() => {
     const rows = history.data ?? []
     return buildOverviewUsage(
       olderRows ? [...olderRows, ...rows] : rows,
       hour,
       days,
-      historyDays
+      calendarDays
     )
-  }, [history.data, olderRows, hour, days, historyDays])
+  }, [history.data, olderRows, hour, days])
   const userStats = useMemo(
     () => summarizeUsers(users.data ?? [], usage),
     [users.data, usage]
@@ -140,12 +150,10 @@ export function useOverviewUsage() {
     usage,
     days,
     setDays,
-    historyDays,
-    setHistory,
     maxDays,
     search,
     history,
-    heatmapHistory: showOlder && history.data ? older : history,
+    heatmapHistory: history.data ? older : history,
     flow,
     quota: balance.data?.quota ?? user?.quota ?? 0,
     usedQuota: balance.data?.usedQuota ?? user?.used_quota ?? 0,
@@ -160,7 +168,7 @@ export function useOverviewUsage() {
       if (isAdmin) void users.refetch()
       else void balance.refetch()
       void history.refetch()
-      if (showOlder) void older.refetch()
+      if (history.data) void older.refetch()
       void flow.refetch()
     },
   }

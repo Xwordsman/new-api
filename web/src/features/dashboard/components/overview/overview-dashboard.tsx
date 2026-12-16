@@ -65,7 +65,6 @@ import { useAuthStore } from '@/stores/auth-store'
 
 import { useOverviewUsage } from '../../hooks/use-overview-usage'
 import {
-  useFAQ,
   useAnnouncements,
   useApiInfo,
   useDashboardContentVisibility,
@@ -77,9 +76,7 @@ import { ApiInfoPanel } from './api-info-panel'
 import { CheckinSummary } from './checkin-summary'
 import { FAQPanel } from './faq-panel'
 import { ModelUsagePanel } from './model-usage'
-import { PerformanceHealthPanel } from './performance-health-panel'
 import { SummaryCards } from './summary-cards'
-import { UptimePanel } from './uptime-panel'
 import { UsageSwitch } from './usage-controls'
 import { UsageInsights, UserRanking } from './usage-insights'
 
@@ -484,9 +481,8 @@ export function OverviewDashboard() {
   const user = useAuthStore((state) => state.auth.user)
   const { items: apiInfoItems } = useApiInfo()
   const showApiInfoPanel = apiInfoItems.length > 0
-  const showFAQPanel = useFAQ().items.length > 0
+  const { faq: showHelpPanel } = useDashboardContentVisibility()
   const showAnnouncementsPanel = useAnnouncements().items.length > 0
-  const { uptimeKuma: showUptimePanel } = useDashboardContentVisibility()
   const [manualSetupGuideExpanded, setManualSetupGuideExpanded] = useState<
     boolean | null
   >(() => getSavedSetupGuideExpanded())
@@ -631,9 +627,11 @@ export function OverviewDashboard() {
   const setupGuideExpanded =
     !isAdmin &&
     (manualSetupGuideExpanded ?? (setupStatusReady && !setupComplete))
-  const showLeftContentPanels =
-    isAdmin || showApiInfoPanel || showAnnouncementsPanel || showFAQPanel
-  const showContentPanels = showLeftContentPanels || showUptimePanel
+  const contentPanels = [
+    showApiInfoPanel && ApiInfoPanel,
+    showHelpPanel && FAQPanel,
+    showAnnouncementsPanel && AnnouncementsPanel,
+  ].filter((panel) => panel !== false)
 
   const handleSetupGuideToggle = () => {
     const nextExpanded = !setupGuideExpanded
@@ -869,55 +867,27 @@ export function OverviewDashboard() {
               showCheckin && <CheckinSummary key={user?.id} />
             )}
           </div>
-          <ModelUsagePanel dashboard={dashboard} />
+          <ModelUsagePanel
+            key={`models-${user?.id}-${user?.role}`}
+            dashboard={dashboard}
+          />
           <UsageInsights key={user?.role} dashboard={dashboard} />
-          {showContentPanels && (
+          {contentPanels.length > 0 && (
             <CardStaggerContainer
               className={cn(
-                'grid grid-cols-1 gap-4',
-                showLeftContentPanels &&
-                  showUptimePanel &&
-                  'xl:grid-cols-[minmax(0,1fr)_22rem]'
+                'grid min-w-0 grid-cols-1 gap-4',
+                contentPanels.length === 3 && 'lg:grid-cols-3',
+                contentPanels.length === 2 && 'md:grid-cols-2'
               )}
             >
-              {showLeftContentPanels && (
-                <div
-                  className={cn(
-                    'grid min-w-0 grid-cols-1 gap-4',
-                    [
-                      showApiInfoPanel,
-                      showAnnouncementsPanel,
-                      showFAQPanel,
-                    ].filter(Boolean).length > 1 && 'lg:grid-cols-2'
-                  )}
+              {contentPanels.map((Panel) => (
+                <CardStaggerItem
+                  key={Panel.name}
+                  className='min-w-0 [&>div]:h-full'
                 >
-                  {isAdmin && (
-                    <CardStaggerItem className='col-span-full'>
-                      <PerformanceHealthPanel />
-                    </CardStaggerItem>
-                  )}
-                  {showApiInfoPanel && (
-                    <CardStaggerItem>
-                      <ApiInfoPanel />
-                    </CardStaggerItem>
-                  )}
-                  {showAnnouncementsPanel && (
-                    <CardStaggerItem>
-                      <AnnouncementsPanel />
-                    </CardStaggerItem>
-                  )}
-                  {showFAQPanel && (
-                    <CardStaggerItem>
-                      <FAQPanel />
-                    </CardStaggerItem>
-                  )}
-                </div>
-              )}
-              {showUptimePanel && (
-                <CardStaggerItem>
-                  <UptimePanel />
+                  <Panel />
                 </CardStaggerItem>
-              )}
+              ))}
             </CardStaggerContainer>
           )}
         </div>

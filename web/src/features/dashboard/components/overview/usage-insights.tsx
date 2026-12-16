@@ -18,13 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import {
-  ArrowUpRight,
-  ChartNoAxesColumn,
-  PieChart,
-  RadioTower,
-  Trophy,
-} from 'lucide-react'
+import { ArrowUpRight, PieChart, RadioTower, Trophy } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -36,7 +30,9 @@ import { getMonitorSnapshot } from '@/extensions/channel-monitor/api'
 import { HistoryStrip } from '@/extensions/channel-monitor/components/history-strip'
 import { useIsSidebarModuleVisible } from '@/hooks/use-sidebar-config'
 import { toIntlLocale } from '@/i18n/languages'
+import { formatQuotaWithCurrency } from '@/lib/currency'
 import { formatNumber } from '@/lib/format'
+import { formatChartTime } from '@/lib/time'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -133,6 +129,16 @@ function ChannelSummary() {
     refetchInterval: 30000,
   })
   if (monitor.data && !monitor.data.enabled) return null
+  const topGroups = monitor.data?.groups
+    .map((group) => ({
+      group,
+      rate:
+        group.status_source === 'probe' && group.probe_summary
+          ? group.probe_summary.success_rate
+          : group.success_rate,
+    }))
+    .sort((a, b) => (b.rate ?? -1) - (a.rate ?? -1))
+    .slice(0, 6)
   return (
     <Card data-card-hover='false' className='min-w-0 px-4 sm:px-5'>
       <div className='flex items-center justify-between gap-2'>
@@ -165,29 +171,23 @@ function ChannelSummary() {
           {monitor.data.groups.length === 0 && (
             <p className='text-muted-foreground text-xs'>{t('No data')}</p>
           )}
-          {monitor.data.groups.slice(0, 6).map((group) => {
-            const rate =
-              group.status_source === 'probe' && group.probe_summary
-                ? group.probe_summary.success_rate
-                : group.success_rate
-            return (
-              <div
-                key={group.group}
-                className='grid grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)_4rem] items-center gap-2 text-xs'
+          {topGroups?.map(({ group, rate }) => (
+            <div
+              key={group.group}
+              className='grid grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)_4rem] items-center gap-2 text-xs'
+            >
+              <span
+                className='truncate font-medium'
+                title={group.display_name || group.group}
               >
-                <span
-                  className='truncate font-medium'
-                  title={group.display_name || group.group}
-                >
-                  {group.display_name || group.group}
-                </span>
-                <HistoryStrip buckets={group.timeline} className='h-5' />
-                <span className='text-right tabular-nums'>
-                  {rate == null ? '—' : `${formatNumber(rate, locale)}%`}
-                </span>
-              </div>
-            )
-          })}
+                {group.display_name || group.group}
+              </span>
+              <HistoryStrip buckets={group.timeline} className='h-5' />
+              <span className='text-right tabular-nums'>
+                {rate == null ? '—' : `${formatNumber(rate, locale)}%`}
+              </span>
+            </div>
+          ))}
         </div>
       )}
     </Card>
@@ -214,73 +214,107 @@ export function UsageInsights({
   )
   const week = daily.slice(-7)
   const peak = week.reduce((best, day) => (day.quota > best.quota ? day : best))
-  const date = new Intl.DateTimeFormat(locale, {
-    month: 'numeric',
-    day: 'numeric',
-  })
   const money = (amount: number) => formatUsage(amount, 'quota', locale)
-  const change = previousCost ? (weekCost / previousCost - 1) * 100 : 0
+  const change =
+    daily.length >= 14 && previousCost > 0
+      ? new Intl.NumberFormat(locale, {
+          style: 'percent',
+          signDisplay: 'exceptZero',
+          useGrouping: false,
+          maximumFractionDigits: 0,
+        }).format((weekCost - previousCost) / previousCost)
+      : '—'
   return (
-    <div className='grid min-w-0 grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3 xl:has-[>:last-child:nth-child(2)]:grid-cols-2'>
+    <div className='grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-2 xl:grid-cols-3 xl:has-[>:last-child:nth-child(2)]:grid-cols-2'>
       {daily.length >= 7 && history.data && (
         <Card
+          role='region'
+          aria-label={t('Last 7 days')}
           data-card-hover='false'
-          className='min-w-0 justify-between px-4 sm:px-5'
+          className='min-h-80 min-w-0 gap-3 px-4 tabular-nums sm:min-h-96 sm:px-5'
         >
-          <h2 className='flex items-center gap-2 font-semibold'>
-            <ChartNoAxesColumn className='text-primary size-4' />
-            {t('Last 7 days')} · {t('Cost')}
-          </h2>
-          <div className='flex flex-wrap items-center gap-2'>
-            <span className='text-2xl font-semibold tabular-nums'>
+          <div className='flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1'>
+            <div className='flex flex-wrap items-baseline gap-x-2'>
+              <h2 className='font-semibold'>{t('Last 7 days')}</h2>
+              <span className='text-muted-foreground text-xs'>
+                {t('Daily average')} {money(weekCost / 7)}
+              </span>
+            </div>
+            <strong className='ml-auto text-xl font-semibold'>
               {money(weekCost)}
-            </span>
-            {daily.length >= 14 && previousCost > 0 && (
-              <span className='bg-muted text-muted-foreground rounded-md px-2 py-1 text-xs'>
-                {t('vs. previous week')} {change > 0 ? '+' : ''}
-                {formatNumber(change, locale)}%
-              </span>
-            )}
+            </strong>
           </div>
-          <div className='flex h-28 gap-2'>
-            {week.map((day) => (
-              <Link
-                key={day.start}
-                to='/usage-logs/$section'
-                params={{ section: 'common' }}
-                search={{ ...search, startTime: day.start, endTime: day.end }}
-                title={`${date.format(day.start)} · ${money(day.quota)}`}
-                className='group flex min-w-0 flex-1 flex-col items-center gap-2'
-              >
-                <span className='bg-muted/50 flex w-full max-w-8 flex-1 items-end rounded-md'>
-                  <span
-                    className={cn(
-                      'bg-primary/40 group-hover:bg-primary w-full rounded-md',
-                      day === peak && 'bg-primary'
+          <dl className='grid grid-cols-2 gap-3'>
+            <div>
+              <dt className='text-muted-foreground text-xs'>
+                {t('vs. previous 7 days')}
+              </dt>
+              <dd className='mt-0.5 font-medium'>{change}</dd>
+            </div>
+            <div>
+              <dt className='text-muted-foreground text-xs'>
+                {t('Highest spending day')}
+              </dt>
+              <dd className='mt-0.5 font-medium'>
+                {peak.quota > 0
+                  ? `${money(peak.quota)} · ${formatChartTime(peak.start / 1000)}`
+                  : '—'}
+              </dd>
+            </div>
+          </dl>
+          <div className='mt-auto grid h-44 grid-cols-7 gap-1 text-[10px] sm:h-52 sm:gap-1.5 sm:text-[11px]'>
+            {week.map((day, index) => {
+              const today = index === week.length - 1
+              const date = formatChartTime(day.start / 1000)
+              const label = `${date} · ${money(day.quota)}`
+              const labelOptions = { locale, showSymbol: false }
+              let shortCost = formatQuotaWithCurrency(day.quota, {
+                ...labelOptions,
+                digitsSmall: 2,
+                minimumNonZero: 0.0001,
+              })
+              if (day.quota > 0 && shortCost === formatNumber(0, locale)) {
+                shortCost = formatQuotaWithCurrency(day.quota, labelOptions)
+              } else if (shortCost.length > 6) {
+                shortCost = formatQuotaWithCurrency(day.quota, {
+                  ...labelOptions,
+                  compact: true,
+                })
+              }
+              return (
+                <Link
+                  key={day.start}
+                  to='/usage-logs/$section'
+                  params={{ section: 'common' }}
+                  search={{ ...search, startTime: day.start, endTime: day.end }}
+                  title={label}
+                  aria-label={label}
+                  aria-current={today ? 'date' : undefined}
+                  className={cn(
+                    'group flex min-w-0 flex-col items-center gap-1.5 rounded-sm',
+                    today ? 'font-semibold' : 'text-muted-foreground'
+                  )}
+                >
+                  <span className='w-full truncate text-center'>
+                    {shortCost}
+                  </span>
+                  <span className='border-border flex w-full flex-1 items-end justify-center border-b'>
+                    {day.quota > 0 && (
+                      <span
+                        className={cn(
+                          'w-2/3 max-w-10 rounded-t-sm transition-colors group-hover:bg-chart-1',
+                          today ? 'bg-chart-1' : 'bg-chart-1/45'
+                        )}
+                        style={{
+                          height: `max(2px, ${(day.quota / peak.quota) * 100}%)`,
+                        }}
+                      />
                     )}
-                    style={{
-                      height: peak.quota
-                        ? `${(day.quota / peak.quota) * 100}%`
-                        : 0,
-                    }}
-                  />
-                </span>
-                <span className='text-muted-foreground text-[10px]'>
-                  {date.format(day.start)}
-                </span>
-                <span className='sr-only'>{money(day.quota)}</span>
-              </Link>
-            ))}
-          </div>
-          <div className='text-muted-foreground flex flex-wrap justify-between gap-1 text-xs'>
-            <span>
-              {t('Daily average')} · {money(weekCost / 7)}
-            </span>
-            {peak.quota > 0 && (
-              <span>
-                {t('Peak day')} · {date.format(peak.start)} {money(peak.quota)}
-              </span>
-            )}
+                  </span>
+                  <span>{today ? t('Today') : date}</span>
+                </Link>
+              )
+            })}
           </div>
         </Card>
       )}

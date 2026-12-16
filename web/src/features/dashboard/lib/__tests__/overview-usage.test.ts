@@ -54,6 +54,37 @@ describe('overview usage', () => {
     expect(usage.buckets[23].count).toBe(3)
     expect(usage.models[0].series[23].count).toBe(2)
     expect(usage.history.count).toBe(3)
+    expect(usage.weekHours).toHaveLength(168)
+    expect(usage.weekHours.filter(Boolean)).toHaveLength(24)
+    // Tuesday at 10:00 through Wednesday at 09:00, inclusive.
+    expect(usage.weekHours[24 + 9]).toBeNull()
+    expect(usage.weekHours[24 + 10]?.count).toBe(3)
+    expect(usage.weekHours[24 + 11]?.count).toBe(0)
+    expect(usage.weekHours[48 + 9]?.count).toBe(3)
+    expect(usage.weekHours[48 + 10]).toBeNull()
+  })
+
+  it('sums matching local weekdays and hours only within the chosen period', () => {
+    const usage = buildOverviewUsage(
+      [
+        sample(0, 2),
+        sample(168, 3),
+        sample(168, 1, 'beta'),
+        sample(336, 10),
+        sample(-1, 5),
+      ],
+      hour,
+      14,
+      365
+    )
+    expect(usage.weekHours.filter(Boolean)).toHaveLength(168)
+    expect(usage.weekHours[48 + 9]).toEqual({
+      count: 6,
+      quota: 60,
+      token_used: 600,
+    })
+    expect(usage.weekHours[48 + 10]?.count).toBe(0)
+    expect(usage.history.count).toBe(16)
   })
 
   it('keeps missing days in weekly totals and counts consecutive calendar days', () => {
