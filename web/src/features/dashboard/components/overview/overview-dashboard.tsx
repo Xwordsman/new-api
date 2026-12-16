@@ -20,6 +20,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import {
   LayoutDashboard,
+  RefreshCw,
   ArrowRight,
   BookOpen,
   Check,
@@ -52,24 +53,35 @@ import { IconBadge, type IconBadgeTone } from '@/components/ui/icon-badge'
 import { fetchTokenKey, getApiKeys } from '@/features/keys/api'
 import type { ApiKey } from '@/features/keys/types'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
+import { useIsSidebarModuleVisible } from '@/hooks/use-sidebar-config'
+import { toIntlLocale } from '@/i18n/languages'
 import { getUserModels } from '@/lib/api'
+import { formatNumber } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { MOTION_TRANSITION } from '@/lib/motion'
-import { ROLE } from '@/lib/roles'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
+import { useOverviewUsage } from '../../hooks/use-overview-usage'
 import {
+  useFAQ,
+  useAnnouncements,
   useApiInfo,
   useDashboardContentVisibility,
 } from '../../hooks/use-status-data'
+import { formatUsage } from '../../lib/overview-usage'
+import { ActivityHeatmap } from './activity-heatmap'
 import { AnnouncementsPanel } from './announcements-panel'
 import { ApiInfoPanel } from './api-info-panel'
+import { CheckinSummary } from './checkin-summary'
 import { FAQPanel } from './faq-panel'
+import { ModelUsagePanel } from './model-usage'
 import { PerformanceHealthPanel } from './performance-health-panel'
 import { SummaryCards } from './summary-cards'
 import { UptimePanel } from './uptime-panel'
+import { UsageSwitch } from './usage-controls'
+import { UsageInsights, UserRanking } from './usage-insights'
 
 const SETUP_GUIDE_VISIBILITY_STORAGE_KEY =
   'dashboard_overview_setup_guide_expanded'
@@ -462,17 +474,19 @@ function CompactQuickAction(props: { action: QuickAction }) {
 }
 
 export function OverviewDashboard() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const dashboard = useOverviewUsage()
+  const { usage, days, maxDays, isAdmin } = dashboard
+  const showCheckin = useIsSidebarModuleVisible('/checkin')
   const setupGuideId = useId()
   const setupGuideToggleRef = useRef<HTMLButtonElement>(null)
   const user = useAuthStore((state) => state.auth.user)
   const { items: apiInfoItems } = useApiInfo()
-  const {
-    apiInfo: showApiInfoPanel,
-    announcements: showAnnouncementsPanel,
-    faq: showFAQPanel,
-    uptimeKuma: showUptimePanel,
-  } = useDashboardContentVisibility()
+  const showApiInfoPanel = apiInfoItems.length > 0
+  const showFAQPanel = useFAQ().items.length > 0
+  const showAnnouncementsPanel = useAnnouncements().items.length > 0
+  const { uptimeKuma: showUptimePanel } = useDashboardContentVisibility()
   const [manualSetupGuideExpanded, setManualSetupGuideExpanded] = useState<
     boolean | null
   >(() => getSavedSetupGuideExpanded())
@@ -480,10 +494,10 @@ export function OverviewDashboard() {
   const requestCount = Number(user?.request_count ?? 0)
   const remainQuota = Number(user?.quota ?? 0)
   const usedQuota = Number(user?.used_quota ?? 0)
-  const isAdmin = Boolean(user?.role && user.role >= ROLE.ADMIN)
 
   const apiKeysQuery = useQuery({
-    queryKey: ['dashboard', 'overview', 'api-keys'],
+    enabled: !!user && !isAdmin,
+    queryKey: ['dashboard', 'overview', 'api-keys', user?.id],
     queryFn: async () => {
       const result = requireServerSuccess(await getApiKeys({ p: 1, size: 10 }))
       return result.success ? (result.data?.items ?? []) : []
@@ -492,7 +506,8 @@ export function OverviewDashboard() {
   })
 
   const modelsQuery = useQuery({
-    queryKey: ['dashboard', 'overview', 'user-models'],
+    enabled: !!user && !isAdmin,
+    queryKey: ['dashboard', 'overview', 'user-models', user?.id],
     queryFn: async () => {
       const result = requireServerSuccess(await getUserModels())
       return result.success ? (result.data ?? []) : []
@@ -612,9 +627,10 @@ export function OverviewDashboard() {
 
   const completedStepCount = startSteps.filter((step) => step.completed).length
   const setupComplete = completedStepCount === startSteps.length
-  const setupStatusReady = apiKeysQuery.isFetched && Boolean(user)
+  const setupStatusReady = !isAdmin && apiKeysQuery.isFetched && Boolean(user)
   const setupGuideExpanded =
-    manualSetupGuideExpanded ?? (setupStatusReady && !setupComplete)
+    !isAdmin &&
+    (manualSetupGuideExpanded ?? (setupStatusReady && !setupComplete))
   const showLeftContentPanels =
     isAdmin || showApiInfoPanel || showAnnouncementsPanel || showFAQPanel
   const showContentPanels = showLeftContentPanels || showUptimePanel
@@ -628,17 +644,35 @@ export function OverviewDashboard() {
     }
   }
 
+  let description = isAdmin
+    ? t('Loading')
+    : t('Your balance, activity and service status at a glance.')
+  if (dashboard.history.data) {
+    description = t(
+      '{{requests}} requests · {{models}} models · {{cost}} spent',
+      {
+        requests: formatNumber(usage.totals.count, locale),
+        models: formatNumber(usage.models.length, locale),
+        cost: formatUsage(usage.totals.quota, 'quota', locale),
+      }
+    )
+  } else if (dashboard.history.isError) {
+    description = t('Failed to load data')
+  }
+
   return (
     <SectionPageLayout>
       <SectionPageLayout.Title
         icon={LayoutDashboard}
         eyebrow='OVERVIEW'
         variant='ambient'
-        description={t(
-          'Your balance, activity and service status at a glance.'
-        )}
+        description={description}
       >
-        {t('Overview')}
+        {isAdmin
+          ? t('Site overview')
+          : t('Welcome back, {{name}}', {
+              name: user?.display_name || user?.username,
+            })}
       </SectionPageLayout.Title>
       <SectionPageLayout.Actions>
         {setupStatusReady && setupComplete && (
@@ -654,10 +688,33 @@ export function OverviewDashboard() {
             {t('Setup guide')}
           </Button>
         )}
+        <UsageSwitch
+          label={t('Time range')}
+          value={String(days)}
+          onChange={(value) => dashboard.setDays(Number(value))}
+          options={[
+            ['1', t('{{count}} hours', { count: 24 })],
+            ...[7, 14, 30]
+              .filter((range) => range <= maxDays)
+              .map((range): [string, string] => [
+                String(range),
+                t('{{count}} days', { count: range }),
+              ]),
+          ]}
+        />
+        <Button
+          variant='outline'
+          size='icon-sm'
+          aria-label={t('Refresh')}
+          disabled={dashboard.refreshing}
+          onClick={dashboard.refresh}
+        >
+          <RefreshCw className={cn(dashboard.refreshing && 'animate-spin')} />
+        </Button>
       </SectionPageLayout.Actions>
       <SectionPageLayout.Content>
         <div className='flex flex-col gap-5'>
-          <SummaryCards />
+          <SummaryCards dashboard={dashboard} />
           <div id={setupGuideId} hidden={!setupGuideExpanded}>
             {setupGuideExpanded && (
               <CardStaggerContainer className='grid items-stretch gap-4 xl:grid-cols-[minmax(0,1fr)_22rem]'>
@@ -745,7 +802,7 @@ export function OverviewDashboard() {
               </CardStaggerContainer>
             )}
           </div>
-          {!setupGuideExpanded && !setupComplete && (
+          {!isAdmin && !setupGuideExpanded && !setupComplete && (
             <CardStaggerContainer>
               <CardStaggerItem
                 className='console-surface bg-card overflow-hidden rounded-2xl border shadow-xs'
@@ -804,6 +861,16 @@ export function OverviewDashboard() {
             </CardStaggerContainer>
           )}
 
+          <div className='grid min-w-0 grid-cols-1 gap-4 xl:has-[>:nth-child(2)]:grid-cols-[minmax(0,2fr)_minmax(19rem,1fr)]'>
+            <ActivityHeatmap dashboard={dashboard} />
+            {isAdmin ? (
+              <UserRanking dashboard={dashboard} />
+            ) : (
+              showCheckin && <CheckinSummary key={user?.id} />
+            )}
+          </div>
+          <ModelUsagePanel dashboard={dashboard} />
+          <UsageInsights key={user?.role} dashboard={dashboard} />
           {showContentPanels && (
             <CardStaggerContainer
               className={cn(
@@ -817,14 +884,15 @@ export function OverviewDashboard() {
                 <div
                   className={cn(
                     'grid min-w-0 grid-cols-1 gap-4',
-                    (showApiInfoPanel ||
-                      showAnnouncementsPanel ||
-                      showFAQPanel) &&
-                      'lg:grid-cols-2'
+                    [
+                      showApiInfoPanel,
+                      showAnnouncementsPanel,
+                      showFAQPanel,
+                    ].filter(Boolean).length > 1 && 'lg:grid-cols-2'
                   )}
                 >
                   {isAdmin && (
-                    <CardStaggerItem className='lg:col-span-2'>
+                    <CardStaggerItem className='col-span-full'>
                       <PerformanceHealthPanel />
                     </CardStaggerItem>
                   )}

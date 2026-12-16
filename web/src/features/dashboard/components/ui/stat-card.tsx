@@ -157,7 +157,11 @@ function buildLineSparkline(values?: number[]) {
   }
 }
 
-function LineSparkline(props: { values?: number[]; tone: StatCardTone }) {
+export function LineSparkline(props: {
+  values?: number[]
+  tone: StatCardTone
+  color?: string
+}) {
   const rawGradientId = useId()
   const gradientId = `stat-card-line-${rawGradientId.replaceAll(':', '')}`
   const paths = buildLineSparkline(props.values)
@@ -170,6 +174,7 @@ function LineSparkline(props: { values?: number[]; tone: StatCardTone }) {
         'relative h-8 overflow-hidden rounded-lg',
         LINE_TONE_CLASSES[props.tone]
       )}
+      style={{ color: props.color }}
       aria-hidden='true'
     >
       <svg

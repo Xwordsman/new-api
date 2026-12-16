@@ -16,77 +16,37 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { CalendarCheck, RefreshCw, Wallet } from 'lucide-react'
-import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { toast } from 'sonner'
 
-import { Dialog } from '@/components/dialog'
 import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
 import { SectionPageLayout } from '@/components/layout'
 import { LoadingState } from '@/components/loading-state'
 import { StatCardValue } from '@/components/stat-card-value'
-import { Turnstile } from '@/components/turnstile'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
-import { useStatus } from '@/hooks/use-status'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatQuotaWithCurrency, getCurrencyDisplay } from '@/lib/currency'
 import { formatNumber } from '@/lib/format'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { CHECKIN_QUERY_KEY, claimCheckin, getCheckinDashboard } from './api'
 import { CheckinEligibility } from './components/checkin-eligibility'
 import { CheckinRules } from './components/checkin-rules'
 import { RewardCalendar } from './components/reward-calendar'
+import { useCheckin } from './use-checkin'
 
 export function CheckinPage() {
+  const userId = useAuthStore((state) => state.auth.user?.id)
+  return <AccountCheckin key={userId} />
+}
+
+function AccountCheckin() {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
-  const queryClient = useQueryClient()
-  const { status } = useStatus()
-  const userId = useAuthStore((state) => state.auth.user?.id)
-  const [month, setMonth] = useState<string>()
-  const [verificationOpen, setVerificationOpen] = useState(false)
-  const [token, setToken] = useState('')
-  const [challenge, setChallenge] = useState(0)
-  useEffect(() => {
-    setMonth(undefined)
-    setVerificationOpen(false)
-    setToken('')
-    setChallenge((value) => value + 1)
-  }, [userId])
-  const dashboard = useQuery({
-    queryKey: [...CHECKIN_QUERY_KEY, 'dashboard', userId, month],
-    queryFn: () => getCheckinDashboard(month),
-    enabled: !!userId,
-    refetchInterval: 60_000,
-  })
-  const claim = useMutation({
-    mutationFn: claimCheckin,
-    retry: false,
-    onSuccess: async (record) => {
-      setVerificationOpen(false)
-      toast.success(
-        t('Check-in successful! Earned {{quota}} quota', {
-          quota: formatQuotaWithCurrency(record.quota_awarded, {
-            locale,
-            abbreviate: false,
-          }),
-        })
-      )
-      await queryClient.invalidateQueries({ queryKey: ['account-balance'] })
-    },
-    onSettled: async () => {
-      setToken('')
-      setChallenge((value) => value + 1)
-      await queryClient.invalidateQueries({ queryKey: CHECKIN_QUERY_KEY })
-    },
-  })
-  const data = dashboard.data
+  const { dashboard, data, pending, onClaim, verification, setMonth } =
+    useCheckin()
   const { meta } = getCurrencyDisplay()
   const symbol = meta.kind === 'tokens' ? undefined : meta.symbol
   const stats = data
@@ -178,14 +138,8 @@ export function CheckinPage() {
               </div>
               <CheckinEligibility
                 data={data}
-                pending={claim.isPending || dashboard.isFetching}
-                onClaim={() => {
-                  if (data.verification_required) {
-                    setToken('')
-                    setChallenge((value) => value + 1)
-                    setVerificationOpen(true)
-                  } else claim.mutate(undefined)
-                }}
+                pending={pending}
+                onClaim={onClaim}
               />
               <div className='grid items-start gap-5 xl:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)]'>
                 <RewardCalendar
@@ -198,53 +152,7 @@ export function CheckinPage() {
             </>
           )}
         </div>
-        <Dialog
-          open={verificationOpen}
-          onOpenChange={(open) => {
-            if (claim.isPending) return
-            setVerificationOpen(open)
-            setToken('')
-          }}
-          title={t('Security Check')}
-          description={t('Please complete the security check to continue.')}
-          contentClassName='sm:max-w-md'
-          footer={
-            <Button
-              disabled={!token || claim.isPending || !data?.claimable}
-              onClick={() => claim.mutate(token)}
-            >
-              {t('Verify and check in')}
-            </Button>
-          }
-        >
-          {status?.turnstile_site_key ? (
-            <div className='space-y-4'>
-              <Turnstile
-                key={challenge}
-                siteKey={status.turnstile_site_key}
-                onVerify={setToken}
-                onExpire={() => setToken('')}
-              />
-              <Button
-                variant='ghost'
-                size='sm'
-                disabled={claim.isPending}
-                onClick={() => {
-                  setToken('')
-                  setChallenge((value) => value + 1)
-                }}
-              >
-                {t('Retry verification')}
-              </Button>
-            </div>
-          ) : (
-            <p className='text-muted-foreground text-sm'>
-              {t(
-                'Check-in verification is not configured. Please contact an administrator.'
-              )}
-            </p>
-          )}
-        </Dialog>
+        {verification}
       </SectionPageLayout.Content>
     </SectionPageLayout>
   )

@@ -16,7 +16,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { ArrowUpRight, Banknote, Wallet } from 'lucide-react'
 import { useState } from 'react'
@@ -28,10 +27,9 @@ import {
   HoverCardContent,
   HoverCardTrigger,
 } from '@/components/ui/hover-card'
-import { getUserProfile } from '@/features/profile/api'
+import { useAccountBalance } from '@/hooks/use-account-balance'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatQuotaWithCurrency } from '@/lib/currency'
-import { createServerError } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 import { useSystemConfigStore } from '@/stores/system-config-store'
@@ -41,28 +39,7 @@ export function HeaderBalance() {
   const user = useAuthStore((state) => state.auth.user)
   const currency = useSystemConfigStore((state) => state.config.currency)
   const [open, setOpen] = useState(false)
-  const balance = useQuery({
-    queryKey: ['account-balance', user?.id],
-    queryFn: async () => {
-      const response = await getUserProfile()
-      if (
-        !response.success ||
-        !response.data ||
-        response.data.id !== user?.id
-      ) {
-        throw createServerError(response, t('Failed to load profile'))
-      }
-      return {
-        quota: response.data.quota,
-        usedQuota: response.data.used_quota,
-      }
-    },
-    enabled: !!user,
-    staleTime: 30_000,
-    refetchInterval: 60_000,
-    refetchOnWindowFocus: true,
-    meta: { errorToast: false },
-  })
+  const balance = useAccountBalance()
 
   if (!user) return null
 

@@ -37,6 +37,7 @@ import i18next from 'i18next'
 import { toast } from 'sonner'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
+import { CheckinSummary } from '@/features/dashboard/components/overview/checkin-summary'
 import { api } from '@/lib/api'
 import { createAppQueryClient } from '@/lib/query-client'
 import { useAuthStore } from '@/stores/auth-store'
@@ -91,12 +92,14 @@ afterEach(async () => {
   localStorage.clear()
 })
 
-async function renderCheckin() {
+async function renderCheckin(
+  component: () => React.JSX.Element | null = CheckinPage
+) {
   const root = createRootRoute()
   const checkinRoute = createRoute({
     getParentRoute: () => root,
     path: '/checkin',
-    component: CheckinPage,
+    component,
   })
   const walletRoute = createRoute({
     getParentRoute: () => root,
@@ -115,6 +118,99 @@ async function renderCheckin() {
   )
   return router
 }
+
+test('overview lets the user cancel or confirm the daily reward before submitting', async () => {
+  const user = userEvent.setup()
+  await renderCheckin(CheckinSummary)
+  const claim = await screen.findByRole('button', { name: 'Check in now' })
+  await user.click(claim)
+  const dialog = await screen.findByRole('alertdialog', {
+    name: 'Daily Check-in',
+  })
+  await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+  expect(api.post).not.toHaveBeenCalled()
+  await user.click(claim)
+  await user.click(await screen.findByRole('button', { name: 'Confirm' }))
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1))
+  await waitFor(() =>
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+  )
+})
+
+test('the overview confirmation waits for the configured security check and resets on cancel', async () => {
+  const user = userEvent.setup()
+  let callbacks: Record<string, unknown> = {}
+  window.turnstile = {
+    render: vi.fn((_element, options) => {
+      callbacks = options
+      return 'test-widget'
+    }),
+    remove: vi.fn(),
+  }
+  vi.mocked(api.get).mockResolvedValue({
+    data: {
+      success: true,
+      data: { ...checkinDashboard, verification_required: true },
+    },
+  })
+  await renderCheckin(CheckinSummary)
+  const claim = await screen.findByRole('button', { name: 'Check in now' })
+  await user.click(claim)
+  const confirm = await screen.findByRole('button', { name: 'Confirm' })
+  expect(confirm).toBeDisabled()
+  act(() => (callbacks.callback as (value: string) => void)('test'))
+  expect(confirm).toBeEnabled()
+  await user.click(screen.getByRole('button', { name: 'Cancel' }))
+  await user.click(claim)
+  expect(await screen.findByRole('button', { name: 'Confirm' })).toBeDisabled()
+  expect(api.post).not.toHaveBeenCalled()
+})
+
+test('overview opens the monthly calendar in place and can return to today from history', async () => {
+  const user = userEvent.setup()
+  vi.mocked(api.get).mockImplementation(async (_url, config) => {
+    const month = (config?.params as { month?: string } | undefined)?.month
+    return {
+      data: {
+        success: true,
+        data: month
+          ? { ...checkinDashboard, month, records: [] }
+          : checkinDashboard,
+      },
+    }
+  })
+  await renderCheckin(CheckinSummary)
+  await user.click(
+    await screen.findByRole('button', { name: 'Check-in calendar' })
+  )
+  const dialog = within(
+    await screen.findByRole('dialog', { name: 'Check-in calendar' })
+  )
+  expect(
+    dialog.getByRole('gridcell', {
+      name: 'Check-in on November 11, 2026: $0.01',
+    })
+  ).toBeVisible()
+  expect(
+    dialog.getByRole('gridcell', { name: /November 10, 2026.*Missed check-in/ })
+  ).toBeVisible()
+  expect(
+    dialog.getByRole('gridcell', { name: 'November 12, 2026' })
+  ).toHaveAttribute('aria-current', 'date')
+  expect(
+    dialog.getByRole('gridcell', { name: 'December 1, 2026' })
+  ).toHaveTextContent('Dec 1')
+  expect(dialog.getByRole('button', { name: 'Next month' })).toBeDisabled()
+  await user.click(dialog.getByRole('button', { name: 'Previous month' }))
+  expect(await dialog.findByText('October 2026')).toBeVisible()
+  await user.click(dialog.getByRole('button', { name: 'Today' }))
+  expect(await dialog.findByText('November 2026')).toBeVisible()
+  await user.keyboard('{Escape}')
+  expect(
+    await screen.findByRole('button', { name: 'Check in now' })
+  ).toBeEnabled()
+  expect(api.post).not.toHaveBeenCalled()
+})
 
 test('a disabled check-in feature shows a closed state without exposing a claim button', async () => {
   vi.mocked(api.get).mockResolvedValue({

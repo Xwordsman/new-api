@@ -16,252 +16,212 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { ArrowRight, Wallet } from 'lucide-react'
-import { useMemo } from 'react'
+import {
+  Activity,
+  ArrowUpRight,
+  Coins,
+  Layers,
+  Receipt,
+  Wallet,
+  Users,
+} from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { StaggerContainer, StaggerItem } from '@/components/page-transition'
 import { StatCardValue } from '@/components/stat-card-value'
 import { Button } from '@/components/ui/button'
 import { IconBadge } from '@/components/ui/icon-badge'
-import { getUserQuotaDates } from '@/features/dashboard/api'
-import { useSummaryCardsConfig } from '@/features/dashboard/hooks/use-dashboard-config'
-import { useStatus } from '@/hooks/use-status'
-import {
-  getCurrencyDisplay,
-  getCurrencyLabel,
-  isCurrencyDisplayEnabled,
-} from '@/lib/currency'
-import { formatNumber, formatQuota } from '@/lib/format'
-import { requireServerSuccess } from '@/lib/server-error-message'
-import { computeTimeRange } from '@/lib/time'
+import { useIsSidebarModuleVisible } from '@/hooks/use-sidebar-config'
+import { toIntlLocale } from '@/i18n/languages'
+import { getCurrencyDisplay } from '@/lib/currency'
+import { formatNumber } from '@/lib/format'
 import { cn } from '@/lib/utils'
-import { useAuthStore } from '@/stores/auth-store'
 
+import type { OverviewUsageDashboard } from '../../hooks/use-overview-usage'
+import { formatUsage, type UsageTotals } from '../../lib/overview-usage'
 import { StatCard } from '../ui/stat-card'
 
-// Decorative curves keep each overview card distinct; the totals use live data.
-const SUMMARY_SPARKLINES: Record<string, number[]> = {
-  todayUsage: [18, 16, 21, 12, 17, 23, 18, 30, 26, 34, 27, 32],
-  usage: [12, 15, 14, 19, 18, 25, 23, 28, 27, 33, 31, 36],
-  requests: [22, 17, 26, 14, 24, 32, 21, 28, 18, 26, 33, 25],
+function costPerRequest(item: UsageTotals) {
+  return item.count ? item.quota / item.count : 0
 }
 
-function getRunwayDays(
-  remainQuota: number,
-  recentUsage: number
-): number | null {
-  if (remainQuota <= 0 || recentUsage <= 0) return null
-  const days = remainQuota / recentUsage
-  if (!Number.isFinite(days)) return null
-  return days
-}
-
-type HealthLevel = 'healthy' | 'caution' | 'critical'
-
-function getHealthLevel(remainQuota: number, recentUsage: number): HealthLevel {
-  if (remainQuota <= 0) return 'critical'
-  const days = getRunwayDays(remainQuota, recentUsage)
-  if (days !== null && days < 3) return 'caution'
-  return 'healthy'
-}
-
-const HEALTH_CONFIG: Record<
-  HealthLevel,
-  { dotClass: string; labelKey: string }
-> = {
-  healthy: {
-    dotClass: 'bg-success',
-    labelKey: 'Healthy',
-  },
-  caution: {
-    dotClass: 'bg-warning',
-    labelKey: 'Low balance',
-  },
-  critical: {
-    dotClass: 'bg-destructive',
-    labelKey: 'Balance depleted',
-  },
-}
-
-export function SummaryCards() {
-  const { t } = useTranslation()
-  const user = useAuthStore((state) => state.auth.user)
-  const { status, loading } = useStatus()
-
-  const summaryTimeRange = useMemo(() => computeTimeRange(1), [])
-  const remainQuota = Number(user?.quota ?? 0)
-  const usedQuota = Number(user?.used_quota ?? 0)
-  const requestCount = Number(user?.request_count ?? 0)
-
-  const usageTrendQuery = useQuery({
-    queryKey: [
-      'dashboard',
-      'overview',
-      'summary-sparklines',
-      summaryTimeRange.start_timestamp,
-      summaryTimeRange.end_timestamp,
-    ],
-    queryFn: async () =>
-      requireServerSuccess(
-        await getUserQuotaDates({
-          start_timestamp: summaryTimeRange.start_timestamp,
-          end_timestamp: summaryTimeRange.end_timestamp,
-          default_time: 'hour',
-        })
-      ),
-    staleTime: 60 * 1000,
-  })
-
-  const summaryValues = useMemo(() => {
-    return {
-      usedDisplay: formatQuota(usedQuota),
-      requestCountDisplay: formatNumber(requestCount),
-    }
-  }, [requestCount, usedQuota])
-
-  const currencyEnabledFromStore = isCurrencyDisplayEnabled()
-  const statusCurrencyFlag =
-    typeof status?.display_in_currency === 'boolean'
-      ? Boolean(status.display_in_currency)
-      : undefined
-  const currencyEnabled =
-    statusCurrencyFlag !== undefined
-      ? statusCurrencyFlag
-      : currencyEnabledFromStore
-  const currencyLabel = currencyEnabled ? getCurrencyLabel() : 'Tokens'
+export function SummaryCards({
+  dashboard,
+}: {
+  dashboard: OverviewUsageDashboard
+}) {
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const {
+    isAdmin,
+    users,
+    userStats,
+    usage,
+    history,
+    quota,
+    usedQuota,
+    requestCount,
+    search,
+  } = dashboard
+  const { buckets, totals, models, weekCost, daily } = usage
   const { meta } = getCurrencyDisplay()
-  const currencySymbol = meta.kind === 'tokens' ? undefined : meta.symbol
-
-  const recentUsage = useMemo(
-    () =>
-      (usageTrendQuery.data?.data ?? []).reduce(
-        (total, item) => total + (Number(item.quota) || 0),
-        0
-      ),
-    [usageTrendQuery.data?.data]
-  )
-
-  const healthLevel = getHealthLevel(remainQuota, recentUsage)
-  const healthCfg = HEALTH_CONFIG[healthLevel]
-  const runwayDays = getRunwayDays(remainQuota, recentUsage)
-
-  const todayUsageDisplay = formatQuota(recentUsage)
-  let runwayDisplay: string
-  if (runwayDays !== null) {
-    if (runwayDays < 1) {
-      runwayDisplay = t('Less than 1 day left')
-    } else if (runwayDays > 999) {
-      runwayDisplay = `999+ ${t('days')}`
-    } else {
-      runwayDisplay = `~${formatNumber(Math.floor(runwayDays))} ${t('days')}`
-    }
-  } else if (remainQuota <= 0) {
-    runwayDisplay = t('Balance depleted')
-  } else {
-    runwayDisplay = t('No recent usage')
+  const symbol = meta.kind === 'tokens' ? undefined : meta.symbol
+  const wallet = useIsSidebarModuleVisible('/wallet')
+  const money = (amount: number) => formatUsage(amount, 'quota', locale)
+  const estimate =
+    weekCost > 0 ? (quota * Math.min(7, daily.length)) / weekCost : null
+  let runway = t('No recent usage')
+  if (quota <= 0) runway = t('Balance depleted')
+  else if (history.data === undefined) runway = '—'
+  else if (estimate !== null) {
+    runway =
+      estimate < 1
+        ? t('Less than 1 day left')
+        : `~${formatNumber(Math.floor(estimate), locale)} ${t('days')}`
   }
-
-  const items = useSummaryCardsConfig({
-    ...summaryValues,
-    todayUsageDisplay,
-    currencyEnabled,
-    currencyLabel,
-  }).map((config, index) => {
-    const tones = ['accent-1', 'accent-2', 'accent-3'] as const
-    const iconTones = ['warning', 'chart-2', 'info'] as const
-
-    return {
-      key: config.key,
-      title: config.title,
-      value: config.value,
-      desc: config.description,
-      icon: config.icon,
-      tone: tones[index] ?? 'accent-3',
-      iconTone: iconTones[index] ?? 'info',
-      sparkline: SUMMARY_SPARKLINES[config.key],
-      sparklineVariant: 'line' as const,
-    }
-  })
-
+  const minutes = (search.endTime + 1 - search.startTime) / 60_000
+  const average = usage.days === 1 ? t('Hourly average') : t('Daily average')
+  const activeUsers = {
+    title: t('Active users'),
+    icon: Users,
+    value: formatNumber(userStats.active, locale),
+    description: `${t('Spend per active user')} · ${userStats.active ? money(userStats.total / userStats.active) : '—'}`,
+    sparkline: userStats.series,
+    tone: 'accent-1',
+    iconTone: 'primary',
+    style: 'col-span-full xl:col-span-1',
+    query: users,
+  } as const
+  const items = [
+    ...(isAdmin ? [activeUsers] : []),
+    {
+      title: t('Period spend'),
+      icon: Coins,
+      value: money(totals.quota),
+      currencySymbol: symbol,
+      description: isAdmin
+        ? `${average} · ${money(totals.quota / buckets.length)}`
+        : `${t('Total consumed')} · ${money(usedQuota)}`,
+      query: history,
+      sparkline: buckets.map((item) => item.quota),
+      tone: 'accent-1',
+      iconTone: 'warning',
+      style: 'overview-metric-card-today',
+    },
+    {
+      title: t('Requests'),
+      icon: Activity,
+      value: formatNumber(totals.count, locale),
+      description: isAdmin
+        ? `${t('Average RPM')} · ${formatNumber(totals.count / minutes, locale)}`
+        : `${t('Total requests made')} · ${formatNumber(requestCount, locale)}`,
+      query: history,
+      sparkline: buckets.map((item) => item.count),
+      tone: 'accent-3',
+      iconTone: 'info',
+      style: 'overview-metric-card-requests',
+    },
+    {
+      title: t('Total Tokens'),
+      icon: Layers,
+      value: formatUsage(totals.token_used, 'token_used', locale, true),
+      description: `${t('Active models')} · ${formatNumber(models.length, locale)}`,
+      query: history,
+      sparkline: buckets.map((item) => item.token_used),
+      tone: 'accent-2',
+      iconTone: 'chart-2',
+      style: 'overview-metric-card-history',
+    },
+    {
+      title: t('Cost per request'),
+      icon: Receipt,
+      value: totals.count ? money(costPerRequest(totals)) : '—',
+      currencySymbol: symbol,
+      description: `${t('Tokens per request')} · ${
+        totals.count
+          ? formatNumber(Math.round(totals.token_used / totals.count), locale)
+          : '—'
+      }`,
+      query: history,
+      sparkline: buckets.map(costPerRequest),
+      tone: 'accent-1',
+      iconTone: 'chart-4',
+      style:
+        '[--metric-accent:var(--chart-4)] [--overview-accent-1:var(--chart-4)]',
+    },
+  ] as const
   return (
-    <section
-      className='flex flex-col gap-4'
-      aria-label={t('Usage at a glance')}
-    >
-      <StaggerContainer className='grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4'>
-        <StaggerItem className='console-metric overview-metric-card flex min-w-0 flex-col justify-between gap-4 rounded-xl border p-5'>
-          <div className='flex items-center justify-between gap-2'>
-            <span className='text-muted-foreground flex min-w-0 items-center gap-2 text-xs font-medium'>
-              <IconBadge tone='primary' size='lg'>
+    <section aria-label={t('Usage at a glance')}>
+      <StaggerContainer className='grid grid-cols-2 gap-3 lg:grid-cols-4 xl:grid-cols-5'>
+        {!isAdmin && (
+          <StaggerItem className='console-metric overview-metric-card col-span-full flex min-w-0 flex-col gap-2 rounded-xl border p-4 xl:col-span-1'>
+            <div className='text-muted-foreground flex items-center gap-2 text-xs font-medium'>
+              <IconBadge tone='primary' size='stat'>
                 <Wallet />
               </IconBadge>
-              <span>{t('Credit remaining')}</span>
-            </span>
-            <span className='flex shrink-0 items-center gap-1.5 text-[11px]'>
-              <span
-                className={cn('size-1.5 rounded-full', healthCfg.dotClass)}
-                aria-hidden='true'
-              />
-              <span className='text-muted-foreground'>
-                {t(healthCfg.labelKey)}
-              </span>
-            </span>
-          </div>
-          <div className='flex flex-col gap-1'>
+              {t('Credit remaining')}
+            </div>
             <StatCardValue
-              value={formatQuota(remainQuota)}
-              currencySymbol={currencySymbol}
+              value={money(quota)}
+              currencySymbol={symbol}
+              className='text-3xl sm:text-[30px]'
             />
-            <p className='text-muted-foreground/60 flex flex-wrap gap-x-1 text-[11px] leading-relaxed sm:text-xs'>
-              <span>{t('Runway')}</span>
+            <div
+              className='text-muted-foreground flex flex-wrap items-center gap-1.5 text-xs'
+              title={
+                daily.length >= 7
+                  ? t('Based on the last 7 days of usage')
+                  : undefined
+              }
+            >
               <span
                 className={cn(
-                  'tabular-nums',
-                  healthLevel === 'critical' && 'text-destructive',
-                  healthLevel === 'caution' && 'text-warning'
+                  'size-1.5 rounded-full bg-success',
+                  estimate !== null && estimate < 3 && 'bg-warning',
+                  quota <= 0 && 'bg-destructive'
                 )}
+              />
+              <span>{t('Runway')}</span>
+              <span className='text-foreground tabular-nums'>{runway}</span>
+            </div>
+            {wallet && (
+              <Button
+                size='sm'
+                variant='outline'
+                className='text-primary mt-auto h-8 w-full justify-between text-xs'
+                render={<Link to='/wallet' />}
               >
-                {runwayDisplay}
-              </span>
-            </p>
-          </div>
-          <Button
-            variant='outline'
-            className='text-primary w-full justify-between'
-            render={<Link to='/wallet' />}
-          >
-            <span>{t('Wallet')}</span>
-            <ArrowRight data-icon='inline-end' />
-          </Button>
-        </StaggerItem>
-        {items.map((it) => (
+                {t('Wallet')}
+                <ArrowUpRight data-icon='inline-end' />
+              </Button>
+            )}
+          </StaggerItem>
+        )}
+        {items.map(({ style, query, ...item }) => (
           <StaggerItem
-            key={it.key}
+            key={item.title}
             className={cn(
-              'console-metric overview-metric-card flex min-w-0 flex-col rounded-xl border p-5',
-              it.key === 'todayUsage' && 'overview-metric-card-today',
-              it.key === 'usage' && 'overview-metric-card-history',
-              it.key === 'requests' && 'overview-metric-card-requests'
+              'console-metric overview-metric-card flex min-w-0 flex-col rounded-xl border p-3 sm:p-4',
+              style
             )}
           >
             <StatCard
-              title={it.title}
-              value={it.value}
-              currencySymbol={
-                it.key === 'requests' ? undefined : currencySymbol
+              {...item}
+              description={
+                query.isError && !query.data
+                  ? t('Failed to load data')
+                  : item.description
               }
-              description={it.desc}
-              icon={it.icon}
-              tone={it.tone}
-              iconTone={it.iconTone}
-              iconSize='lg'
-              className='flex-1 gap-4 sm:gap-4'
-              sparkline={it.sparkline}
-              sparklineVariant={it.sparklineVariant}
-              loading={loading}
+              className='[&_p]:text-muted-foreground flex-1 gap-2 sm:min-h-0 sm:gap-2 [&_.font-metric]:text-2xl sm:[&_.font-metric]:text-[30px]'
+              sparkline={
+                query.data && item.sparkline.some(Boolean)
+                  ? item.sparkline
+                  : undefined
+              }
+              sparklineVariant='line'
+              loading={query.isPending}
+              error={query.isError && !query.data}
             />
           </StaggerItem>
         ))}
