@@ -17,7 +17,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
-import { getCoreRowModel, useReactTable } from '@tanstack/react-table'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -25,6 +24,7 @@ import {
   DataTablePagination,
   StaticDataTable,
   type StaticDataTableColumn,
+  useDataTable,
 } from '@/components/data-table'
 import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
@@ -57,14 +57,14 @@ export function DrawTable<T>(props: {
     placeholderData: keepPreviousData,
   })
   const rows = query.data?.items ?? []
-  const table = useReactTable({
+  const { table } = useDataTable({
     data: rows,
     columns: [],
-    rowCount: query.data?.total ?? 0,
-    state: { pagination },
+    totalCount: query.data?.total ?? 0,
+    pagination,
     onPaginationChange: setPagination,
     manualPagination: true,
-    getCoreRowModel: getCoreRowModel(),
+    manualFiltering: true,
   })
   if (query.isPending) return <LoadingState />
   if (query.isError) return <ErrorState onRetry={() => void query.refetch()} />
@@ -74,11 +74,24 @@ export function DrawTable<T>(props: {
         data={rows}
         columns={props.columns}
         getRowKey={props.getRowKey}
-        tableClassName='min-w-[640px]'
+        tableClassName={
+          props.resource === 'history'
+            ? 'table-fixed [&_th]:whitespace-normal [&_th]:bg-muted/60 [&_td]:sm:px-4 [&_th]:sm:px-4'
+            : 'min-w-[640px]'
+        }
         emptyContent={
           <EmptyState
             title={t('No draw records yet')}
-            description={t('Records matching your filters will appear here.')}
+            className={
+              props.resource === 'history'
+                ? 'min-h-40 whitespace-normal'
+                : undefined
+            }
+            description={
+              props.resource === 'history'
+                ? undefined
+                : t('Records matching your filters will appear here.')
+            }
           />
         }
       />

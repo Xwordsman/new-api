@@ -17,8 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link } from '@tanstack/react-router'
-import { Gift, RefreshCw, Wallet } from 'lucide-react'
+import { BookOpen, Gift, History, RefreshCw, Trophy } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -28,14 +27,12 @@ import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
 import { SectionPageLayout } from '@/components/layout'
 import { LoadingState } from '@/components/loading-state'
-import { StatCardValue } from '@/components/stat-card-value'
 import { Turnstile } from '@/components/turnstile'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { useStatus } from '@/hooks/use-status'
 import { toIntlLocale } from '@/i18n/languages'
-import { formatQuotaWithCurrency, getCurrencyDisplay } from '@/lib/currency'
-import { formatNumber } from '@/lib/format'
+import { formatQuotaWithCurrency } from '@/lib/currency'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
@@ -45,10 +42,13 @@ import {
   recoverDraw,
   submitDraw,
 } from './api'
+import { DrawSummary } from './components/draw-summary'
 import { DrawTable } from './components/draw-table'
 import { PrizeWheel } from './components/prize-wheel'
 import { useDrawStore } from './draw-store'
 import type { DrawRecord, Winner } from './types'
+
+import '@/styles/lucky-draw.css'
 
 export function LuckyDrawPage() {
   const userId = useAuthStore((state) => state.auth.user?.id)
@@ -106,7 +106,9 @@ function DrawPageContent(props: { userId: number }) {
       void client.invalidateQueries({ queryKey: DRAW_QUERY_KEY })
     },
   })
-  const result = draw.data ?? recovery.data ?? undefined
+  const result = draw.isPending
+    ? undefined
+    : (draw.data ?? recovery.data ?? undefined)
   const pendingRequest = !!request && !recovery.data && !draw.data
   const busy = draw.isPending || (!!request && recovery.isFetching)
   function startDraw(proof?: string) {
@@ -126,8 +128,6 @@ function DrawPageContent(props: { userId: number }) {
       turnstile: proof,
     })
   }
-  const currency = getCurrencyDisplay().meta
-  const symbol = currency.kind === 'tokens' ? undefined : currency.symbol
   const quota = (value: number) =>
     formatQuotaWithCurrency(value, { locale, abbreviate: false })
   const date = (value: number) =>
@@ -156,207 +156,208 @@ function DrawPageContent(props: { userId: number }) {
           <RefreshCw aria-hidden='true' />
           {t('Refresh')}
         </Button>
-        <Button variant='outline' size='sm' render={<Link to='/wallet' />}>
-          <Wallet aria-hidden='true' />
-          {t('Wallet')}
-        </Button>
+        {data?.rules.enabled && (
+          <Dialog
+            title={t('Prize pool and rules')}
+            trigger={
+              <Button variant='outline' size='sm'>
+                <BookOpen aria-hidden='true' />
+                {t('Prize pool and rules')}
+              </Button>
+            }
+            bodyClassName='space-y-4'
+          >
+            <ul className='text-muted-foreground space-y-2 text-sm'>
+              <li>
+                {t('Recharge amount per chance')}: {data.rules.currency}{' '}
+                {data.rules.threshold_amount}
+              </li>
+              <li>
+                {t(
+                  'Unused chances accumulate and never expire. There is no daily reset.'
+                )}
+              </li>
+              <li>
+                {t('Activity period')}: {date(data.rules.starts_at)} —{' '}
+                {date(data.rules.ends_at)}
+              </li>
+              <li>
+                {t(
+                  'Sold recharge codes count at their sale amount. Gifts and wallet rewards do not count. Refunds revoke the corresponding chances.'
+                )}
+              </li>
+              <li>
+                {t(
+                  data.rules.include_subscriptions
+                    ? 'Verified external subscription payments are included.'
+                    : 'Subscription payments are excluded.'
+                )}
+              </li>
+              <li>
+                {t(
+                  'If any prize cannot be honored, drawing pauses without changing the odds.'
+                )}
+              </li>
+              {(data.rules.daily_budget_quota > 0 ||
+                data.rules.total_budget_quota > 0 ||
+                data.rules.user_cap_quota > 0) && (
+                <li>
+                  {t('Daily prize budget')}:{' '}
+                  {data.rules.daily_budget_quota
+                    ? quota(data.rules.daily_budget_quota)
+                    : t('Unlimited')}{' '}
+                  · {t('Total prize budget')}:{' '}
+                  {data.rules.total_budget_quota
+                    ? quota(data.rules.total_budget_quota)
+                    : t('Unlimited')}{' '}
+                  · {t('Per-user reward cap')}:{' '}
+                  {data.rules.user_cap_quota
+                    ? quota(data.rules.user_cap_quota)
+                    : t('Unlimited')}
+                </li>
+              )}
+            </ul>
+            <ul className='divide-y' aria-label={t('Prize pool')}>
+              {data.rules.prizes.map((p) => (
+                <li
+                  key={p.id}
+                  className='flex flex-wrap items-center justify-between gap-2 py-3 text-sm'
+                >
+                  <span className='flex min-w-0 items-center gap-2'>
+                    <span
+                      aria-hidden='true'
+                      className='size-2.5 shrink-0 rounded-full'
+                      style={{ backgroundColor: p.color }}
+                    />
+                    <span className='break-all'>{t(p.name)}</span>
+                  </span>
+                  <span>
+                    {quota(p.quota)} ·{' '}
+                    {new Intl.NumberFormat(locale, {
+                      maximumFractionDigits: 4,
+                    }).format(p.weight / 10000)}
+                    %
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </Dialog>
+        )}
       </SectionPageLayout.Actions>
       <SectionPageLayout.Content>
-        <div className='space-y-5 pb-6'>
+        <div className='@container/draw space-y-5 pb-6'>
           {dashboard.isPending && <LoadingState />}
           {dashboard.isError && !data && (
             <ErrorState onRetry={() => void dashboard.refetch()} />
           )}
           {data && (
             <>
-              {!data.rules.enabled && (
-                <EmptyState
-                  icon={Gift}
-                  title={t('Lucky draw is not enabled')}
-                  description={t('Previous rewards remain in your wallet.')}
-                />
-              )}
-              <div className='grid gap-4 sm:grid-cols-3'>
-                {[
-                  {
-                    title: t('Available draw chances'),
-                    value: formatNumber(data.remaining_attempts, locale),
-                  },
-                  {
-                    title: t('Total draws'),
-                    value: formatNumber(data.account.total_draws, locale),
-                  },
-                  {
-                    title: t('Total earned'),
-                    value: quota(data.account.total_quota),
-                    symbol,
-                  },
-                ].map((stat) => (
-                  <Card key={stat.title} data-card-hover='false'>
-                    <CardContent className='space-y-4'>
-                      <p className='text-muted-foreground text-sm'>
-                        {stat.title}
-                      </p>
-                      <StatCardValue
-                        value={stat.value}
-                        currencySymbol={stat.symbol}
-                      />
-                    </CardContent>
-                  </Card>
-                ))}
-              </div>
-              {(data.rules.enabled || result) && (
-                <div className='grid items-start gap-5 xl:grid-cols-2'>
-                  <Card data-card-hover='false'>
-                    <CardHeader>
-                      <CardTitle>{t('Try your luck')}</CardTitle>
-                    </CardHeader>
-                    <CardContent className='space-y-4'>
-                      <PrizeWheel
-                        key={result?.record.id ?? 'ready'}
-                        prizes={data.rules.prizes}
-                        result={result}
-                        animate={!!draw.data && !draw.data.replay}
-                      />
-                      {recovery.isError && (
-                        <ErrorState onRetry={() => void recovery.refetch()} />
-                      )}
-                      <div className='space-y-3 text-center'>
-                        {data.reason && (
-                          <p
-                            className='text-muted-foreground text-sm'
-                            role='status'
-                          >
-                            {t(data.reason)}
-                          </p>
+              <div className='grid gap-5 @3xl/draw:grid-cols-2'>
+                <Card
+                  role='region'
+                  aria-label={t('Prize wheel')}
+                  data-card-hover='false'
+                  className='min-w-0 justify-center py-0'
+                >
+                  <CardContent className='draw-stage relative flex flex-1 flex-col items-center justify-center gap-4 px-7 py-9'>
+                    {!data.rules.enabled && (
+                      <EmptyState
+                        icon={Gift}
+                        title={t('Lucky draw is not enabled')}
+                        description={t(
+                          'Previous rewards remain in your wallet.'
                         )}
-                        {pendingRequest && (
-                          <p className='text-muted-foreground text-sm'>
-                            {t(
-                              'An unfinished draw was found. Retry to recover the same result.'
-                            )}
-                          </p>
-                        )}
-                        <Button
-                          className='min-w-40'
-                          size='lg'
+                      />
+                    )}
+                    {(data.rules.enabled || result) && (
+                      <>
+                        <PrizeWheel
+                          prizes={data.rules.prizes}
+                          result={result}
+                          animate={!!draw.data && !draw.data.replay}
+                          pending={draw.isPending}
                           disabled={!data.drawable || busy || recovery.isError}
-                          onClick={() => {
+                          onDraw={() => {
                             if (data.verification_required) {
                               setToken('')
                               setChallenge((c) => c + 1)
                               setVerificationOpen(true)
                             } else startDraw()
                           }}
-                        >
-                          {draw.isPending ? t('Drawing...') : t('Draw now')}
-                        </Button>
-                        {pendingRequest && !busy && !recovery.isError && (
-                          <Button
-                            variant='ghost'
-                            onClick={() => setDiscardOpen(true)}
-                          >
-                            {t('Discard unfinished draw')}
+                        />
+                        {recovery.isError && (
+                          <ErrorState onRetry={() => void recovery.refetch()} />
+                        )}
+                        <div className='relative space-y-3 text-center empty:hidden'>
+                          {data.reason && (
+                            <p
+                              className='text-muted-foreground text-sm'
+                              role='status'
+                            >
+                              {t(data.reason)}
+                            </p>
+                          )}
+                          {pendingRequest && !busy && (
+                            <p className='text-muted-foreground text-sm'>
+                              {t(
+                                'An unfinished draw was found. Retry to recover the same result.'
+                              )}
+                            </p>
+                          )}
+
+                          {pendingRequest && !busy && !recovery.isError && (
+                            <Button
+                              variant='ghost'
+                              onClick={() => setDiscardOpen(true)}
+                            >
+                              {t('Discard unfinished draw')}
+                            </Button>
+                          )}
+                        </div>
+                      </>
+                    )}
+                  </CardContent>
+                </Card>
+                <DrawSummary data={data} />
+              </div>
+              <Card
+                role='region'
+                aria-label={t('My draw history')}
+                data-card-hover='false'
+                className='sm:p-6'
+              >
+                <CardHeader className='flex items-center justify-between sm:px-0'>
+                  <CardTitle className='flex items-center gap-2 text-base'>
+                    <History
+                      aria-hidden='true'
+                      className='text-chart-1 size-5'
+                    />
+                    {t('My draw history')}
+                  </CardTitle>
+                  {data.rules.enabled &&
+                    data.rules.show_winners &&
+                    !!winners.data?.length && (
+                      <Dialog
+                        title={t('Recent winners')}
+                        trigger={
+                          <Button variant='outline' size='sm'>
+                            <Trophy aria-hidden='true' />
+                            {t('Recent winners')}
                           </Button>
-                        )}
-                      </div>
-                    </CardContent>
-                  </Card>
-                  <Card data-card-hover='false'>
-                    <CardHeader>
-                      <CardTitle>{t('Prize pool and rules')}</CardTitle>
-                    </CardHeader>
-                    <CardContent className='space-y-5'>
-                      <ul className='text-muted-foreground space-y-2 text-sm'>
-                        <li>
-                          {t('Recharge amount per chance')}:{' '}
-                          {data.rules.currency} {data.rules.threshold_amount}
-                        </li>
-                        <li>
-                          {t('Progress to next chance')}: {data.rules.currency}{' '}
-                          {data.qualified_amount} /{' '}
-                          {data.rules.threshold_amount}
-                          {' · '}
-                          {t('Still required')}: {data.remaining_amount}
-                        </li>
-                        <li>
-                          {t(
-                            'Unused chances accumulate and never expire. There is no daily reset.'
-                          )}
-                        </li>
-                        <li>
-                          {t('Activity period')}: {date(data.rules.starts_at)} —{' '}
-                          {date(data.rules.ends_at)}
-                        </li>
-                        <li>
-                          {t(
-                            'Sold recharge codes count at their sale amount. Gifts and wallet rewards do not count. Refunds revoke the corresponding chances.'
-                          )}
-                        </li>
-                        <li>
-                          {t(
-                            data.rules.include_subscriptions
-                              ? 'Verified external subscription payments are included.'
-                              : 'Subscription payments are excluded.'
-                          )}
-                        </li>
-                        <li>
-                          {t(
-                            'If any prize cannot be honored, drawing pauses without changing the odds.'
-                          )}
-                        </li>
-                        {(data.rules.daily_budget_quota > 0 ||
-                          data.rules.total_budget_quota > 0 ||
-                          data.rules.user_cap_quota > 0) && (
-                          <li>
-                            {t('Daily prize budget')}:{' '}
-                            {data.rules.daily_budget_quota
-                              ? quota(data.rules.daily_budget_quota)
-                              : t('Unlimited')}{' '}
-                            · {t('Total prize budget')}:{' '}
-                            {data.rules.total_budget_quota
-                              ? quota(data.rules.total_budget_quota)
-                              : t('Unlimited')}{' '}
-                            · {t('Per-user reward cap')}:{' '}
-                            {data.rules.user_cap_quota
-                              ? quota(data.rules.user_cap_quota)
-                              : t('Unlimited')}
-                          </li>
-                        )}
-                      </ul>
-                      <ul className='divide-y' aria-label={t('Prize pool')}>
-                        {data.rules.prizes.map((p) => (
-                          <li
-                            key={p.id}
-                            className='flex flex-wrap items-center justify-between gap-2 py-3 text-sm'
-                          >
-                            <span className='flex min-w-0 items-center gap-2'>
-                              <span
-                                aria-hidden='true'
-                                className='size-2.5 shrink-0 rounded-full'
-                                style={{ backgroundColor: p.color }}
-                              />
-                              <span className='break-all'>{t(p.name)}</span>
-                            </span>
-                            <span>
-                              {quota(p.quota)} ·{' '}
-                              {new Intl.NumberFormat(locale, {
-                                maximumFractionDigits: 4,
-                              }).format(p.weight / 10000)}
-                              %
-                            </span>
-                          </li>
-                        ))}
-                      </ul>
-                    </CardContent>
-                  </Card>
-                </div>
-              )}
-              <Card data-card-hover='false'>
-                <CardHeader>
-                  <CardTitle>{t('Draw history')}</CardTitle>
+                        }
+                      >
+                        <ul className='grid gap-3 sm:grid-cols-2'>
+                          {winners.data.map((w) => (
+                            <li className='text-sm' key={w.id}>
+                              {w.participant} · {t(w.prize_name)} ·{' '}
+                              {quota(w.quota_awarded)}
+                            </li>
+                          ))}
+                        </ul>
+                      </Dialog>
+                    )}
                 </CardHeader>
-                <CardContent>
+                <CardContent className='sm:px-0'>
                   <DrawTable<DrawRecord>
                     resource='history'
                     userId={props.userId}
@@ -365,44 +366,61 @@ function DrawPageContent(props: { userId: number }) {
                       {
                         id: 'date',
                         header: t('Time'),
-                        cell: (r) => date(r.created_at),
+                        className: 'w-[46%] sm:w-1/3',
+                        cellClassName: 'whitespace-normal',
+                        cell: (r) => (
+                          <div className='wrap-anywhere'>
+                            {date(r.created_at)}
+                            <span
+                              className='text-muted-foreground block sm:hidden'
+                              data-table-text='secondary'
+                            >
+                              #{r.id}
+                            </span>
+                          </div>
+                        ),
                       },
                       {
                         id: 'prize',
                         header: t('Prize'),
-                        cell: (r) => t(r.prize_name),
+                        className: 'max-sm:w-1/4',
+                        cell: (r) => (
+                          <div className='flex items-center gap-2'>
+                            <Gift
+                              aria-hidden='true'
+                              className='text-chart-1 hidden size-4 shrink-0 sm:block'
+                            />
+                            <span className='wrap-anywhere whitespace-normal'>
+                              {t(r.prize_name)}
+                            </span>
+                          </div>
+                        ),
                       },
                       {
                         id: 'amount',
-                        header: t('Reward'),
-                        cell: (r) => quota(r.quota_awarded),
+                        header: t('Wallet credit'),
+                        className: 'w-[29%] sm:w-1/4',
+                        cellClassName:
+                          'text-teal-700 dark:text-teal-300 whitespace-normal wrap-anywhere',
+                        cell: (r) => (
+                          <span>
+                            {r.quota_awarded > 0 && '+'}
+                            {quota(r.quota_awarded)}
+                          </span>
+                        ),
                       },
                       {
                         id: 'id',
                         header: t('Draw ID'),
-                        cell: (r) => `#${r.id}`,
+                        className: 'hidden text-right sm:table-cell',
+                        cellClassName:
+                          'text-muted-foreground hidden text-right sm:table-cell',
+                        cell: (r) => <span>#{r.id}</span>,
                       },
                     ]}
                   />
                 </CardContent>
               </Card>
-              {!!winners.data?.length && (
-                <Card data-card-hover='false'>
-                  <CardHeader>
-                    <CardTitle>{t('Recent winners')}</CardTitle>
-                  </CardHeader>
-                  <CardContent>
-                    <ul className='grid gap-3 sm:grid-cols-2'>
-                      {winners.data.map((w) => (
-                        <li className='text-sm' key={w.id}>
-                          {w.participant} · {t(w.prize_name)} ·{' '}
-                          {quota(w.quota_awarded)}
-                        </li>
-                      ))}
-                    </ul>
-                  </CardContent>
-                </Card>
-              )}
             </>
           )}
         </div>

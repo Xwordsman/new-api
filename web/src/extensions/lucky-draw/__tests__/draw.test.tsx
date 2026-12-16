@@ -173,8 +173,8 @@ beforeEach(() => {
       total_draws: 0,
       total_quota: 0,
     },
-    qualified_amount: '100',
-    remaining_amount: '0',
+    qualified_amount: '0',
+    remaining_amount: '50',
     expires_at: 0,
     remaining_attempts: 1,
     reason: '',
@@ -197,6 +197,14 @@ beforeEach(() => {
     }
     if (String(url).includes('/result/')) {
       return { data: { success: true, data: savedResult } }
+    }
+    if (String(url).endsWith('/history') && savedResult) {
+      return {
+        data: {
+          success: true,
+          data: { items: [savedResult.record], total: 1 },
+        },
+      }
     }
     return { data: { success: true, data: { items: [], total: 0 } } }
   })
@@ -287,12 +295,76 @@ test('no remaining chances blocks drawing and translates the server reason', asy
   expect(api.post).not.toHaveBeenCalled()
 })
 
-test('the user prize pool shows exact odds and accumulated chances when the language changes', async () => {
+test('the wheel and personal summary share the top row with full-width history below', async () => {
+  const user = userEvent.setup()
+  dashboard.account.spent_chances = 4
+  dashboard.account.total_draws = 6
+  dashboard.account.total_quota = 1250000
+  dashboard.qualified_amount = '20'
+  dashboard.remaining_amount = '30'
   await renderDraw()
-  await screen.findByRole('button', { name: 'Draw now' })
+  const wheel = await screen.findByRole('region', { name: 'Prize wheel' })
+  const summary = screen.getByRole('region', { name: 'alice' })
+  const history = screen.getByRole('region', { name: 'My draw history' })
+  expect(wheel.parentElement).toHaveClass('grid', '@3xl/draw:grid-cols-2')
+  expect(wheel.parentElement).toContainElement(summary)
+  expect(wheel.parentElement).not.toContainElement(history)
+  expect(within(wheel).getByRole('button', { name: 'Draw now' })).toBeEnabled()
+  expect(
+    within(summary).getByRole('progressbar', { name: 'Recharge this round' })
+  ).toHaveAttribute('aria-valuenow', '40')
+  expect(
+    within(summary).getByText('Recharge ¥30 more to earn 1 draw chance.')
+  ).toBeVisible()
+  expect(
+    within(summary).getByLabelText('Total chances earned')
+  ).toHaveTextContent('5')
+  expect(
+    within(summary).getByLabelText('Available draw chances')
+  ).toHaveTextContent('1')
+  expect(within(summary).getByLabelText('Total earned')).toHaveTextContent(
+    '$2.5'
+  )
+  expect(await within(history).findByText('No draw records yet')).toBeVisible()
+  await user.click(within(summary).getByRole('link', { name: 'Recharge' }))
+  expect(await screen.findByRole('heading', { name: 'Wallet' })).toBeVisible()
+  expect(api.post).not.toHaveBeenCalled()
+})
+
+test('a full threshold starts a new round and keeps its own currency across languages', async () => {
+  dashboard.rules.currency = 'USD'
+  dashboard.rules.threshold_amount = '12.5'
+  dashboard.remaining_amount = '12.5'
+  await renderDraw()
+  const progress = await screen.findByRole('progressbar')
+  expect(progress).toHaveAttribute('aria-valuenow', '0')
+  for (const language of [
+    'zhCN',
+    'zhTW',
+    'en',
+    'fr',
+    'ru',
+    'ja',
+    'vi',
+    'bad_locale!',
+  ]) {
+    await act(() => i18next.changeLanguage(language))
+    expect(progress.getAttribute('aria-valuetext')).toMatch(
+      /\$.*12[.,]5|12[.,]5.*\$/
+    )
+  }
+})
+
+test('the user prize pool shows exact odds and accumulated chances when the language changes', async () => {
+  const user = userEvent.setup()
+  i18next.addResourceBundle('zhCN', 'translation', zh.translation)
+  await renderDraw()
+  await user.click(
+    await screen.findByRole('button', { name: 'Prize pool and rules' })
+  )
+  await screen.findByRole('dialog', { name: 'Prize pool and rules' })
   for (const language of ['en', 'zhCN']) {
     await act(() => i18next.changeLanguage(language))
-    expect(screen.queryAllByText((text) => text.includes('%'))).toHaveLength(6)
     expect(screen.getByText(i18next.t('Available draw chances'))).toBeVisible()
     expect(
       screen.queryByText(i18next.t('Attempts remaining today'))
@@ -307,6 +379,9 @@ test('the user prize pool shows exact odds and accumulated chances when the lang
     const prizes = await screen.findByRole('list', {
       name: i18next.t('Prize pool'),
     })
+    expect(
+      within(prizes).getAllByText((text) => text.includes('%'))
+    ).toHaveLength(6)
     for (const prize of settings.prizes) {
       expect(within(prizes).getByText(i18next.t(prize.name))).toBeVisible()
     }
@@ -321,6 +396,11 @@ test('the user prize pool shows exact odds and accumulated chances when the lang
 
 test('a network failure retries the same identity and updates the wallet only after a saved result', async () => {
   const user = userEvent.setup()
+  const matchMedia = window.matchMedia
+  vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
+    ...matchMedia(query),
+    matches: false,
+  }))
   vi.mocked(api.post).mockRejectedValueOnce(new Error('Network unavailable'))
   await renderDraw()
   const drawButton = await screen.findByRole('button', { name: 'Draw now' })
@@ -337,8 +417,9 @@ test('a network failure retries the same identity and updates the wallet only af
   await user.click(drawButton)
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2))
   expect(vi.mocked(api.post).mock.calls[1][1]).toEqual(first)
-  const skip = screen.queryByRole('button', { name: 'Skip animation' })
-  if (skip) await user.click(skip)
+  const skip = await screen.findByRole('button', { name: 'Skip animation' })
+  expect(screen.getByRole('button', { name: 'Drawing...' })).toBeDisabled()
+  await user.click(skip)
   expect(
     await screen.findByText('Credited to your wallet: $0.01')
   ).toBeVisible()
@@ -346,6 +427,9 @@ test('a network failure retries the same identity and updates the wallet only af
     key: first.request_key,
     resolved: true,
   })
+  const history = screen.getByRole('region', { name: 'My draw history' })
+  expect(await within(history).findByText('Small prize')).toBeVisible()
+  expect(within(history).getByText('+$0.01')).toBeVisible()
 })
 
 test('refresh recovers the original prize snapshot even after the activity is disabled without posting', async () => {

@@ -1,0 +1,146 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+.draw-ticket {
+  background:
+    radial-gradient(ellipse at 94% 110%, #c2baff73 0 26%, transparent 26.5%),
+    radial-gradient(ellipse at 96% 130%, #d4e0ff2b 0 45%, transparent 45.5%),
+    linear-gradient(112deg, #5044dc, var(--primary) 44%, #8874f6);
+}
+
+.draw-stage {
+  background:
+    radial-gradient(
+      circle at 50% 50%,
+      color-mix(in srgb, var(--primary) 18%, transparent),
+      transparent 69%
+    ),
+    linear-gradient(
+      135deg,
+      var(--card),
+      color-mix(in srgb, var(--primary) 7%, var(--card))
+    );
+}
+
+.draw-stage::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(var(--chart-1) 0.8px, transparent 1px) 0 0/18px
+    18px;
+  mask-image: radial-gradient(circle, transparent 38%, black);
+  opacity: 0.22;
+}
+
+.draw-wheel {
+  container-type: inline-size;
+  --draw-tint: color-mix(in srgb, var(--chart-1) 14%, var(--card));
+  --draw-last-tint: color-mix(in srgb, var(--chart-3) 24%, var(--card));
+  background: linear-gradient(146deg, #948cff, var(--primary) 52%, #4431c3);
+  box-shadow:
+    inset 0 3px 3px #ffffff70,
+    0 6px 0 #3f32ae,
+    0 14px 30px #4033bb42;
+}
+
+.draw-wheel::before {
+  content: '';
+  position: absolute;
+  inset: -5%;
+  border: 1px dashed color-mix(in srgb, var(--chart-1) 24%, transparent);
+  border-radius: 50%;
+}
+
+.draw-wheel-light {
+  top: 2%;
+  left: 49%;
+  width: 2%;
+  height: 2%;
+  transform-origin: 50% 2400%;
+  box-shadow: 0 0 5px #fff9;
+}
+
+.draw-wheel-face {
+  --draw-angle: 0deg;
+  rotate: var(--draw-angle);
+  box-shadow:
+    0 0 0 0.6cqw #fff5,
+    inset 0 1cqw 2cqw #4634ba29;
+}
+
+.draw-wheel-prize {
+  rotate: calc(-1 * var(--draw-angle));
+  width: 22%;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.8cqw;
+  color: var(--accent-foreground);
+  font-size: 5.7cqw;
+  font-weight: 700;
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
+}
+
+.draw-wheel-prize [data-long='true'] {
+  font-size: 3.6cqw;
+}
+
+.draw-wheel-pointer {
+  top: -3.5%;
+  left: 45%;
+  width: 10%;
+  height: 10%;
+  border: 0.8cqw solid white;
+  border-radius: 50% 50% 50% 12%;
+  background: linear-gradient(135deg, #9d90ff, #4634c7 75%);
+  box-shadow: -2px 2px 4px #34279255;
+  transform: rotate(-45deg);
+}
+
+.draw-wheel-pointer::after {
+  content: '';
+  position: absolute;
+  inset: 33%;
+  background: white;
+  border-radius: 50%;
+}
+
+.draw-wheel-button {
+  border: 1.3cqw solid white;
+  font-size: 4.1cqw;
+  font-weight: 650;
+  line-height: 1.15;
+  background: linear-gradient(150deg, #8376ff, #5342e5 75%);
+  box-shadow:
+    inset 0 -1cqw 0 #4536c0,
+    0 1.2cqw 3.6cqw #4135ad55;
+  overflow-wrap: anywhere;
+}
+
+.draw-wheel-button:disabled {
+  filter: saturate(0.45);
+}
+
+.draw-wheel-button:enabled:hover {
+  filter: brightness(1.08);
+}
+
+.draw-wheel-button:focus-visible {
+  outline: 3px solid var(--ring);
+  outline-offset: 2px;
+}
