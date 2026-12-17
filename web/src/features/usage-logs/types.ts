@@ -226,6 +226,9 @@ export interface LogOtherData {
     use_channel?: number[]
     local_count_tokens?: boolean
     usage_billing_path?: UsageBillingPath | string
+    requested_service_tier?: string
+    forwarded_service_tier?: string
+    returned_service_tier?: string
     channel_affinity?: ChannelAffinityInfo
     // Top-up audit fields (type=1, admin only)
     payment_method?: string

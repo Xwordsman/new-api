@@ -197,13 +197,18 @@ func refreshTieredBillingGroup(relayInfo *relaycommon.RelayInfo) (*billingexpr.B
 			expression = override
 		}
 	}
-	if expression != snap.ExprString {
+	request := billingexpr.RequestInput{}
+	if relayInfo.BillingRequestInput != nil {
+		request = *relayInfo.BillingRequestInput
+	}
+	previousTier, managed := request.ServiceTier, request.ManagedServiceTier
+	if !snap.TaskUsageBilling {
+		relayInfo.ApplyServiceTierEstimate(&request)
+	}
+	tierChanged := previousTier != request.ServiceTier || managed != request.ManagedServiceTier
+	if expression != snap.ExprString || tierChanged {
 		if billingexpr.UsedVars(expression)["u"] || relayInfo.RelayFormat == types.RelayFormatOpenAIRealtime && billingexpr.UsesFixedPricing(expression) {
 			return nil, errors.New("selected group expression is incompatible with the relay protocol")
-		}
-		request := billingexpr.RequestInput{}
-		if relayInfo.BillingRequestInput != nil {
-			request = *relayInfo.BillingRequestInput
 		}
 		if relayInfo.BillingImageCount != nil {
 			request.ImageCount = relayInfo.BillingImageCount
@@ -234,6 +239,9 @@ func refreshTieredBillingGroup(relayInfo *relaycommon.RelayInfo) (*billingexpr.B
 	}
 	snap.GroupRatio = groupRatio
 	snap.EstimatedQuotaAfterGroup = estimatedQuota
+	if tierChanged {
+		relayInfo.BillingRequestInput = &request
+	}
 	relayInfo.TieredBillingSnapshot = snap
 	relayInfo.PriceData.QuotaToPreConsume = estimatedQuota
 	return snap, nil
@@ -309,6 +317,9 @@ func TryTieredSettle(relayInfo *relaycommon.RelayInfo, params billingexpr.TokenP
 	if relayInfo.BillingRequestInput != nil {
 		requestInput = *relayInfo.BillingRequestInput
 		requestInput.ServiceTier = confirmedServiceTier(requestInput.ServiceTier, relayInfo.ResponseServiceTier)
+		if requestInput.ManagedServiceTier {
+			requestInput.ServiceTier = relayInfo.SelectedServiceTier().Billable(requestInput.ServiceTier)
+		}
 		if requestInput.ClaudeSpeed == "fast" && relayInfo.ResponseClaudeSpeed != "fast" {
 			requestInput.ClaudeSpeed = "standard"
 		}

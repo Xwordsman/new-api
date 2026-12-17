@@ -88,9 +88,10 @@ type compiledRule struct {
 }
 
 type configuration struct {
-	revision   int64
-	rules      map[string]compiledRule
-	userLimits map[int]map[string]float64
+	revision     int64
+	rules        map[string]compiledRule
+	userLimits   map[int]map[string]float64
+	serviceTiers ServiceTiers
 }
 
 // UserRatio caps the final multiplier for one account and one concrete route.
@@ -198,9 +199,10 @@ func dailyMinutes(from, until string) (int, int, error) {
 // undo a newer settings save on this node.
 func (r *Runtime) Load(raw string) error {
 	var saved struct {
-		Revision   int64       `json:"revision"`
-		UserRatios []UserRatio `json:"user_ratios"`
-		Groups     []struct {
+		Revision     int64             `json:"revision"`
+		UserRatios   []UserRatio       `json:"user_ratios"`
+		ServiceTiers []ServiceTierRule `json:"service_tiers"`
+		Groups       []struct {
 			Group     string `json:"group"`
 			Promotion *Rule  `json:"promotion"`
 		} `json:"groups"`
@@ -215,7 +217,11 @@ func (r *Runtime) Load(raw string) error {
 	if err != nil {
 		return err
 	}
-	next := &configuration{revision: saved.Revision, rules: make(map[string]compiledRule), userLimits: limits}
+	tiers, err := IndexServiceTiers(saved.ServiceTiers)
+	if err != nil {
+		return err
+	}
+	next := &configuration{revision: saved.Revision, rules: make(map[string]compiledRule), userLimits: limits, serviceTiers: tiers}
 	seen := make(map[string]bool, len(saved.Groups))
 	for _, group := range saved.Groups {
 		if group.Group == "" || group.Group == "auto" || seen[group.Group] {
@@ -374,19 +380,26 @@ func (r *Runtime) Capture(now time.Time) map[string]float64 {
 }
 
 type Prices struct {
-	Factors    map[string]float64
-	UserLimits map[string]float64
+	Factors      map[string]float64
+	UserLimits   map[string]float64
+	ServiceTiers ServiceTiers
 }
 
 func (r *Runtime) CaptureForUser(userID int, now time.Time) Prices {
-	offers, limits := r.OffersForUser(userID, now)
+	state := r.current.Load()
+	offers := offersAt(state, now)
 	factors := make(map[string]float64)
 	for group, offer := range offers {
 		if offer.Active {
 			factors[group] = offer.Factor
 		}
 	}
-	return Prices{Factors: factors, UserLimits: limits}
+	prices := Prices{Factors: factors}
+	if state != nil {
+		prices.UserLimits = maps.Clone(state.userLimits[userID])
+		prices.ServiceTiers = state.serviceTiers
+	}
+	return prices
 }
 
 // Resolve applies the public promotion once, then honors the lower price.

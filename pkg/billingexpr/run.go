@@ -10,7 +10,6 @@ import (
 
 	"github.com/MoeForge/moego/ojson"
 	"github.com/expr-lang/expr"
-	"github.com/expr-lang/expr/vm"
 )
 
 // RunExpr compiles (with cache) and executes an expression string.
@@ -32,7 +31,7 @@ func RunExprWithRequest(exprStr string, params TokenParams, request RequestInput
 	if err != nil {
 		return 0, TraceResult{}, err
 	}
-	return runProgram(entry.prog, entry.requestRules, entry.usedVars, params, request)
+	return runProgram(entry, params, request)
 }
 
 // RunExprByHash is like RunExpr but accepts a pre-computed hash for the cache
@@ -47,17 +46,20 @@ func RunExprByHashWithRequest(exprStr, hash string, params TokenParams, request 
 	if err != nil {
 		return 0, TraceResult{}, err
 	}
-	return runProgram(entry.prog, entry.requestRules, entry.usedVars, params, request)
+	return runProgram(entry, params, request)
 }
 
-func runProgram(prog *vm.Program, requestRules []RequestRuleTrace, usedVars map[string]bool, params TokenParams, request RequestInput) (float64, TraceResult, error) {
+func runProgram(entry *cachedEntry, params TokenParams, request RequestInput) (float64, TraceResult, error) {
+	if request.ManagedServiceTier && entry.fastAlias != "" && (request.ServiceTier == "fast" || request.ServiceTier == "priority") {
+		request.ServiceTier = entry.fastAlias
+	}
 	trace := TraceResult{
 		BillingUnit:  BillingUnitToken,
-		RequestRules: append([]RequestRuleTrace(nil), requestRules...),
+		RequestRules: append([]RequestRuleTrace(nil), entry.requestRules...),
 	}
 	headers := normalizeHeaders(request.Headers)
 	imageCount := 1
-	if usedVars["image_count"] {
+	if entry.usedVars["image_count"] {
 		if request.ImageCount != nil {
 			imageCount = *request.ImageCount
 		}
@@ -121,6 +123,9 @@ func runProgram(prog *vm.Program, requestRules []RequestRuleTrace, usedVars map[
 		},
 		"param": func(path string) any {
 			path = strings.TrimSpace(path)
+			if request.ManagedServiceTier && path == "service_tier" {
+				return request.ServiceTier
+			}
 			if path == "" || len(request.Body) == 0 {
 				return nil
 			}
@@ -154,7 +159,7 @@ func runProgram(prog *vm.Program, requestRules []RequestRuleTrace, usedVars map[
 		"floor":   math.Floor,
 	}
 
-	out, err := expr.Run(prog, env)
+	out, err := expr.Run(entry.prog, env)
 	if err != nil {
 		return 0, trace, fmt.Errorf("expr run error: %w", err)
 	}

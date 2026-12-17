@@ -36,9 +36,10 @@ type Group struct {
 	Promotion *groupdiscount.Rule `json:"promotion"`
 }
 type Promotions struct {
-	Revision   int64                     `json:"revision"`
-	Groups     []Group                   `json:"groups"`
-	UserRatios []groupdiscount.UserRatio `json:"user_ratios"`
+	Revision     int64                           `json:"revision"`
+	Groups       []Group                         `json:"groups"`
+	UserRatios   []groupdiscount.UserRatio       `json:"user_ratios"`
+	ServiceTiers []groupdiscount.ServiceTierRule `json:"service_tiers"`
 }
 type Snapshot struct {
 	Options    map[string]string `json:"options"`
@@ -131,6 +132,9 @@ func Read(db *gorm.DB) (Snapshot, error) {
 	}
 	if result.Promotions.UserRatios == nil {
 		result.Promotions.UserRatios = []groupdiscount.UserRatio{}
+	}
+	if result.Promotions.ServiceTiers == nil {
+		result.Promotions.ServiceTiers = []groupdiscount.ServiceTierRule{}
 	}
 	return result, nil
 }
@@ -255,6 +259,14 @@ func validate(update Update) error {
 			return ErrInvalid
 		}
 	}
+	if _, err := groupdiscount.IndexServiceTiers(update.Promotions.ServiceTiers); err != nil {
+		return ErrInvalid
+	}
+	for _, rule := range update.Promotions.ServiceTiers {
+		if _, exists := after[rule.Group]; !exists {
+			return ErrInvalid
+		}
+	}
 	targets := map[string]bool{}
 	for old, name := range update.Renames {
 		_, exists := before[old]
@@ -304,7 +316,8 @@ func Save(db *gorm.DB, update Update) (Snapshot, error) {
 		}
 		next := update.Promotions
 		// Older clients omit this field. Only an explicit empty list clears it.
-		if next.UserRatios == nil && len(current.Promotions.UserRatios) > 0 {
+		if next.UserRatios == nil && len(current.Promotions.UserRatios) > 0 ||
+			next.ServiceTiers == nil && len(current.Promotions.ServiceTiers) > 0 {
 			return ErrConflict
 		}
 		names, err := userNames(tx, next.UserRatios)

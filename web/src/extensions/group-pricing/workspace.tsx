@@ -49,6 +49,7 @@ import { GroupActionDialog, type GroupAction } from './group-action-dialog'
 import { PromotionFields } from './promotion-fields'
 import { PromotionToggle } from './promotion-toggle'
 import { promotionsSchema, type PromotionForm } from './schema'
+import { ServiceTiers } from './service-tiers'
 import { UserRatios } from './user-ratios'
 
 function pricingValues(snapshot: PricingSnapshot): GroupFormValues {
@@ -73,6 +74,11 @@ function promotionValues(snapshot: PricingSnapshot): PromotionForm {
   return {
     revision: snapshot.promotions.revision,
     user_ratios: snapshot.promotions.user_ratios ?? undefined,
+    service_tiers: snapshot.promotions.service_tiers?.map((rule) => ({
+      ...rule,
+      ultrafast_models: rule.ultrafast_models ?? [],
+      standard_models: rule.standard_models ?? [],
+    })),
     groups: snapshot.promotions.groups.map((entry) => {
       if (!entry.promotion) return { group: entry.group, promotion: null }
       const rule = entry.promotion
@@ -208,6 +214,10 @@ function PricingEditor(props: {
   })
   const groups = useWatch({ control: offers.control, name: 'groups' })
   const userRatios = useWatch({ control: offers.control, name: 'user_ratios' })
+  const serviceTiers = useWatch({
+    control: offers.control,
+    name: 'service_tiers',
+  })
   const entries = new Map(
     groups.map((group, index) => [group.group, { ...group, index }])
   )
@@ -376,6 +386,16 @@ function PricingEditor(props: {
         { shouldDirty: true }
       )
     }
+    const tiers = offers.getValues('service_tiers')
+    if (tiers?.some((rule) => rule.group === previous)) {
+      offers.setValue(
+        'service_tiers',
+        tiers.map((rule) =>
+          rule.group === previous ? { ...rule, group: name } : rule
+        ),
+        { shouldDirty: true }
+      )
+    }
     setExpanded((current) => (current === previous ? name : current))
     if (Object.hasOwn(savedBases, root) && !cleanup?.groups.includes(root)) {
       setRenames((current) => {
@@ -402,6 +422,14 @@ function PricingEditor(props: {
     }
     if (action.kind === 'delete') {
       if (action.current !== name && !onRename(action.current, name)) return
+      const tiers = offers.getValues('service_tiers')
+      if (tiers?.length) {
+        offers.setValue(
+          'service_tiers',
+          tiers.filter((rule) => rule.group !== name),
+          { shouldDirty: true }
+        )
+      }
       const personal = offers.getValues('user_ratios')
       if (personal?.length) {
         offers.setValue(
@@ -500,6 +528,16 @@ function PricingEditor(props: {
           onRename={onRename}
           rowExtension={{
             reservedNames,
+            renderServiceTiers: (names) => (
+              <ServiceTiers
+                groups={names}
+                rules={serviceTiers ?? []}
+                disabled={save.isPending}
+                onChange={(rules) =>
+                  offers.setValue('service_tiers', rules, { shouldDirty: true })
+                }
+              />
+            ),
             renderUserRatios: (names) => (
               <UserRatios
                 groups={names}
@@ -644,6 +682,9 @@ function PricingEditor(props: {
                     display_cleanup: cleanup,
                     promotions: {
                       ...promotions,
+                      service_tiers: promotions.service_tiers?.filter((rule) =>
+                        Object.hasOwn(configured, rule.group)
+                      ),
                       user_ratios: promotions.user_ratios?.filter((rule) =>
                         Object.hasOwn(configured, rule.group)
                       ),

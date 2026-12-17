@@ -136,9 +136,29 @@ export const userRatioSchema = z.object({
 })
 export type UserRatio = z.infer<typeof userRatioSchema>
 
+const gptModel = z
+  .string()
+  .max(256)
+  .regex(/^gpt-[^\s,*@]+$/)
+export const serviceTierSchema = z
+  .object({
+    group: z.string().min(1),
+    mode: z.enum(['client', 'fast', 'ultrafast']),
+    free_fast: z.boolean(),
+    free_ultrafast: z.boolean(),
+    ultrafast_models: z.array(gptModel),
+    standard_models: z.array(gptModel),
+  })
+  .refine((rule) => {
+    const models = [...rule.ultrafast_models, ...rule.standard_models]
+    return new Set(models).size === models.length
+  })
+export type ServiceTierRule = z.infer<typeof serviceTierSchema>
+
 export const promotionsSchema = z.object({
   revision: z.number().int().nonnegative(),
   user_ratios: z.array(userRatioSchema).optional(),
+  service_tiers: z.array(serviceTierSchema).optional(),
   groups: z
     .array(
       z.object({

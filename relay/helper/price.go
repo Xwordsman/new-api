@@ -49,6 +49,8 @@ func HandleGroupRatio(ctx *gin.Context, relayInfo *relaycommon.RelayInfo) hostty
 	if relayInfo.GroupDiscounts == nil {
 		prices = groupdiscount.Default.CaptureForUser(relayInfo.UserId, time.Now())
 		relayInfo.GroupDiscounts, relayInfo.UserRatioLimits = prices.Factors, prices.UserLimits
+		relayInfo.GroupServiceTiers = prices.ServiceTiers
+		relayInfo.ClientServiceTier = requestedServiceTier(relayInfo.Request)
 	}
 	groupRatioInfo := prices.Resolve(relayInfo.UserGroup, relayInfo.UsingGroup)
 	relayInfo.LeaderboardSavings = &record.SavingsBasis{
@@ -402,8 +404,9 @@ func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, billing
 		return hosttypes.PriceData{}, err
 	}
 	if needsServiceTier && requestInput.ServiceTier == "" {
-		requestInput.ServiceTier = requestedServiceTier(info.Request)
+		requestInput.ServiceTier = groupdiscount.ServiceTier{}.Billable(requestedServiceTier(info.Request))
 	}
+	info.ApplyServiceTierEstimate(&requestInput)
 	if needsClaudeSpeed && requestInput.ClaudeSpeed == "" {
 		requestInput.ClaudeSpeed = "standard"
 		if req, ok := info.Request.(*dto.ClaudeRequest); ok && req != nil && relaycommon.ClaudeSpeed(req.Speed) == "fast" {

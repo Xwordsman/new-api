@@ -112,6 +112,11 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 	other.SetPublic("model_price", modelPrice)
 	other.SetPublic("user_group_ratio", userGroupRatio)
 	other.SetPublic("frt", float64(relayInfo.FirstResponseTime.UnixMilli()-relayInfo.StartTime.UnixMilli()))
+	if tier := relayInfo.SelectedServiceTier(); tier.Managed {
+		other.SetAdmin("requested_service_tier", relayInfo.ClientServiceTier)
+		other.SetAdmin("forwarded_service_tier", tier.Forwarded)
+		other.SetAdmin("returned_service_tier", relayInfo.ResponseServiceTier)
+	}
 	if relayInfo.ReasoningEffort != "" {
 		other.SetPublic("reasoning_effort", relayInfo.ReasoningEffort)
 	}
@@ -366,7 +371,7 @@ func InjectTieredBillingInfo(other *model.LogOther, relayInfo *relaycommon.Relay
 	}
 	other.SetPublic("billing_mode", "tiered_expr")
 	other.SetPublic("expr_b64", base64.StdEncoding.EncodeToString([]byte(snap.ExprString)))
-	if input := relayInfo.BillingRequestInput; input != nil && input.ServiceTier != "" {
+	if input := relayInfo.BillingRequestInput; input != nil && !input.ManagedServiceTier && input.ServiceTier != "" {
 		other.SetAdmin("requested_service_tier", input.ServiceTier)
 		other.SetAdmin("returned_service_tier", relayInfo.ResponseServiceTier)
 	}

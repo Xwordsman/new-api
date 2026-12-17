@@ -188,12 +188,26 @@ func TestChannelMonitorDatabaseMatrix(t *testing.T) {
 					require.ErrorIs(t, err, grouppricing.ErrInvalid)
 				}
 				update.Promotions.UserRatios = []groupdiscount.UserRatio{personal, {UserID: 23, Group: "idle", Ratio: 0.2}}
+				tier := groupdiscount.ServiceTierRule{Group: "public", Mode: "ultrafast", FreeFast: true, UltraFastModels: []string{"gpt-6.2-astra"}}
+				for _, invalid := range [][]groupdiscount.ServiceTierRule{
+					{tier, tier},
+					{{Group: "missing", Mode: "fast"}},
+					{{Group: "public", Mode: "invalid"}},
+					{{Group: "public", Mode: "client", UltraFastModels: []string{"gpt-*"}}},
+					{{Group: "public", Mode: "fast", UltraFastModels: tier.UltraFastModels, StandardModels: tier.UltraFastModels}},
+				} {
+					update.Promotions.ServiceTiers = invalid
+					_, err = grouppricing.Save(db, update)
+					require.ErrorIs(t, err, grouppricing.ErrInvalid)
+				}
+				update.Promotions.ServiceTiers = []groupdiscount.ServiceTierRule{tier}
 				saved, err := grouppricing.Save(db, update)
 				require.NoError(t, err)
 				assert.Equal(t, "customer", saved.UserNames[23])
 				reloaded, err := grouppricing.Read(db)
 				require.NoError(t, err)
 				assert.Equal(t, update.Promotions.UserRatios, reloaded.Promotions.UserRatios)
+				assert.Equal(t, update.Promotions.ServiceTiers, reloaded.Promotions.ServiceTiers)
 				now := time.Now()
 				_, rates, err := service.CaptureTokenGroupPrices(db, &model.Token{UserId: 23, Group: "public"}, now)
 				require.NoError(t, err)
@@ -214,8 +228,14 @@ func TestChannelMonitorDatabaseMatrix(t *testing.T) {
 				_, err = grouppricing.Save(db, update)
 				require.ErrorIs(t, err, grouppricing.ErrConflict)
 				update.Promotions.UserRatios = []groupdiscount.UserRatio{}
+				update.Promotions.ServiceTiers = nil
+				_, err = grouppricing.Save(db, update)
+				require.ErrorIs(t, err, grouppricing.ErrConflict)
+				update.Promotions.ServiceTiers = []groupdiscount.ServiceTierRule{}
 				_, err = grouppricing.Save(db, update)
 				require.NoError(t, err)
+				assert.Equal(t, "priority", request.GroupServiceTiers.Resolve("public", "gpt-6.3-astra", "").Forwarded)
+				assert.False(t, groupdiscount.Default.CaptureForUser(23, now).ServiceTiers.Resolve("public", "gpt-6.3-astra", "").Managed)
 				ctx.Set("auto_group", "idle")
 				assert.Equal(t, 0.2, helper.HandleGroupRatio(ctx, request).GroupRatio)
 				assert.Equal(t, 0.4, helper.HandleGroupRatio(ctx, &relaycommon.RelayInfo{UserId: 23, UserGroup: "other"}).GroupRatio)

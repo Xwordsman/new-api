@@ -115,6 +115,33 @@ test('shows the recorded request and response models in log details', () => {
   queryClient.clear()
 })
 
+test.each([true, false])(
+  'shows group service tiers only to admins (admin=%s)',
+  (isAdmin) => {
+    const client = renderDetails(
+      {
+        admin_info: {
+          requested_service_tier: 'ultrafast',
+          forwarded_service_tier: 'priority',
+          returned_service_tier: '',
+        },
+      },
+      100,
+      isAdmin
+    )
+    if (isAdmin) {
+      expect(rowValue('Client tier')).toBe('ultrafast')
+      expect(rowValue('Forwarded tier')).toBe('priority')
+      expect(rowValue('Upstream tier')).toBe('Not reported')
+    } else {
+      expect(screen.queryByText('Client tier')).toBeNull()
+      expect(screen.queryByText('Forwarded tier')).toBeNull()
+      expect(screen.queryByText('Upstream tier')).toBeNull()
+    }
+    client.clear()
+  }
+)
+
 test('splits OpenAI cache writes into 30-minute and 12-hour rows with their prices', () => {
   const queryClient = renderDetails(
     {

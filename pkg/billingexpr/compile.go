@@ -36,8 +36,9 @@ func ParseExprVersion(exprStr string) (version int, body string) {
 // requestRulePatcher adds trace side effects to existing request multipliers
 // without changing the stored expression or its numeric result.
 type requestRulePatcher struct {
-	requestRules         []RequestRuleTrace
-	restrictedIdentifier string
+	requestRules           []RequestRuleTrace
+	restrictedIdentifier   string
+	usesFast, usesPriority bool
 }
 
 func (p *requestRulePatcher) Visit(node *ast.Node) {
@@ -45,6 +46,16 @@ func (p *requestRulePatcher) Visit(node *ast.Node) {
 		switch identifier.Value {
 		case requestRuleTraceFunction, requestRuleTraceIntFunction:
 			p.restrictedIdentifier = identifier.Value
+		}
+		return
+	}
+
+	if comparison, ok := (*node).(*ast.BinaryNode); ok && comparison.Operator == "==" {
+		switch serviceTierLiteral(comparison) {
+		case "fast":
+			p.usesFast = true
+		case "priority":
+			p.usesPriority = true
 		}
 		return
 	}
@@ -84,6 +95,33 @@ func (p *requestRulePatcher) Visit(node *ast.Node) {
 	})
 }
 
+// Recognize only direct tier comparisons. A literal like claudeSpeed() ==
+// "fast" or a tier name in the same expression is unrelated to GPT pricing.
+func serviceTierLiteral(comparison *ast.BinaryNode) string {
+	left, right := comparison.Left, comparison.Right
+	if _, ok := left.(*ast.StringNode); ok {
+		left, right = right, left
+	}
+	value, literal := right.(*ast.StringNode)
+	call, called := left.(*ast.CallNode)
+	if !literal || !called {
+		return ""
+	}
+	callee, ok := call.Callee.(*ast.IdentifierNode)
+	if !ok {
+		return ""
+	}
+	if callee.Value == "serviceTier" {
+		return value.Value
+	}
+	if callee.Value == "param" && len(call.Arguments) == 1 {
+		if key, ok := call.Arguments[0].(*ast.StringNode); ok && strings.TrimSpace(key.Value) == "service_tier" {
+			return value.Value
+		}
+	}
+	return ""
+}
+
 func requestRuleNumber(node ast.Node) (float64, bool) {
 	switch value := node.(type) {
 	case *ast.IntegerNode:
@@ -115,6 +153,7 @@ type cachedEntry struct {
 	usedVars      map[string]bool
 	usedUsageKeys map[string]bool
 	requestRules  []RequestRuleTrace
+	fastAlias     string
 	version       int
 	fixedPricing  bool
 }
@@ -228,6 +267,14 @@ func compileEntryFromCacheByHash(exprStr, hash string) (*cachedEntry, error) {
 		requestRules:  patcher.requestRules,
 		version:       version,
 		fixedPricing:  fixedPricing,
+	}
+	// Older rules may name only one of the two equivalent Fast spellings.
+	// Keep the original input when an expression explicitly handles both.
+	if patcher.usesFast != patcher.usesPriority {
+		entry.fastAlias = "priority"
+		if patcher.usesFast {
+			entry.fastAlias = "fast"
+		}
 	}
 	cacheMu.Lock()
 	if len(cache) >= maxCacheSize {

@@ -124,7 +124,7 @@ func requestedServiceTier(request dto.Request) string {
 		}
 	}
 	switch tier {
-	case "fast", "priority", "ultrafast":
+	case "fast", "priority", "ultrafast", "auto", "flex", "default":
 		return tier
 	}
 	return ""
@@ -132,9 +132,10 @@ func requestedServiceTier(request dto.Request) string {
 
 func cloneRequestInput(src billingexpr.RequestInput) billingexpr.RequestInput {
 	input := billingexpr.RequestInput{
-		Headers:     cloneStringMap(src.Headers),
-		ServiceTier: src.ServiceTier,
-		ClaudeSpeed: src.ClaudeSpeed,
+		Headers:            cloneStringMap(src.Headers),
+		ServiceTier:        src.ServiceTier,
+		ManagedServiceTier: src.ManagedServiceTier,
+		ClaudeSpeed:        src.ClaudeSpeed,
 	}
 	if src.ImageCount != nil {
 		count := *src.ImageCount

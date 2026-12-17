@@ -358,6 +358,23 @@ function BillingBreakdown(props: {
       label: t('Billing Path'),
       value: getUsageBillingPathLabel(t, other.admin_info),
     })
+    const tier = other.admin_info
+    if (tier.forwarded_service_tier !== undefined) {
+      rows.push(
+        {
+          label: t('Client tier'),
+          value: tier.requested_service_tier || t('Not set'),
+        },
+        {
+          label: t('Forwarded tier'),
+          value: tier.forwarded_service_tier || t('Not sent'),
+        },
+        {
+          label: t('Upstream tier'),
+          value: tier.returned_service_tier || t('Not reported'),
+        }
+      )
+    }
   }
 
   const usageFacts =

@@ -10,19 +10,203 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
+	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relay/requestplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/config"
+	"github.com/QuantumNous/new-api/setting/groupdiscount"
 	"github.com/QuantumNous/new-api/setting/model_setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/setting/request_plugin_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
+
+func TestGroupServiceTierForwardingAndBilling(t *testing.T) {
+	saveBillingConfig(t)
+	original, ratios := groupdiscount.Default, ratio_setting.GroupRatio2JSONString()
+	t.Cleanup(func() {
+		groupdiscount.Default = original
+		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(ratios))
+	})
+	groupdiscount.Default = &groupdiscount.Runtime{}
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"paid":1,"fast":1,"free":1,"free-uf":1,"client":1,"legacy":1,"half":0.5,"custom":1}`))
+	require.NoError(t, groupdiscount.Default.Load(`{"revision":1,"service_tiers":[
+        {"group":"paid","mode":"ultrafast","ultrafast_models":["gpt-6.2-astra"]},
+        {"group":"free","mode":"ultrafast","ultrafast_models":["gpt-6.2-astra"],"free_ultrafast":true,"free_fast":true},
+        {"group":"free-uf","mode":"ultrafast","ultrafast_models":["gpt-6.2-astra"],"free_ultrafast":true},
+        {"group":"fast","mode":"fast"},
+        {"group":"custom","mode":"client","free_fast":true},
+        {"group":"client","mode":"client","free_fast":true,"ultrafast_models":["gpt-6.2-astra"],"standard_models":["gpt-old"]}
+    ]}`))
+	const expr = `tier("base", p * 2 + cr + c * 4) * ((serviceTier() == "priority" || serviceTier() == "fast") ? 2 : 1) * (serviceTier() == "ultrafast" ? 6 : 1)`
+	const uf, fast = "gpt-6.2-astra", "gpt-6.3-astra"
+	expressions := map[string]string{
+		uf: expr, fast: expr, "gpt-old": expr, "other": expr,
+		"gpt-new":      strings.ReplaceAll(expr, "serviceTier()", `param("service_tier")`),
+		"gpt-fast":     `tier("priority", p * 2 + cr + c * 4) * (param("service_tier") == "fast" ? 3 : 1)`,
+		"gpt-priority": `tier("fast", p * 2 + cr + c * 4) * (serviceTier() == "priority" ? 4 : 1)`,
+	}
+	modes := make(map[string]string, len(expressions))
+	for name := range expressions {
+		modes[name] = "tiered_expr"
+	}
+	billingModes, err := common.Marshal(modes)
+	require.NoError(t, err)
+	prices, err := common.Marshal(expressions)
+	require.NoError(t, err)
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+		"billing_setting.billing_mode": string(billingModes),
+		"billing_setting.billing_expr": string(prices),
+	}))
+	for _, tc := range []struct {
+		name, group, model, requested, sent, returned string
+		reserve, charge                               int
+		passthrough                                   bool
+	}{
+		{"force UF", "paid", uf, "", "ultrafast", "ultrafast", 6, 6, false},
+		{"Fast cap", "paid", fast, "ultrafast", "priority", "ultrafast", 2, 2, false},
+		{"unconfirmed", "paid", fast, "", "priority", "", 2, 1, false},
+		{"downgrade", "paid", uf, "default", "ultrafast", "priority", 6, 2, false},
+		{"raw free UF", "free", uf, "priority", "ultrafast", "ultrafast", 1, 1, true},
+		{"free fallback", "free", fast, "ultrafast", "priority", "priority", 1, 1, false},
+		{"UF waived", "free-uf", uf, "", "ultrafast", "ultrafast", 1, 1, false},
+		{"local fallback uses Fast fee", "free-uf", fast, "ultrafast", "priority", "priority", 2, 2, false},
+		{"upstream downgrade respects free reservation", "free-uf", uf, "", "ultrafast", "priority", 1, 1, false},
+		{"forced Fast", "fast", uf, "ultrafast", "priority", "priority", 2, 2, true},
+		{"pass fast", "client", fast, "fast", "priority", "priority", 1, 1, false},
+		{"pass UF", "client", uf, "ultrafast", "ultrafast", "ultrafast", 6, 6, false},
+		{"free Fast downgrade", "client", uf, "ultrafast", "ultrafast", "priority", 6, 1, false},
+		{"standard only", "client", "gpt-old", "priority", "", "priority", 1, 1, true},
+		{"ordinary", "client", fast, "", "", "priority", 1, 1, false},
+		{"other model keeps channel override", "paid", "other", "", "default", "", 1, 1, false},
+		{"default Fast alias", "legacy", uf, "fast", "priority", "priority", 2, 2, false},
+		{"default priority", "legacy", fast, "priority", "priority", "fast", 2, 2, false},
+		{"priority matches fast-only pricing", "legacy", "gpt-fast", "priority", "priority", "priority", 3, 3, false},
+		{"fast matches priority-only pricing", "legacy", "gpt-priority", "fast", "priority", "fast", 4, 4, false},
+		{"default UF", "legacy", uf, "ultrafast", "ultrafast", "ultrafast", 6, 6, false},
+		{"default UF at half group rate", "half", uf, "ultrafast", "ultrafast", "ultrafast", 3, 3, false},
+		{"default UF capped at Fast", "legacy", fast, "ultrafast", "priority", "priority", 2, 2, false},
+		{"default raw Fast", "legacy", uf, "fast", "priority", "default", 2, 1, true},
+		{"default unconfirmed UF", "legacy", uf, "ultrafast", "ultrafast", "", 6, 1, false},
+		{"default no tier", "legacy", uf, "", "", "priority", 1, 1, false},
+		{"default legacy expression downgrade", "legacy", "gpt-new", "ultrafast", "ultrafast", "priority", 6, 2, false},
+		{"custom client empty list", "custom", uf, "ultrafast", "ultrafast", "ultrafast", 6, 6, false},
+		{"custom client Fast fallback waived", "custom", fast, "ultrafast", "priority", "priority", 1, 1, false},
+		{"legacy expression waived", "free", "gpt-new", "ultrafast", "priority", "priority", 1, 1, false},
+		{"legacy expression charged", "paid", "gpt-new", "", "priority", "priority", 2, 2, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payload := map[string]any{"model": tc.model, "input": "hello", "stream": true}
+			if tc.requested != "" {
+				payload["service_tier"] = tc.requested
+			}
+			raw, err := common.Marshal(payload)
+			require.NoError(t, err)
+			if tc.passthrough {
+				raw = append([]byte(`{"unknown":123,"service_tier":"ultrafast",`), raw[1:]...)
+			}
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(string(raw)))
+			c.Request.Header.Set("Content-Type", "application/json")
+			t.Cleanup(func() { common.CleanupBodyStorage(c) })
+			common.SetContextKey(c, constant.ContextKeyOriginalModel, tc.model)
+			common.SetContextKey(c, constant.ContextKeyUsingGroup, tc.group)
+			common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeOpenAI)
+			common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{PassThroughBodyEnabled: tc.passthrough})
+			if tc.group == "paid" {
+				common.SetContextKey(c, constant.ContextKeyChannelParamOverride, map[string]any{"service_tier": "default"})
+			}
+			var req dto.OpenAIResponsesRequest
+			require.NoError(t, common.Unmarshal(raw, &req))
+			info := relaycommon.GenRelayInfoResponses(c, &req)
+			price, err := helper.ModelPriceHelper(c, info, 100, &types.TokenCountMeta{})
+			require.NoError(t, err)
+			assert.Equal(t, 100*tc.reserve, price.QuotaToPreConsume)
+			_, body, closer, apiErr := PrepareResponsesRequest(c, info, &req)
+			require.Nil(t, apiErr)
+			defer closer.Close()
+			wire, err := io.ReadAll(body)
+			require.NoError(t, err)
+			assert.Equal(t, tc.sent, gjson.GetBytes(wire, "service_tier").String())
+			if tc.passthrough {
+				assert.LessOrEqual(t, strings.Count(string(wire), `"service_tier"`), 1)
+				assert.Equal(t, int64(123), gjson.GetBytes(wire, "unknown").Int())
+				storage, err := common.GetBodyStorage(c)
+				require.NoError(t, err)
+				originalBody, err := storage.Bytes()
+				require.NoError(t, err)
+				assert.Equal(t, raw, originalBody)
+			}
+			frame, err := common.Marshal(map[string]any{"response": map[string]string{"service_tier": tc.returned}})
+			require.NoError(t, err)
+			service.NewResponsesUsageAccumulator(info).Observe(&dto.ResponsesStreamResponse{Type: "response.completed", Response: &dto.OpenAIResponsesResponse{}}, frame)
+			if tc.sent != "" {
+				assert.Equal(t, tc.returned, info.ResponseServiceTier)
+			}
+			ok, quota, result := service.TryTieredSettle(info, billingexpr.TokenParams{P: 80, CR: 20, C: 10, Len: 100})
+			require.True(t, ok)
+			require.NotNil(t, result)
+			assert.Equal(t, 110*tc.charge, quota)
+			other := service.GenerateTextOtherInfo(c, info, 0, 1, 0, 20, 0, 0, 0)
+			service.InjectTieredBillingInfo(other, info, result)
+			admin := gjson.Get(other.JSONString(), "admin_info")
+			if tc.model == "other" || (tc.group == "legacy" && tc.requested == "") {
+				assert.False(t, admin.Get("forwarded_service_tier").Exists())
+			} else {
+				assert.Equal(t, tc.requested, admin.Get("requested_service_tier").Value())
+				assert.Equal(t, tc.sent, admin.Get("forwarded_service_tier").Value())
+				assert.Equal(t, tc.returned, admin.Get("returned_service_tier").Value())
+			}
+		})
+	}
+
+	t.Run("ordinary Chat client through Responses", func(t *testing.T) {
+		received := make(chan []byte, 1)
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, err := io.ReadAll(r.Body)
+			assert.NoError(t, err)
+			received <- body
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"object":"response","status":"completed","model":"gpt-6.2-astra","service_tier":"priority","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}],"usage":{"input_tokens":100,"output_tokens":10,"total_tokens":110}}`)
+		}))
+		t.Cleanup(upstream.Close)
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		t.Cleanup(func() { common.CleanupBodyStorage(c) })
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"gpt-6.2-astra","service_tier":"fast","messages":[{"role":"user","content":"hello"}]}`))
+		c.Request.Header.Set("Content-Type", "application/json")
+		common.SetContextKey(c, constant.ContextKeyOriginalModel, uf)
+		common.SetContextKey(c, constant.ContextKeyUsingGroup, "half")
+		common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeOpenAI)
+		common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, upstream.URL)
+		common.SetContextKey(c, constant.ContextKeyChannelKey, "fixture-key")
+		req, err := helper.GetAndValidateTextRequest(c, relayconstant.RelayModeChatCompletions)
+		require.NoError(t, err)
+		info := relaycommon.GenRelayInfoOpenAI(c, req)
+		price, err := helper.ModelPriceHelper(c, info, 100, &types.TokenCountMeta{})
+		require.NoError(t, err)
+		assert.Equal(t, 100, price.QuotaToPreConsume)
+		info.InitChannelMeta(c)
+		adaptor := GetAdaptor(info.ApiType)
+		adaptor.Init(info)
+		usage, apiErr := textRequestViaResponses(c, info, adaptor, req)
+		require.Nil(t, apiErr)
+		require.Len(t, received, 1)
+		assert.Equal(t, "priority", gjson.GetBytes(<-received, "service_tier").String())
+		assert.Equal(t, "priority", info.ResponseServiceTier)
+		ok, quota, _ := service.TryTieredSettle(info, billingexpr.TokenParams{P: float64(usage.PromptTokens), C: float64(usage.CompletionTokens)})
+		require.True(t, ok)
+		assert.Equal(t, 120, quota)
+	})
+}
 
 func TestPrepareResponsesRequestDeepSeekEffectiveReasoning(t *testing.T) {
 	settings := model_setting.GetGlobalSettings()

@@ -27,6 +27,7 @@ export type PricingSnapshot = {
   promotions: {
     revision: number
     user_ratios?: PromotionForm['user_ratios'] | null
+    service_tiers?: PromotionForm['service_tiers'] | null
     groups: {
       group: string
       promotion:

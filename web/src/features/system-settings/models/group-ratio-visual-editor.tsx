@@ -86,6 +86,7 @@ import { GroupSpecialUsableRulesEditor } from './group-special-usable-editor'
 export type GroupSettingsSection =
   | 'pricing'
   | 'overrides'
+  | 'service-tiers'
   | 'visibility'
   | 'auto'
 
@@ -93,6 +94,7 @@ export type GroupPricingRowExtension = {
   header: ReactNode
   description: ReactNode
   renderUserRatios?: (groups: string[]) => ReactNode
+  renderServiceTiers?: (groups: string[]) => ReactNode
   renderCell: (group: string, baseRatio: number) => ReactNode
   renderDetails: (group: string, baseRatio: number) => ReactNode
   renderFooter?: (
@@ -379,6 +381,10 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
     () => registryNames.filter((name) => !autoGroupsList.includes(name)),
     [registryNames, autoGroupsList]
   )
+  const billingGroups = orderGroupNames(
+    Object.keys(parseRatioMap(groupRatio)),
+    parseGroupNames(groupDisplayOrder)
+  ).filter((group) => group !== 'auto')
 
   return (
     <Tabs
@@ -394,6 +400,11 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
           <TabsTrigger value='overrides' className='px-3'>
             {t('Special ratio rules')}
           </TabsTrigger>
+          {rowExtension?.renderServiceTiers && (
+            <TabsTrigger value='service-tiers' className='px-3'>
+              {t('GPT acceleration')}
+            </TabsTrigger>
+          )}
           <TabsTrigger value='visibility' className='px-3'>
             {t('Group visibility')}
           </TabsTrigger>
@@ -414,13 +425,13 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
           rowExtension={rowExtension}
         />
       </TabsContent>
+      {rowExtension?.renderServiceTiers && (
+        <TabsContent value='service-tiers' keepMounted>
+          {rowExtension.renderServiceTiers(billingGroups)}
+        </TabsContent>
+      )}
       <TabsContent value='overrides' keepMounted className='space-y-5'>
-        {rowExtension?.renderUserRatios?.(
-          orderGroupNames(
-            Object.keys(parseRatioMap(groupRatio)),
-            parseGroupNames(groupDisplayOrder)
-          ).filter((group) => group !== 'auto')
-        )}
+        {rowExtension?.renderUserRatios?.(billingGroups)}
         <GroupOverrideRules
           registry={registry}
           groupGroupRatio={groupGroupRatio}

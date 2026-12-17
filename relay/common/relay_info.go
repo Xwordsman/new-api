@@ -18,6 +18,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
 	kitreasoning "github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/setting/groupdiscount"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	hosttypes "github.com/QuantumNous/new-api/types"
 
@@ -183,8 +184,10 @@ type RelayInfo struct {
 	PriceData hosttypes.PriceData
 	// Freeze both public and personal discounts on the first pricing pass,
 	// including groups selected by later Auto retries.
-	GroupDiscounts  map[string]float64
-	UserRatioLimits map[string]float64 `json:"-"`
+	GroupDiscounts    map[string]float64
+	UserRatioLimits   map[string]float64         `json:"-"`
+	GroupServiceTiers groupdiscount.ServiceTiers `json:"-"`
+	ClientServiceTier string                     `json:"-"`
 	// LeaderboardSavings is observational; it must never change the charge.
 	LeaderboardSavings *record.SavingsBasis
 
@@ -305,7 +308,14 @@ func ClaudeSpeed(raw []byte) string {
 // ObserveResponseServiceTier reads only the upstream envelope. Responses
 // streams supply the terminal event, while chat may omit it on usage chunks.
 func (info *RelayInfo) ObserveResponseServiceTier(raw []byte, path string) {
-	if info == nil || info.BillingRequestInput == nil || info.BillingRequestInput.ServiceTier == "" {
+	if info == nil {
+		return
+	}
+	if input := info.BillingRequestInput; input != nil {
+		if input.ServiceTier == "" && !input.ManagedServiceTier {
+			return
+		}
+	} else if !info.SelectedServiceTier().Managed {
 		return
 	}
 	value := ojson.GetBytes(raw, path)
@@ -376,6 +386,9 @@ func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 	channelOtherSettings, ok := common.GetContextKeyType[dto.ChannelOtherSettings](c, constant.ContextKeyChannelOtherSetting)
 	if ok {
 		channelMeta.ChannelOtherSettings = channelOtherSettings
+	}
+	if info.SelectedServiceTier().Managed {
+		channelMeta.ChannelOtherSettings.AllowServiceTier = true
 	}
 
 	if (channelType == constant.ChannelTypeAdvancedCustom || providerPlugin) &&

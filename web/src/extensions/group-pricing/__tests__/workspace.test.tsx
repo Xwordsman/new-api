@@ -194,6 +194,79 @@ it('verifies accounts and saves one personal price alongside existing group over
   client.clear()
 })
 
+it('saves independent GPT tier fees and model limits for each billing group', async () => {
+  const user = userEvent.setup()
+  const { client, put } = renderPricing()
+  await user.click(await screen.findByRole('tab', { name: 'GPT acceleration' }))
+  const selectGroup = async (name: string) => {
+    await user.click(screen.getByRole('combobox', { name: 'Billing group' }))
+    await user.click(await screen.findByRole('option', { name }))
+  }
+  const mode = screen.getByLabelText('Acceleration policy')
+  expect(mode).toBeDisabled()
+  await selectGroup('vip')
+  await user.selectOptions(mode, 'ultrafast')
+  await user.click(screen.getByRole('switch', { name: 'Charge for UltraFast' }))
+  await user.type(
+    screen.getByLabelText('UltraFast models'),
+    'gpt-6.2-astra{Enter}'
+  )
+  await user.type(
+    screen.getByLabelText('Standard-only models'),
+    'gpt-6.2-astra{Enter}'
+  )
+  expect(screen.getAllByText('gpt-6.2-astra')).toHaveLength(1)
+  await selectGroup('public')
+  expect(mode).toHaveValue('default')
+  expect(mode).toHaveDisplayValue('Default · Forward at model rates')
+  await user.selectOptions(mode, 'client')
+  expect(screen.getByRole('switch', { name: 'Charge for Fast' })).toBeChecked()
+  expect(
+    screen.getByRole('switch', { name: 'Charge for UltraFast' })
+  ).toBeChecked()
+  await user.selectOptions(mode, 'fast')
+  await user.click(screen.getByRole('switch', { name: 'Charge for Fast' }))
+  await user.click(screen.getByRole('button', { name: 'Save group settings' }))
+  await waitFor(() => expect(put).toHaveBeenCalledOnce())
+  expect(
+    (put.mock.calls[0][1] as PricingUpdate).promotions.service_tiers
+  ).toEqual([
+    {
+      group: 'vip',
+      mode: 'ultrafast',
+      free_fast: false,
+      free_ultrafast: true,
+      ultrafast_models: ['gpt-6.2-astra'],
+      standard_models: [],
+    },
+    {
+      group: 'public',
+      mode: 'fast',
+      free_fast: true,
+      free_ultrafast: false,
+      ultrafast_models: [],
+      standard_models: [],
+    },
+  ])
+  await user.click(await screen.findByRole('tab', { name: 'GPT acceleration' }))
+  await selectGroup('vip')
+  const savedMode = screen.getByLabelText('Acceleration policy')
+  expect(savedMode).toHaveValue('ultrafast')
+  expect(screen.getByRole('switch', { name: 'Charge for Fast' })).toBeChecked()
+  expect(
+    screen.getByRole('switch', { name: 'Charge for UltraFast' })
+  ).not.toBeChecked()
+  await user.selectOptions(savedMode, 'default')
+  await user.click(screen.getByRole('button', { name: 'Save group settings' }))
+  await waitFor(() => expect(put).toHaveBeenCalledTimes(2))
+  expect(
+    (put.mock.calls[1][1] as PricingUpdate).promotions.service_tiers?.map(
+      (rule) => rule.group
+    )
+  ).toEqual(['public'])
+  client.clear()
+})
+
 it('clears the last personal ratio explicitly', async () => {
   const user = userEvent.setup()
   const { client, put } = renderPricing({

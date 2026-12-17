@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/setting/groupdiscount"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
@@ -342,6 +343,27 @@ func (s *recordingBillingSettler) Reserve(targetQuota int) error {
 
 func (s *recordingBillingSettler) ReserveBeforeSubmit(targetQuota int) error {
 	return s.Reserve(targetQuota)
+}
+
+func TestServiceTierRetryRepricesAtSameGroupRatio(t *testing.T) {
+	const expr = `tier("base", p * 2) * (serviceTier() == "priority" ? 2 : 1) * (serviceTier() == "ultrafast" ? 6 : 1)`
+	rules, err := groupdiscount.IndexServiceTiers([]groupdiscount.ServiceTierRule{
+		{Group: "paid", Mode: "fast"}, {Group: "free", Mode: "fast", FreeFast: true},
+	})
+	require.NoError(t, err)
+	billing := &recordingBillingSettler{}
+	info := &relaycommon.RelayInfo{
+		Request: &dto.OpenAIResponsesRequest{Model: "gpt-test", ServiceTier: "ultrafast"}, OriginModelName: "gpt-test",
+		Billing: billing, GroupServiceTiers: rules, ClientServiceTier: "ultrafast",
+		BillingRequestInput:   &billingexpr.RequestInput{ServiceTier: "ultrafast"},
+		PriceData:             types.PriceData{GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1}},
+		TieredBillingSnapshot: &billingexpr.BillingSnapshot{BillingMode: "tiered_expr", ExprString: expr, GroupRatio: 1, EstimatedPromptTokens: 100, QuotaPerUnit: 500000},
+	}
+	for _, group := range []string{"free", "paid", "legacy"} {
+		info.UsingGroup = group
+		require.Nil(t, PrepareTieredBillingForSelectedGroup(nil, info))
+	}
+	assert.Equal(t, []int{100, 200, 600}, billing.reserveTargets)
 }
 
 func TestPrepareTieredBillingForSelectedGroupUpdatesReservation(t *testing.T) {

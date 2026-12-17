@@ -12,8 +12,10 @@ type RequestInput struct {
 	Body    []byte
 	Usage   map[string]any
 	// ServiceTier is the requested tier for estimates and the confirmed,
-	// request-capped tier for settlement. param() always sees the original body.
-	ServiceTier string
+	// request-capped tier for settlement. Managed groups also apply the same
+	// charge policy to older expressions using param("service_tier").
+	ServiceTier        string
+	ManagedServiceTier bool
 	// ClaudeSpeed is fast only when requested and, at settlement, confirmed by usage.speed.
 	ClaudeSpeed string
 	// ImageCount is a validated billing quantity, separate from the frozen

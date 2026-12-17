@@ -3097,7 +3097,10 @@ export function ChannelMutateDrawer({
                     {t('Allow service_tier passthrough')}
                   </FormLabel>
                   <FormDescription>
-                    {t('Pass through the service_tier field')}
+                    {t('Pass through the service_tier field')}{' '}
+                    {t(
+                      'GPT Fast and UltraFast follow group pricing rules even when this switch is off.'
+                    )}
                   </FormDescription>
                 </div>
                 <FormControl>
