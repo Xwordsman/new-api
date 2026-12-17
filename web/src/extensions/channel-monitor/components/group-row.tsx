@@ -29,14 +29,14 @@ import { getLobeIcon } from '@/lib/lobe-icon'
 import { resolveModelProvider } from '@/lib/model-provider'
 import { cn } from '@/lib/utils'
 
-import type { MonitorGroup } from '../types'
+import type { DisplayGroup } from '../lib/display-groups'
 import { GroupDetails } from './group-details'
 import { GroupRatio } from './group-ratio'
 import { HistoryStrip } from './history-strip'
 import { MonitorStatusBadge } from './monitor-status'
 
 export function GroupRow(props: {
-  group: MonitorGroup
+  group: DisplayGroup
   search: string
   updatedAt: number
   receivedAt?: number
@@ -61,6 +61,7 @@ export function GroupRow(props: {
     group.status_source === 'probe' ? group.probe_summary : undefined
   const successRate = probe ? probe.success_rate : group.success_rate
   const ttft = probe ? probe.ttft_seconds : group.ttft_seconds
+  const prefix = group.simulated ? '≈' : ''
   return (
     <>
       <TableRow
@@ -130,8 +131,10 @@ export function GroupRow(props: {
                 title={group.description || group.group}
               >
                 {group.group} ·{' '}
-                {t('{{count}} enabled models', { count: enabledModels.length })}{' '}
-                · {probe ? t('Active probe') : t('Real requests')}
+                {t('{{count}} enabled models', { count: enabledModels.length })}
+                {!group.simulated && (
+                  <> · {probe ? t('Active probe') : t('Real requests')}</>
+                )}
               </p>
             </div>
           </div>
@@ -151,7 +154,7 @@ export function GroupRow(props: {
             <span className='w-15 shrink-0 text-right font-mono text-[12.5px] tabular-nums'>
               {successRate == null
                 ? '—'
-                : `${formatNumber(successRate, locale)}%`}
+                : `${prefix}${formatNumber(successRate, locale)}%`}
             </span>
           </div>
           {probe && (
@@ -164,7 +167,7 @@ export function GroupRow(props: {
           )}
         </TableCell>
         <TableCell className='text-right font-mono text-[13px] tabular-nums'>
-          {ttft == null ? '—' : formatNumber(ttft, locale)}
+          {ttft == null ? '—' : `${prefix}${formatNumber(ttft, locale)}`}
           {ttft != null && (
             <span className='text-muted-foreground text-[10.5px]'>s</span>
           )}
@@ -172,7 +175,7 @@ export function GroupRow(props: {
         <TableCell className='text-right font-mono text-[13px] tabular-nums'>
           {group.tokens_per_second == null
             ? '—'
-            : `${formatNumber(group.tokens_per_second, locale)}`}
+            : `${prefix}${formatNumber(group.tokens_per_second, locale)}`}
           {group.tokens_per_second != null && (
             <span className='text-muted-foreground text-[10.5px]'>t/s</span>
           )}
@@ -180,7 +183,7 @@ export function GroupRow(props: {
         <TableCell className='text-right font-mono text-[13px] tabular-nums'>
           {group.cache_hit_rate == null
             ? '—'
-            : formatNumber(group.cache_hit_rate, locale)}
+            : `${prefix}${formatNumber(group.cache_hit_rate, locale)}`}
           {group.cache_hit_rate != null && (
             <span className='text-muted-foreground text-[10.5px]'>%</span>
           )}

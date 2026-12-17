@@ -31,7 +31,7 @@ import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber, formatTimestamp } from '@/lib/format'
 import { getLobeIcon } from '@/lib/lobe-icon'
 
-import type { MonitorGroup } from '../types'
+import type { DisplayGroup } from '../lib/display-groups'
 import { HistoryStrip } from './history-strip'
 import { OfferScheduleDetails } from './offer-schedule'
 
@@ -42,7 +42,7 @@ const ModelDetailsDrawer = lazy(() =>
 )
 
 export function GroupDetails(props: {
-  group: MonitorGroup
+  group: DisplayGroup
   search: string
   updatedAt: number
   receivedAt?: number
@@ -52,6 +52,7 @@ export function GroupDetails(props: {
   const pricing = usePricingData()
   const [selected, setSelected] = useState<PricingModel | null>(null)
   const group = props.group
+  const prefix = group.simulated ? '≈' : ''
   const hasIdlePeriods = group.timeline.some(
     (period) => period.status === 'idle'
   )
@@ -87,8 +88,14 @@ export function GroupDetails(props: {
       suffix: 't/s',
     },
     { label: t('Cache hit rate'), value: group.cache_hit_rate, suffix: '%' },
-    { label: t('Average latency'), value: group.latency_seconds, suffix: 's' },
   ]
+  if (!group.simulated) {
+    metrics.push({
+      label: t('Average latency'),
+      value: group.latency_seconds,
+      suffix: 's',
+    })
+  }
   return (
     <section
       aria-label={group.display_name || group.group}
@@ -278,7 +285,7 @@ export function GroupDetails(props: {
                 <dd className='font-mono tabular-nums'>
                   {metric.value == null
                     ? '—'
-                    : `${formatNumber(metric.value, locale)}${metric.suffix}`}
+                    : `${prefix}${formatNumber(metric.value, locale)}${metric.suffix}`}
                 </dd>
               </div>
             ))}
@@ -296,9 +303,13 @@ export function GroupDetails(props: {
             </p>
           )}
           <p className='text-muted-foreground mt-2 text-[10px] leading-5'>
-            {t(
-              'Period metrics use real requests only. Active probes measure availability and first-token latency separately; short responses do not provide speed or cache statistics.'
-            )}
+            {group.simulated
+              ? t(
+                  'Estimates use medians for matching models in healthy groups over this period. Missing values use healthy group medians or historical defaults.'
+                )
+              : t(
+                  'Period metrics use real requests only. Active probes measure availability and first-token latency separately; short responses do not provide speed or cache statistics.'
+                )}
           </p>
           {group.probe_summary && (
             <p className='text-muted-foreground mt-2 text-[11px]'>

@@ -20,7 +20,7 @@ import { zodResolver } from '@hookform/resolvers/zod'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Save } from 'lucide-react'
 import { useState } from 'react'
-import { useForm } from 'react-hook-form'
+import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -65,7 +65,7 @@ export function MonitorSettingsForm(props: { data: MonitorSettingsResponse }) {
       probe: props.data.settings.probe ?? defaultProbeSettings,
     },
   })
-  const groups = form.watch('groups')
+  const groups = useWatch({ control: form.control, name: 'groups' })
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const formatter = new Intl.NumberFormat(locale, { maximumFractionDigits: 8 })
   const available = new Map(
@@ -169,7 +169,7 @@ export function MonitorSettingsForm(props: { data: MonitorSettingsResponse }) {
                   controlId='monitor-highlight-idle'
                   label={t('Highlight idle periods')}
                   description={t(
-                    'Show periods with no requests or probes in green. Only real requests count toward success rates.'
+                    'Show idle periods in green. For fully idle groups, regular users see a simulated normal status and reference metrics. Administrators see actual data.'
                   )}
                   checked={field.value ?? false}
                   onCheckedChange={field.onChange}

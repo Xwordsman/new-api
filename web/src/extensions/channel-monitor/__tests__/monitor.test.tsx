@@ -79,6 +79,14 @@ const snapshot: MonitorSnapshot = {
   groups: [group],
   summary: metrics,
 }
+const idleGroup: MonitorGroup = {
+  ...group,
+  status: 'idle',
+  status_source: 'real',
+  timeline: [
+    { start: 1700000000, end: 1700001800, status: 'idle', success_rate: null },
+  ],
+}
 
 afterEach(() => {
   useAuthStore.setState(useAuthStore.getInitialState(), true)
@@ -157,6 +165,164 @@ it.each([
       ? 'Idle periods also appear in green. Success rates use real requests only.'
       : 'Green also marks periods without requests or probes. Success rates use real requests only.'
     expect(screen.getByText(description)).toBeVisible()
+    view.client.clear()
+  }
+)
+
+it('shows a single green status and marks estimated metrics in the row and details', async () => {
+  useAuthStore
+    .getState()
+    .auth.setUser({ id: 1, username: 'viewer', role: ROLE.USER })
+  const user = userEvent.setup()
+  const peers = [92, 98].map((rate, index): MonitorGroup => ({
+    ...group,
+    group: `peer-${index}`,
+    display_name: `Peer ${index}`,
+    status: 'healthy',
+    outcomes: 100,
+    successes: 90,
+    success_rate: 90,
+    ttft_seconds: 6,
+    tokens_per_second: 60,
+    cache_hit_rate: 70 + index * 10,
+    models: [
+      {
+        ...group.models[0],
+        outcomes: 100,
+        successes: rate,
+        success_rate: rate,
+        ttft_seconds: index + 1,
+        tokens_per_second: 40 + index * 10,
+      },
+    ],
+  }))
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        ...snapshot,
+        summary: { ...metrics, outcomes: undefined, success_rate: 90 },
+        groups: [
+          ...peers,
+          { ...idleGroup, outcomes: undefined, successes: undefined },
+        ],
+      },
+    },
+  })
+  const view = renderMonitor()
+  const row = await screen.findByRole('row', { name: /Public group/ })
+  const cells = within(row).getAllByRole('cell')
+  expect(
+    within(cells[2])
+      .getByText('Operating normally')
+      .closest('[data-slot="status-badge"]')
+  ).toHaveClass('text-success')
+  expect(cells[2]).toHaveTextContent(/^Operating normally$/)
+  expect(document.body).not.toHaveTextContent(/simulat/i)
+  expect(within(row).queryByText(/Real requests/)).toBeNull()
+  expect(screen.queryByText('No recent traffic')).toBeNull()
+  const filter = screen.getByRole('button', { name: 'Operating normally' })
+  expect(filter).toHaveTextContent('3')
+  await user.click(filter)
+  await user.click(screen.getByRole('button', { name: 'Sort groups' }))
+  await user.click(
+    screen.getByRole('menuitemradio', { name: /Request success rate/ })
+  )
+  expect(
+    screen.getAllByRole('button', { name: /Models in / })[0]
+  ).toHaveAccessibleName('Models in Public group')
+  await user.type(
+    screen.getByRole('textbox', { name: 'Search groups or models' }),
+    'Public'
+  )
+  expect(cells[3]).toHaveTextContent('≈95%')
+  expect(cells[4]).toHaveTextContent('≈1.5s')
+  expect(cells[5]).toHaveTextContent('≈45t/s')
+  expect(cells[6]).toHaveTextContent('≈75%')
+  expect(
+    screen.getByRole('group', { name: 'Period metrics' })
+  ).toHaveTextContent('90%')
+  await user.click(
+    within(row).getByRole('button', { name: 'Details for Public group' })
+  )
+  const details = screen.getByRole('region', { name: 'Period metrics' })
+  expect(details).toHaveTextContent('≈95%')
+  expect(details).toHaveTextContent('≈1.5s')
+  expect(details).toHaveTextContent('≈45t/s')
+  expect(details).toHaveTextContent('≈75%')
+  expect(document.body).not.toHaveTextContent(/simulat/i)
+  expect(details).not.toHaveTextContent('—')
+  view.client.clear()
+})
+
+it('uses stable reference values for a fully idle window and switches to actual failures on refresh', async () => {
+  const user = userEvent.setup()
+  const get = vi.spyOn(api, 'get').mockResolvedValue({
+    data: { success: true, data: { ...snapshot, groups: [idleGroup] } },
+  })
+  const view = renderMonitor()
+  const row = await screen.findByRole('row', { name: /Public group/ })
+  const cells = within(row).getAllByRole('cell')
+  expect(cells[3]).toHaveTextContent('99%')
+  expect(cells[4]).toHaveTextContent('6.8s')
+  expect(cells[5]).toHaveTextContent('45t/s')
+  expect(cells[6]).toHaveTextContent('74%')
+  expect(
+    screen.getByRole('group', { name: 'Period metrics' })
+  ).not.toHaveTextContent('99%')
+  get.mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        ...snapshot,
+        groups: [
+          { ...idleGroup, status: 'unhealthy', outcomes: 1, success_rate: 0 },
+        ],
+      },
+    },
+  })
+  await user.click(screen.getByRole('button', { name: 'Refresh' }))
+  expect(await within(row).findByText('Abnormal')).toBeVisible()
+  expect(cells[3]).toHaveTextContent(/^0%$/)
+  expect(cells[4]).toHaveTextContent('—')
+  expect(row).not.toHaveTextContent('≈')
+  view.client.clear()
+})
+
+it.each([ROLE.ADMIN, ROLE.SUPER_ADMIN])(
+  'keeps idle status and empty measurements for admin role %i',
+  async (role) => {
+    useAuthStore.getState().auth.setUser({ id: 1, username: 'admin', role })
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: { ...snapshot, groups: [idleGroup] } },
+    })
+    const view = renderMonitor()
+    const row = await screen.findByRole('row', { name: /Public group/ })
+    expect(within(row).getByText('No recent traffic')).toBeVisible()
+    expect(
+      screen.getByRole('button', { name: 'No recent traffic' })
+    ).toHaveTextContent('1')
+    for (const cell of within(row).getAllByRole('cell').slice(3, 7)) {
+      expect(cell).toHaveTextContent('—')
+    }
+    view.client.clear()
+  }
+)
+
+it.each(['unknown', 'unhealthy'] as const)(
+  'keeps a group with a %s period out of the idle simulation',
+  async (status) => {
+    const timeline = [{ ...idleGroup.timeline[0], status }]
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: {
+        success: true,
+        data: { ...snapshot, groups: [{ ...idleGroup, timeline }] },
+      },
+    })
+    const view = renderMonitor()
+    const row = await screen.findByRole('row', { name: /Public group/ })
+    expect(within(row).getByText('No recent traffic')).toBeVisible()
+    expect(row).not.toHaveTextContent('≈')
     view.client.clear()
   }
 )

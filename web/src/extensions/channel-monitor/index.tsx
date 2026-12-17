@@ -28,7 +28,7 @@ import {
   RefreshCw,
   Search,
 } from 'lucide-react'
-import { useEffect, useEffectEvent, useState } from 'react'
+import { useEffect, useEffectEvent, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import {
@@ -67,6 +67,7 @@ import { useAuthStore } from '@/stores/auth-store'
 import { getMonitorSnapshot } from './api'
 import { GroupRow } from './components/group-row'
 import { useMonitorStatuses } from './hooks/use-monitor-statuses'
+import { getDisplayGroups } from './lib/display-groups'
 
 import '@/styles/channel-monitor.css'
 
@@ -74,7 +75,7 @@ export function ChannelMonitorPage() {
   const { t, i18n } = useTranslation()
   const [window, setWindow] = useState('24h')
   const [automatic, setAutomatic] = useState(true)
-  const [status, setStatus] = useState('all')
+  const [selectedStatus, setStatus] = useState('all')
   const [sort, setSort] = useState('default')
   const [search, setSearch] = useState('')
   const statuses = useMonitorStatuses()
@@ -137,8 +138,16 @@ export function ChannelMonitorPage() {
     )
     return () => globalThis.clearTimeout(timer)
   }, [nextPriceChange, query.dataUpdatedAt])
+  const displayGroups = useMemo(
+    () => (data ? getDisplayGroups(data, isAdmin) : []),
+    [data, isAdmin]
+  )
+  const showIdleFilter =
+    isAdmin || displayGroups.some((group) => group.status === 'idle')
+  const status =
+    selectedStatus === 'idle' && !showIdleFilter ? 'all' : selectedStatus
   const needle = search.trim().toLowerCase()
-  const groups = (data?.groups ?? []).filter(
+  const groups = displayGroups.filter(
     (group) =>
       (status === 'all' || group.status === status) &&
       [
@@ -191,13 +200,18 @@ export function ChannelMonitorPage() {
   const hasIdlePeriods = data?.groups.some((group) =>
     group.timeline.some((bucket) => bucket.status === 'idle')
   )
-  const idleDescription = isAdmin
+  let idleDescription = isAdmin
     ? t(
         'Idle periods also appear in green. Success rates use real requests only.'
       )
     : t(
         'Green also marks periods without requests or probes. Success rates use real requests only.'
       )
+  if (displayGroups.some((group) => group.simulated)) {
+    idleDescription = t(
+      'Idle groups appear green by default. ≈ marks estimates. Totals use real requests only.'
+    )
+  }
   const cards = [
     {
       title: t('Request success rate'),
@@ -413,10 +427,9 @@ export function ChannelMonitorPage() {
                   >
                     {[
                       { value: 'all', label: t('All') },
-                      ...Object.entries(statuses).map(([value, item]) => ({
-                        value,
-                        label: item.label,
-                      })),
+                      ...Object.entries(statuses)
+                        .filter(([value]) => value !== 'idle' || showIdleFilter)
+                        .map(([value, item]) => ({ value, label: item.label })),
                     ].map((item) => (
                       <Button
                         key={item.value}
@@ -449,7 +462,7 @@ export function ChannelMonitorPage() {
                         )}
                         <span className='font-mono text-[10px] font-normal opacity-80'>
                           {
-                            data.groups.filter(
+                            displayGroups.filter(
                               (group) =>
                                 item.value === 'all' ||
                                 group.status === item.value
