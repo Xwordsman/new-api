@@ -53,6 +53,7 @@ import type {
   DrawRecord,
   DrawSettings,
 } from '../types'
+import { BatchDetails } from './batch-details'
 import { ChanceAdjustmentDialog } from './chance-adjustment-dialog'
 import { DrawTable } from './draw-table'
 
@@ -174,7 +175,12 @@ export function DrawAdminLedgers() {
                   {
                     id: 'prize',
                     header: t('Prize'),
-                    cell: (r) => t(r.prize_name),
+                    cell: (r) =>
+                      r.draw_count > 1 ? (
+                        <BatchDetails record={r} />
+                      ) : (
+                        t(r.prize_name)
+                      ),
                   },
                   {
                     id: 'amount',

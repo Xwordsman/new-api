@@ -59,6 +59,17 @@ let dashboard: DrawDashboard
 let savedResult: DrawResult | null
 const initialConfig = useSystemConfigStore.getState()
 const settings: DrawSettings = {
+  multi: {
+    enabled: true,
+    bonus_enabled: true,
+    user_daily_quota: 2500000,
+    site_daily_quota: 10000000,
+    tiers: [
+      { count: 3, enabled: true, weight: 50000, bonus_quota: 500000 },
+      { count: 5, enabled: true, weight: 100000, bonus_quota: 500000 },
+      { count: 10, enabled: true, weight: 200000, bonus_quota: 1000000 },
+    ],
+  },
   version: 3,
   enabled: true,
   cutover_at: 1794400000,
@@ -145,9 +156,16 @@ beforeEach(() => {
   useSystemConfigStore
     .getState()
     .setConfig({ currency: { ...DEFAULT_CURRENCY_CONFIG } })
+  const { multi, ...rules } = structuredClone(settings)
   dashboard = {
+    options: multi.tiers.map(({ count, bonus_quota }) => ({
+      count,
+      bonus_quota,
+      bonus_limited: false,
+      reason: '',
+    })),
     rules: {
-      ...structuredClone(settings),
+      ...rules,
       prizes: settings.prizes.map(({ id, name, kind, quota, color }) => ({
         id,
         name,
@@ -206,7 +224,16 @@ beforeEach(() => {
     return { data: { success: true, data: { items: [], total: 0 } } }
   })
   vi.spyOn(api, 'post').mockImplementation(async (_url, input) => {
-    const request = input as { request_key: string; version: number }
+    const request = input as {
+      request_key: string
+      version: number
+      count: number
+      expect_bonus: boolean
+    }
+    const bonus = request.expect_bonus
+      ? (dashboard.options?.find((option) => option.count === request.count)
+          ?.bonus_quota ?? 0)
+      : 0
     savedResult = {
       record: {
         id: 10,
@@ -215,7 +242,18 @@ beforeEach(() => {
         settings_version: request.version,
         prize_id: 'b',
         prize_name: 'Small prize',
-        quota_awarded: 5000,
+        draw_count: request.count,
+        bonus_quota: bonus,
+        bonus_eligible: request.expect_bonus,
+        items:
+          request.count > 1
+            ? Array.from({ length: request.count }, () => ({
+                id: 'b',
+                name: 'Small prize',
+                quota: 5000,
+              }))
+            : undefined,
+        quota_awarded: 5000 * request.count + bonus,
         created_at: 1794400000,
       },
       prizes: structuredClone(dashboard.rules.prizes),
@@ -425,6 +463,116 @@ test('the prize pool shows rewards without odds when the language changes', asyn
   }
 })
 
+test('multi-draw buttons show missing chances and one result includes all prizes and the bonus', async () => {
+  const user = userEvent.setup()
+  const matchMedia = window.matchMedia
+  vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
+    ...matchMedia(query),
+    matches: false,
+  }))
+  dashboard.remaining_attempts = dashboard.account.remaining_chances = 3
+  await renderDraw()
+  const three = await screen.findByRole('button', { name: '3 draws' })
+  expect(three).toHaveTextContent('Chance for +$1')
+  const five = screen.getByRole('button', { name: '5 draws' })
+  expect(five).toBeDisabled()
+  expect(five).toHaveTextContent('Chances needed: 2')
+  expect(screen.getByRole('button', { name: '10 draws' })).toBeDisabled()
+  await user.click(three)
+  await user.click(
+    await screen.findByRole('button', { name: 'Skip animation' })
+  )
+  const result = within(await screen.findByRole('dialog', { name: '3 draws' }))
+  expect(api.post).toHaveBeenCalledTimes(1)
+  expect(vi.mocked(api.post).mock.calls[0][1]).toMatchObject({
+    count: 3,
+    expect_bonus: true,
+  })
+  expect(result.getAllByRole('listitem')).toHaveLength(3)
+  expect(result.getAllByText('$0.01')).toHaveLength(3)
+  expect(result.getByText('$0.03')).toBeVisible()
+  expect(result.getByText('+$1')).toBeVisible()
+  expect(result.getByText('Credited to your wallet: $1.03')).toBeVisible()
+  await user.keyboard('{Escape}')
+  const history = within(
+    await screen.findByRole('region', { name: 'My draw history' })
+  )
+  await user.click(await history.findByRole('button', { name: /3 draws/ }))
+  const detail = await screen.findByRole('dialog', { name: '3 draws · #10' })
+  expect(within(detail).getByText('Bonus hit')).toBeVisible()
+  expect(detail).not.toHaveTextContent('%')
+  expect(api.post).toHaveBeenCalledTimes(1)
+})
+
+test('multi-draw retries keep the selected tier and request key, including base-only batches', async () => {
+  const user = userEvent.setup()
+  const matchMedia = window.matchMedia
+  vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
+    ...matchMedia(query),
+    matches: query.includes('prefers-reduced-motion'),
+  }))
+  dashboard.remaining_attempts = dashboard.account.remaining_chances = 10
+  dashboard.options = [
+    { count: 10, reason: '', bonus_quota: 0, bonus_limited: true },
+  ]
+  vi.mocked(api.post).mockRejectedValueOnce(new Error('Network unavailable'))
+  await renderDraw()
+  const ten = await screen.findByRole('button', { name: '10 draws' })
+  expect(ten).toHaveTextContent('Base only')
+  await user.click(ten)
+  await screen.findByRole('button', { name: 'Discard unfinished draw' })
+  expect(screen.getByRole('button', { name: 'Draw now' })).toBeDisabled()
+  const first = vi.mocked(api.post).mock.calls[0][1]
+  expect(first).toMatchObject({ count: 10, expect_bonus: false })
+  await user.click(ten)
+  const result = await screen.findByRole('dialog', { name: '10 draws' })
+  expect(vi.mocked(api.post).mock.calls[1][1]).toEqual(first)
+  expect(within(result).getAllByRole('listitem')).toHaveLength(10)
+  expect(result).toHaveTextContent('Credited to your wallet: $0.1')
+  expect(result).not.toHaveTextContent('Bonus hit')
+})
+
+test('one verification covers the whole batch and a rejected bonus releases the selection', async () => {
+  const user = userEvent.setup()
+  let verify: (v: string) => void
+  window.turnstile = {
+    render: vi.fn((_element, options) => {
+      verify = options.callback
+      return 'batch-widget'
+    }),
+    remove: vi.fn(),
+  }
+  dashboard.remaining_attempts = dashboard.account.remaining_chances = 5
+  dashboard.verification_required = true
+  vi.mocked(api.post).mockResolvedValueOnce({
+    data: {
+      success: false,
+      code: 'lucky_draw_rejected',
+      message:
+        'The bonus limit was reached. Refresh to continue with base rewards.',
+    },
+  })
+  await renderDraw()
+  await user.click(await screen.findByRole('button', { name: '5 draws' }))
+  const dialog = await screen.findByRole('dialog', { name: 'Security Check' })
+  expect(dialog).toHaveTextContent('This draw will use 5 chances.')
+  act(() => verify('batch-proof'))
+  await user.click(
+    within(dialog).getByRole('button', { name: 'Verify and draw' })
+  )
+  await waitFor(() =>
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  )
+  expect(api.post).toHaveBeenCalledTimes(1)
+  expect(vi.mocked(api.post).mock.calls[0][1]).toMatchObject({
+    count: 5,
+    turnstile: 'batch-proof',
+    expect_bonus: true,
+  })
+  expect(useDrawStore.getState().requests[7]).toBeUndefined()
+  expect(screen.getByRole('button', { name: 'Draw now' })).toBeEnabled()
+})
+
 test('a network failure retries the same identity and updates the wallet only after a saved result', async () => {
   const user = userEvent.setup()
   const matchMedia = window.matchMedia
@@ -474,6 +622,9 @@ test('refresh recovers the original prize snapshot even after the activity is di
       settings_version: 2,
       prize_id: 'old',
       prize_name: 'Original prize',
+      draw_count: 1,
+      bonus_quota: 0,
+      bonus_eligible: false,
       quota_awarded: 5000,
       created_at: 1794400000,
     },
@@ -545,6 +696,9 @@ test('changing accounts drops the visible old result and never retries it as the
       settings_version: 2,
       prize_id: 'b',
       prize_name: 'Alice prize',
+      draw_count: 1,
+      bonus_quota: 0,
+      bonus_eligible: false,
       quota_awarded: 5000,
       created_at: 1794400000,
     },
@@ -578,6 +732,16 @@ test('settings preserve unsaved edits when refreshed and submit a precise probab
   })
   await user.clear(threshold)
   await user.type(threshold, '200')
+  const odds = screen.getAllByRole('spinbutton', {
+    name: 'Bonus probability (%)',
+  })
+  expect(odds.map((input) => (input as HTMLInputElement).value)).toEqual([
+    '5',
+    '10',
+    '20',
+  ])
+  await user.clear(odds[1])
+  await user.type(odds[1], '7.25')
   view.rerender(
     <QueryClientProvider client={client}>
       <DrawSettingsForm
@@ -598,6 +762,9 @@ test('settings preserve unsaved edits when refreshed and submit a precise probab
   expect(vi.mocked(api.put).mock.calls[0][1]).toMatchObject({
     version: 3,
     threshold_amount: '200',
+    multi: {
+      tiers: [{ weight: 50000 }, { weight: 72500 }, { weight: 200000 }],
+    },
   })
   await waitFor(() =>
     expect(toast.success).toHaveBeenCalledWith('Lucky draw settings saved')
@@ -606,6 +773,9 @@ test('settings preserve unsaved edits when refreshed and submit a precise probab
 
 test('settings reject incomplete odds, invalid groups, zero thresholds and no-win prizes', () => {
   expect(drawSettingsSchema.safeParse(settings).success).toBe(true)
+  const badBonus = structuredClone(settings)
+  badBonus.multi.tiers[0].weight = 1000001
+  expect(drawSettingsSchema.safeParse(badBonus).success).toBe(false)
   const badOdds = structuredClone(settings)
   badOdds.prizes[0].weight -= 1
   expect(drawSettingsSchema.safeParse(badOdds).success).toBe(false)

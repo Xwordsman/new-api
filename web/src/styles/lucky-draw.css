@@ -129,6 +129,42 @@ For commercial licensing, please contact support@quantumnous.com
   filter: saturate(0.45);
 }
 
+.draw-batch[data-count='5'] {
+  color: white;
+  background: linear-gradient(120deg, #2556cd, #7035c5);
+}
+
+.draw-batch[data-count='10'] {
+  color: white;
+  background: linear-gradient(120deg, #7529c4, #bd2060);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .draw-batch[data-count='10']:enabled::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: linear-gradient(
+      110deg,
+      transparent 35%,
+      #fff4,
+      transparent 65%
+    );
+    animation: draw-shine 5s ease-in-out infinite;
+  }
+}
+
+@keyframes draw-shine {
+  0%,
+  75% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(100%);
+  }
+}
+
 .draw-wheel-button:enabled:hover {
   filter: brightness(1.08);
 }

@@ -17,6 +17,8 @@ import (
 var (
 	ErrInvalid      = common.NewMessage("Invalid lucky draw parameters")
 	ErrConflict     = common.NewMessage("Lucky draw settings changed. Reload before continuing.")
+	ErrBonusChanged = common.NewMessage("The bonus limit was reached. Refresh to continue with base rewards.")
+	ErrInsufficient = common.NewMessage("Insufficient chances for this multi-draw")
 	ErrDisabled     = common.NewMessage("Lucky draw is not enabled")
 	ErrUnavailable  = common.NewMessage("Lucky draw is temporarily unavailable")
 	ErrAccount      = common.NewMessage("Lucky draw is unavailable for this account")
@@ -43,7 +45,7 @@ var amountPattern = regexp.MustCompile(`^(0|[1-9][0-9]{0,12})(\.[0-9]{1,6})?$`)
 var requestPattern = regexp.MustCompile(`^[a-z0-9_-]{16,64}$`)
 
 func IsPolicyError(err error) bool {
-	for _, known := range []error{ErrInvalid, ErrConflict, ErrDisabled, ErrUnavailable, ErrAccount, ErrPaused, ErrRisk, ErrPayment, ErrExpired, ErrSchedule, ErrGroup, ErrAttempts, ErrStock, ErrBudget, ErrCap, ErrWallet, ErrVerify, ErrVerifyConfig} {
+	for _, known := range []error{ErrInvalid, ErrConflict, ErrBonusChanged, ErrInsufficient, ErrDisabled, ErrUnavailable, ErrAccount, ErrPaused, ErrRisk, ErrPayment, ErrExpired, ErrSchedule, ErrGroup, ErrAttempts, ErrStock, ErrBudget, ErrCap, ErrWallet, ErrVerify, ErrVerifyConfig} {
 		if errors.Is(err, known) {
 			return true
 		}
@@ -67,6 +69,18 @@ func DefaultSettings() (Settings, error) {
 		}
 		prize := Prize{ID: "recharge_" + item.amount, Name: "$" + item.amount, Kind: "credit", Quota: quota, Weight: item.weight, Color: item.color}
 		settings.Prizes = append(settings.Prizes, prize)
+	}
+	unit, err := common.WalletQuotaFromDecimalStrict(decimal.NewFromFloat(common.QuotaPerUnit))
+	if err != nil || unit < 1 || unit > common.MaxWalletQuota/20 {
+		return settings, ErrInvalid
+	}
+	settings.Multi = &MultiSettings{
+		Enabled: true, BonusEnabled: true, UserDailyQuota: 5 * unit, SiteDailyQuota: 20 * unit,
+		Tiers: []MultiTier{
+			{Count: 3, Enabled: true, Weight: 50_000, BonusQuota: unit},
+			{Count: 5, Enabled: true, Weight: 100_000, BonusQuota: unit},
+			{Count: 10, Enabled: true, Weight: 200_000, BonusQuota: 2 * unit},
+		},
 	}
 	return settings, nil
 }
@@ -107,6 +121,15 @@ func ValidateSettings(s Settings) error {
 	}
 	if total != ProbabilityTotal || !paid {
 		return ErrInvalid
+	}
+	multi := s.Multi
+	if multi == nil || multi.UserDailyQuota < 1 || multi.UserDailyQuota > common.MaxWalletQuota || multi.SiteDailyQuota < 1 || multi.SiteDailyQuota > common.MaxWalletQuota || len(multi.Tiers) != len(multiCounts) {
+		return ErrInvalid
+	}
+	for i, tier := range multi.Tiers {
+		if tier.Count != multiCounts[i] || tier.Weight < 0 || tier.Weight > ProbabilityTotal || tier.BonusQuota < 1 || tier.BonusQuota > common.MaxWalletQuota {
+			return ErrInvalid
+		}
 	}
 	return nil
 }
@@ -161,6 +184,15 @@ func Migrate(db *gorm.DB) error {
 				return err
 			}
 		}
+		if s.MultiJSON == "" {
+			encoded, err := common.Marshal(defaults.Multi)
+			if err != nil {
+				return err
+			}
+			if err := tx.Model(&Settings{}).Where("id = ?", 1).UpdateColumn("multi_json", string(encoded)).Error; err != nil {
+				return err
+			}
+		}
 		return tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&Pool{ID: 1}).Error
 	})
 	if err == nil {
@@ -175,6 +207,9 @@ func GetSettings(db *gorm.DB) (Settings, error) {
 		return s, err
 	}
 	if err := common.UnmarshalJsonStr(s.PrizeJSON, &s.Prizes); err != nil {
+		return s, err
+	}
+	if err := common.UnmarshalJsonStr(s.MultiJSON, &s.Multi); err != nil {
 		return s, err
 	}
 	return s, ValidateSettings(s)
@@ -193,7 +228,7 @@ func lockSettings(tx *gorm.DB) (Settings, error) {
 }
 
 func UpdateSettings(db *gorm.DB, s Settings, actor int) (Settings, error) {
-	if actor < 1 || ValidateSettings(s) != nil {
+	if actor < 1 {
 		return s, ErrInvalid
 	}
 	err := db.Transaction(func(tx *gorm.DB) error {
@@ -201,9 +236,21 @@ func UpdateSettings(db *gorm.DB, s Settings, actor int) (Settings, error) {
 		if err != nil {
 			return err
 		}
+		// Older settings clients omit the multi-draw section.
+		if s.Multi == nil {
+			s.Multi = previous.Multi
+		}
+		if err := ValidateSettings(s); err != nil {
+			return err
+		}
 		if previous.Version != s.Version {
 			return ErrConflict
 		}
+		multi, err := common.Marshal(s.Multi)
+		if err != nil {
+			return err
+		}
+		s.MultiJSON = string(multi)
 		s.ID, s.Version = 1, s.Version+1
 		s.SchemeVersion, s.CutoverAt, s.CutoverPaymentID = previous.SchemeVersion, previous.CutoverAt, previous.CutoverPaymentID
 		s.RechargeMode, s.DailyAttempts, s.EligibilityDays, s.RenewOnRecharge = "lifetime", 0, 0, false

@@ -28,6 +28,28 @@ const quota = integer
   .max(Number.MAX_SAFE_INTEGER, 'Amount is too large')
 export const drawSettingsSchema = z
   .object({
+    multi: z.object({
+      enabled: z.boolean(),
+      bonus_enabled: z.boolean(),
+      user_daily_quota: quota.positive('Enter a positive amount'),
+      site_daily_quota: quota.positive('Enter a positive amount'),
+      tiers: z
+        .array(
+          z.object({
+            count: integer,
+            enabled: z.boolean(),
+            weight: integer
+              .min(0, 'Enter a valid number')
+              .max(1_000_000, 'Enter a valid number'),
+            bonus_quota: quota.positive('Enter a positive amount'),
+          })
+        )
+        .length(3)
+        .refine(
+          (tiers) => tiers.every((tier, i) => tier.count === [3, 5, 10][i]),
+          'Invalid lucky draw parameters'
+        ),
+    }),
     version: integer
       .min(1, 'Enter a valid number')
       .max(2147483646, 'Enter a valid number'),

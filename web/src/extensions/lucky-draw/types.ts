@@ -31,7 +31,26 @@ export type PublicPrize = Pick<
   'id' | 'name' | 'kind' | 'quota' | 'color'
 >
 
+export type DrawOption = {
+  count: number
+  reason: string
+  bonus_quota: number
+  bonus_limited: boolean
+}
+
 export type DrawSettings = {
+  multi: {
+    enabled: boolean
+    bonus_enabled: boolean
+    user_daily_quota: number
+    site_daily_quota: number
+    tiers: {
+      count: number
+      enabled: boolean
+      weight: number
+      bonus_quota: number
+    }[]
+  }
   version: number
   enabled: boolean
   cutover_at: number
@@ -71,6 +90,10 @@ export type DrawAccount = {
   total_quota: number
 }
 export type DrawRecord = {
+  draw_count: number
+  bonus_quota: number
+  bonus_eligible: boolean
+  items?: Pick<Prize, 'id' | 'name' | 'quota'>[]
   id: number
   user_id: number
   request_key: string
@@ -80,13 +103,19 @@ export type DrawRecord = {
   created_at: number
   settings_version: number
 }
+export type HistoryRow = Omit<
+  DrawRecord,
+  'request_key' | 'settings_version' | 'prize_id'
+> & { username?: string }
+
 export type DrawResult = {
   record: DrawRecord
   prizes: PublicPrize[]
   replay: boolean
 }
 export type DrawDashboard = {
-  rules: Omit<DrawSettings, 'prizes'> & { prizes: PublicPrize[] }
+  rules: Omit<DrawSettings, 'prizes' | 'multi'> & { prizes: PublicPrize[] }
+  options: DrawOption[] | null
   account: DrawAccount
   qualified_amount: string
   remaining_amount: string
@@ -105,10 +134,17 @@ export type DrawAudit = {
   created_at: number
 }
 export type DrawSummary = {
+  multi: {
+    batches: number
+    eligible: number
+    hits: number
+    bonus_quota: number
+  }
   pool: { daily_quota: number; total_quota: number; total_draws: number }
   stock: { prize_id: string; awarded: number }[]
 }
 export type Winner = {
+  draw_count: number
   id: number
   participant: string
   prize_name: string

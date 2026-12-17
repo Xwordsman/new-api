@@ -44,6 +44,8 @@ export const recoverDraw = (key: string) =>
   getDrawData<DrawResult | null>(`result/${key}`)
 
 export async function submitDraw(input: {
+  count: number
+  expect_bonus: boolean
   request_key: string
   version: number
   turnstile?: string

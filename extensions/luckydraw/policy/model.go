@@ -1,6 +1,11 @@
 package policy
 
-import "gorm.io/gorm"
+import (
+	"database/sql/driver"
+
+	"github.com/QuantumNous/new-api/common"
+	"gorm.io/gorm"
+)
 
 const ProbabilityTotal = 1000000 // One unit is 0.0001 percent.
 
@@ -14,33 +19,50 @@ type Prize struct {
 	Color  string `json:"color"`
 }
 
+type MultiTier struct {
+	Count      int  `json:"count"`
+	Enabled    bool `json:"enabled"`
+	Weight     int  `json:"weight"`
+	BonusQuota int  `json:"bonus_quota"`
+}
+
+type MultiSettings struct {
+	Enabled        bool        `json:"enabled"`
+	BonusEnabled   bool        `json:"bonus_enabled"`
+	UserDailyQuota int         `json:"user_daily_quota"`
+	SiteDailyQuota int         `json:"site_daily_quota"`
+	Tiers          []MultiTier `json:"tiers"`
+}
+
 type Settings struct {
-	ID                     int     `json:"-" gorm:"primaryKey;autoIncrement:false"`
-	Version                int     `json:"version"`
-	SchemeVersion          int     `json:"-"`
-	CutoverPaymentID       int     `json:"-"`
-	CutoverAt              int64   `json:"cutover_at"`
-	Enabled                bool    `json:"enabled"`
-	ThresholdAmount        string  `json:"threshold_amount" gorm:"type:varchar(48)"`
-	Currency               string  `json:"currency" gorm:"type:varchar(8)"`
-	RechargeMode           string  `json:"recharge_mode" gorm:"type:varchar(16)"`
-	LookbackDays           int     `json:"lookback_days"`
-	IncludeSubscriptions   bool    `json:"include_subscriptions"`
-	EligibilityDays        int     `json:"eligibility_days"`
-	RenewOnRecharge        bool    `json:"renew_on_recharge"`
-	DailyAttempts          int     `json:"daily_attempts"`
-	Timezone               string  `json:"timezone" gorm:"type:varchar(64)"`
-	StartsAt               int64   `json:"starts_at"`
-	EndsAt                 int64   `json:"ends_at"`
-	AllowedGroups          string  `json:"allowed_groups" gorm:"type:text"` // Comma separated; empty means all.
-	DailyBudgetQuota       int     `json:"daily_budget_quota"`
-	TotalBudgetQuota       int     `json:"total_budget_quota"`
-	UserCapQuota           int     `json:"user_cap_quota"`
-	FollowRegistrationRisk bool    `json:"follow_registration_risk"`
-	RequireTurnstile       bool    `json:"require_turnstile"`
-	ShowWinners            bool    `json:"show_winners"`
-	PrizeJSON              string  `json:"-" gorm:"type:text"`
-	Prizes                 []Prize `json:"prizes" gorm:"-"`
+	ID                     int            `json:"-" gorm:"primaryKey;autoIncrement:false"`
+	Version                int            `json:"version"`
+	SchemeVersion          int            `json:"-"`
+	CutoverPaymentID       int            `json:"-"`
+	CutoverAt              int64          `json:"cutover_at"`
+	Enabled                bool           `json:"enabled"`
+	ThresholdAmount        string         `json:"threshold_amount" gorm:"type:varchar(48)"`
+	Currency               string         `json:"currency" gorm:"type:varchar(8)"`
+	RechargeMode           string         `json:"recharge_mode" gorm:"type:varchar(16)"`
+	LookbackDays           int            `json:"lookback_days"`
+	IncludeSubscriptions   bool           `json:"include_subscriptions"`
+	EligibilityDays        int            `json:"eligibility_days"`
+	RenewOnRecharge        bool           `json:"renew_on_recharge"`
+	DailyAttempts          int            `json:"daily_attempts"`
+	Timezone               string         `json:"timezone" gorm:"type:varchar(64)"`
+	StartsAt               int64          `json:"starts_at"`
+	EndsAt                 int64          `json:"ends_at"`
+	AllowedGroups          string         `json:"allowed_groups" gorm:"type:text"` // Comma separated; empty means all.
+	DailyBudgetQuota       int            `json:"daily_budget_quota"`
+	TotalBudgetQuota       int            `json:"total_budget_quota"`
+	UserCapQuota           int            `json:"user_cap_quota"`
+	FollowRegistrationRisk bool           `json:"follow_registration_risk"`
+	RequireTurnstile       bool           `json:"require_turnstile"`
+	ShowWinners            bool           `json:"show_winners"`
+	PrizeJSON              string         `json:"-" gorm:"type:text"`
+	Prizes                 []Prize        `json:"prizes" gorm:"-"`
+	MultiJSON              string         `json:"-" gorm:"type:text"`
+	Multi                  *MultiSettings `json:"multi,omitempty" gorm:"-"`
 }
 
 func (Settings) TableName() string { return "extension_lucky_draw_settings" }
@@ -98,16 +120,51 @@ type Stock struct {
 
 func (Stock) TableName() string { return "extension_lucky_draw_stock" }
 
+// AwardItems stores ordered public results separately from the private settings snapshot.
+type AwardItems []Award
+
+type Award struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Quota int    `json:"quota"`
+}
+
+func (items AwardItems) Value() (driver.Value, error) {
+	if len(items) == 0 {
+		return nil, nil
+	}
+	encoded, err := common.Marshal(items)
+	return string(encoded), err
+}
+
+func (items *AwardItems) Scan(value any) error {
+	switch v := value.(type) {
+	case nil:
+		*items = nil
+		return nil
+	case []byte:
+		return common.Unmarshal(v, items)
+	case string:
+		return common.UnmarshalJsonStr(v, items)
+	default:
+		return ErrInvalid
+	}
+}
+
 type Record struct {
-	ID              int    `json:"id" gorm:"primaryKey"`
-	UserID          int    `json:"user_id" gorm:"not null;uniqueIndex:idx_lucky_request;index"`
-	RequestKey      string `json:"request_key" gorm:"type:varchar(64);not null;uniqueIndex:idx_lucky_request"`
-	PrizeID         string `json:"prize_id" gorm:"type:varchar(40)"`
-	PrizeName       string `json:"prize_name" gorm:"type:varchar(100)"`
-	QuotaAwarded    int    `json:"quota_awarded"`
-	CreatedAt       int64  `json:"created_at" gorm:"index"`
-	SettingsVersion int    `json:"settings_version"`
-	Snapshot        string `json:"-" gorm:"type:text"`
+	ID              int        `json:"id" gorm:"primaryKey"`
+	UserID          int        `json:"user_id" gorm:"not null;uniqueIndex:idx_lucky_request;index"`
+	RequestKey      string     `json:"request_key" gorm:"type:varchar(64);not null;uniqueIndex:idx_lucky_request"`
+	PrizeID         string     `json:"prize_id" gorm:"type:varchar(40)"`
+	PrizeName       string     `json:"prize_name" gorm:"type:varchar(100)"`
+	QuotaAwarded    int        `json:"quota_awarded"`
+	CreatedAt       int64      `json:"created_at" gorm:"index"`
+	SettingsVersion int        `json:"settings_version"`
+	Snapshot        string     `json:"-" gorm:"type:text"`
+	DrawCount       int        `json:"draw_count" gorm:"default:1"`
+	Items           AwardItems `json:"items,omitempty" gorm:"type:text"`
+	BonusEligible   bool       `json:"bonus_eligible"`
+	BonusQuota      int        `json:"bonus_quota"`
 }
 
 func (Record) TableName() string { return "extension_lucky_draw_records" }
@@ -140,13 +197,21 @@ type Result struct {
 }
 
 type DashboardData struct {
-	Rules                Settings `json:"rules"`
-	Account              Account  `json:"account"`
-	QualifiedAmount      string   `json:"qualified_amount"`
-	RemainingAmount      string   `json:"remaining_amount"`
-	ExpiresAt            int64    `json:"expires_at"`
-	RemainingAttempts    int      `json:"remaining_attempts"`
-	Reason               string   `json:"reason"`
-	Drawable             bool     `json:"drawable"`
-	VerificationRequired bool     `json:"verification_required"`
+	Options              []DrawOption `json:"options"`
+	Rules                Settings     `json:"rules"`
+	Account              Account      `json:"account"`
+	QualifiedAmount      string       `json:"qualified_amount"`
+	RemainingAmount      string       `json:"remaining_amount"`
+	ExpiresAt            int64        `json:"expires_at"`
+	RemainingAttempts    int          `json:"remaining_attempts"`
+	Reason               string       `json:"reason"`
+	Drawable             bool         `json:"drawable"`
+	VerificationRequired bool         `json:"verification_required"`
+}
+
+type DrawOption struct {
+	Count        int    `json:"count"`
+	Reason       string `json:"reason"`
+	BonusQuota   int    `json:"bonus_quota"`
+	BonusLimited bool   `json:"bonus_limited"`
 }

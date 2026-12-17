@@ -70,6 +70,7 @@ func respond(c *gin.Context, data any, err error) {
 
 func dashboard(c *gin.Context) {
 	data, err := policy.Dashboard(model.DB.WithContext(c.Request.Context()), c.GetInt("id"), time.Now())
+	data.Rules.Multi = nil // Only expose the available options, never bonus weights.
 	respond(c, publicDashboard{DashboardData: data, Rules: publicRules{Settings: data.Rules, Prizes: publicPrizes(data.Rules.Prizes)}}, err)
 }
 
@@ -80,16 +81,20 @@ func result(c *gin.Context) {
 
 func draw(c *gin.Context) {
 	var input struct {
-		RequestKey string `json:"request_key"`
-		Version    int    `json:"version"`
-		Turnstile  string `json:"turnstile"`
+		policy.DrawRequest
+		Turnstile string `json:"turnstile"`
 	}
-	if common.DecodeJson(http.MaxBytesReader(c.Writer, c.Request.Body, 4096), &input) != nil {
-		respond(c, nil, policy.ErrInvalid)
+	input.Count = 1
+	if common.DecodeJson(http.MaxBytesReader(c.Writer, c.Request.Body, 4096), &input) != nil || !policy.ValidCount(input.Count) {
+		common.ApiErrorStatus(c, http.StatusBadRequest, policy.ErrInvalid)
 		return
 	}
 	db := model.DB.WithContext(c.Request.Context())
-	previous, err := policy.ResultFor(db, c.GetInt("id"), input.RequestKey)
+	previous, err := policy.ResultFor(db, c.GetInt("id"), input.Key)
+	if previous != nil && previous.Record.DrawCount != input.Count {
+		respond(c, nil, policy.ErrInvalid)
+		return
+	}
 	if err != nil || previous != nil {
 		respondResult(c, previous, err)
 		return
@@ -136,7 +141,12 @@ func draw(c *gin.Context) {
 		}
 		verified = true
 	}
-	data, err := model.UserLuckyDraw(c.Request.Context(), c.GetInt("id"), input.RequestKey, input.Version, verified)
+	data, err := model.UserLuckyDrawBatch(c.Request.Context(), c.GetInt("id"), input.DrawRequest, verified)
+	if err != nil && policy.IsPolicyError(err) && err != policy.ErrVerify {
+		// Only a definitive rejection lets the client discard its retry key.
+		common.ApiErrorStatus(c, http.StatusOK, err, gin.H{"code": "lucky_draw_rejected"})
+		return
+	}
 	respondResult(c, data, err)
 }
 
@@ -176,7 +186,7 @@ func paginated(c *gin.Context, query *gorm.DB, rows any) {
 	case *[]policy.ChancePayment:
 		order = "created_at DESC, payment_id DESC"
 	case *[]siteDraw:
-		query = query.Select("draws.id, draws.created_at, draws.user_id, users.username, draws.prize_name, draws.quota_awarded").
+		query = query.Select("draws.id, draws.created_at, draws.user_id, users.username, draws.prize_name, draws.quota_awarded, draws.draw_count, draws.items, draws.bonus_quota, draws.bonus_eligible").
 			Joins("LEFT JOIN users ON users.id = draws.user_id")
 		order = "draws.created_at DESC, draws.id DESC"
 	}
@@ -190,12 +200,16 @@ func history(c *gin.Context) {
 }
 
 type siteDraw struct {
-	ID           int    `json:"id"`
-	CreatedAt    int64  `json:"created_at"`
-	UserID       int    `json:"user_id"`
-	Username     string `json:"username"`
-	PrizeName    string `json:"prize_name"`
-	QuotaAwarded int    `json:"quota_awarded"`
+	ID            int               `json:"id"`
+	CreatedAt     int64             `json:"created_at"`
+	UserID        int               `json:"user_id"`
+	Username      string            `json:"username"`
+	PrizeName     string            `json:"prize_name"`
+	QuotaAwarded  int               `json:"quota_awarded"`
+	DrawCount     int               `json:"draw_count"`
+	Items         policy.AwardItems `json:"items,omitempty" gorm:"type:text"`
+	BonusEligible bool              `json:"bonus_eligible"`
+	BonusQuota    int               `json:"bonus_quota"`
 }
 
 func siteHistory(c *gin.Context) {
@@ -294,8 +308,21 @@ func summary(c *gin.Context) {
 		pool.DailyQuota = 0
 	}
 	stock := make([]policy.Stock, 0)
-	err := db.Order("prize_id ASC").Find(&stock).Error
-	respond(c, gin.H{"pool": pool, "stock": stock}, err)
+	if err := db.Order("prize_id ASC").Find(&stock).Error; err != nil {
+		respond(c, nil, err)
+		return
+	}
+	var multi struct {
+		Batches    int64 `json:"batches"`
+		Eligible   int64 `json:"eligible"`
+		Hits       int64 `json:"hits"`
+		BonusQuota int   `json:"bonus_quota"`
+	}
+	err := db.Model(&policy.Record{}).Where("draw_count > 1").Select(`COUNT(*) AS batches,
+ COUNT(CASE WHEN bonus_eligible THEN 1 END) AS eligible,
+ COUNT(CASE WHEN bonus_quota > 0 THEN 1 END) AS hits,
+ COALESCE(SUM(bonus_quota), 0) AS bonus_quota`).Scan(&multi).Error
+	respond(c, gin.H{"pool": pool, "stock": stock, "multi": multi}, err)
 }
 
 func winners(c *gin.Context) {
@@ -318,7 +345,7 @@ func winners(c *gin.Context) {
 	for _, row := range rows {
 		// An event pseudonym conveys activity without publishing user IDs,
 		// usernames, payment facts or a stable cross-event account identifier.
-		data = append(data, map[string]any{"id": row.ID, "participant": "***" + strconv.Itoa(row.ID%10000), "prize_name": row.PrizeName, "quota_awarded": row.QuotaAwarded, "created_at": row.CreatedAt})
+		data = append(data, map[string]any{"id": row.ID, "participant": "***" + strconv.Itoa(row.ID%10000), "prize_name": row.PrizeName, "draw_count": row.DrawCount, "quota_awarded": row.QuotaAwarded, "created_at": row.CreatedAt})
 	}
 	respond(c, data, nil)
 }

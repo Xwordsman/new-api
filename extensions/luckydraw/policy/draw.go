@@ -99,44 +99,112 @@ func eligibility(tx *gorm.DB, userID int, s Settings, now time.Time, a Account, 
 	return user, nil
 }
 
-// Every live prize must be payable before selecting a random number. Exhaustion
-// pauses the unchanged distribution rather than changing a winner or rerolling.
-func preflight(tx *gorm.DB, s Settings, a Account, pool Pool, user HostUser) error {
-	balance, err := ChanceBalance(a)
-	if err != nil {
-		return err
+var multiCounts = [...]int{3, 5, 10}
+
+func ValidCount(count int) bool {
+	return count == 1 || slices.Contains(multiCounts[:], count)
+}
+
+type DrawRequest struct {
+	Key         string `json:"request_key"`
+	Version     int    `json:"version"`
+	Count       int    `json:"count"`
+	ExpectBonus bool   `json:"expect_bonus"`
+}
+
+// Check the worst possible outcome before rolling. Never reroll or truncate a prize.
+type drawLimits struct {
+	largest             int
+	stock               int64
+	budget, cap, wallet int
+	bonusRemaining      int
+}
+
+func limitsFor(tx *gorm.DB, s Settings, a Account, pool Pool, user HostUser, now time.Time, multi bool) (drawLimits, error) {
+	limits := drawLimits{
+		stock:  maxChances,
+		budget: common.MaxWalletQuota - pool.TotalQuota,
+		cap:    common.MaxWalletQuota - a.TotalQuota,
+		wallet: common.MaxWalletQuota - user.Quota,
 	}
-	if balance <= 0 {
-		return ErrAttempts
+	if s.TotalBudgetQuota > 0 {
+		limits.budget = min(limits.budget, s.TotalBudgetQuota-pool.TotalQuota)
 	}
-	if a.SpentChances >= maxChances {
-		return ErrUnavailable
+	if s.DailyBudgetQuota > 0 {
+		limits.budget = min(limits.budget, s.DailyBudgetQuota-pool.DailyQuota)
+	}
+	if s.UserCapQuota > 0 {
+		limits.cap = min(limits.cap, s.UserCapQuota-a.TotalQuota)
 	}
 	for _, prize := range s.Prizes {
 		if prize.Weight == 0 {
 			continue
 		}
+		limits.largest = max(limits.largest, prize.Quota)
 		if prize.Stock > 0 {
 			var stock Stock
-			err := tx.Where("prize_id = ?", prize.ID).Take(&stock).Error
-			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-				return err
+			if err := tx.Where("prize_id = ?", prize.ID).Take(&stock).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+				return limits, err
 			}
-			if stock.Awarded >= prize.Stock {
-				return ErrStock
-			}
-		}
-		if pool.TotalQuota > common.MaxWalletQuota-prize.Quota || (s.TotalBudgetQuota > 0 && pool.TotalQuota > s.TotalBudgetQuota-prize.Quota) || (s.DailyBudgetQuota > 0 && pool.DailyQuota > s.DailyBudgetQuota-prize.Quota) {
-			return ErrBudget
-		}
-		if a.TotalQuota > common.MaxWalletQuota-prize.Quota || (s.UserCapQuota > 0 && a.TotalQuota > s.UserCapQuota-prize.Quota) {
-			return ErrCap
-		}
-		if user.Quota > common.MaxWalletQuota-prize.Quota {
-			return ErrWallet
+			limits.stock = min(limits.stock, prize.Stock-stock.Awarded)
 		}
 	}
+	if multi && s.Multi.Enabled && s.Multi.BonusEnabled {
+		// The settings lock serializes these reads with every award. Local midnight
+		// and the next calendar day also cover time zones with DST transitions.
+		location, err := time.LoadLocation(s.Timezone)
+		if err != nil {
+			return limits, err
+		}
+		local := now.In(location)
+		start := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, location)
+		var used struct{ Site, Personal int }
+		err = tx.Model(&Record{}).Select("COALESCE(SUM(bonus_quota),0) AS site, COALESCE(SUM(CASE WHEN user_id = ? THEN bonus_quota ELSE 0 END),0) AS personal", user.ID).
+			Where("created_at >= ? AND created_at < ? AND bonus_quota > 0", start.Unix(), start.AddDate(0, 0, 1).Unix()).Scan(&used).Error
+		if err != nil {
+			return limits, err
+		}
+		limits.bonusRemaining = min(s.Multi.SiteDailyQuota-used.Site, s.Multi.UserDailyQuota-used.Personal)
+	}
+	return limits, nil
+}
+
+func (limits drawLimits) check(a Account, count int) error {
+	if a.RemainingChances == 0 {
+		return ErrAttempts
+	}
+	if a.RemainingChances < int64(count) {
+		return ErrInsufficient
+	}
+	if a.SpentChances > maxChances-int64(count) {
+		return ErrUnavailable
+	}
+	if limits.stock < int64(count) {
+		return ErrStock
+	}
+	if limits.largest > limits.budget/count {
+		return ErrBudget
+	}
+	if limits.largest > limits.cap/count {
+		return ErrCap
+	}
+	if limits.largest > limits.wallet/count {
+		return ErrWallet
+	}
 	return nil
+}
+
+func (limits drawLimits) option(multi *MultiSettings, tier MultiTier) DrawOption {
+	option := DrawOption{Count: tier.Count}
+	if limits.largest > 0 && multi.BonusEnabled && tier.Weight > 0 {
+		remaining := min(limits.budget, limits.cap, limits.wallet) - limits.largest*tier.Count
+		if tier.BonusQuota <= min(limits.bonusRemaining, remaining) {
+			option.BonusQuota = tier.BonusQuota
+		} else {
+			option.BonusLimited = true
+		}
+	}
+	return option
 }
 
 func Dashboard(db *gorm.DB, userID int, now time.Time) (DashboardData, error) {
@@ -171,8 +239,13 @@ func Dashboard(db *gorm.DB, userID int, now time.Time) (DashboardData, error) {
 		data.RemainingAmount = threshold.Mul(decimal.NewFromInt(1).Sub(progress)).String()
 		data.RemainingAttempts = int(a.RemainingChances)
 		data.VerificationRequired = s.RequireTurnstile || common.TurnstileCheckEnabled
+		var limits drawLimits
 		if eligibilityErr == nil {
-			eligibilityErr = preflight(tx, s, a, pool, user)
+			limits, err = limitsFor(tx, s, a, pool, user, now, true)
+			if err != nil {
+				return err
+			}
+			eligibilityErr = limits.check(a, 1)
 		}
 		if eligibilityErr == nil && data.VerificationRequired && (!common.TurnstileCheckEnabled || common.TurnstileSiteKey == "" || common.TurnstileSecretKey == "") {
 			eligibilityErr = ErrVerifyConfig
@@ -187,13 +260,32 @@ func Dashboard(db *gorm.DB, userID int, now time.Time) (DashboardData, error) {
 			}
 		}
 		data.Drawable = data.Reason == ""
+		if !s.Enabled || !s.Multi.Enabled {
+			return nil
+		}
+		for _, tier := range s.Multi.Tiers {
+			if !tier.Enabled {
+				continue
+			}
+			option := limits.option(s.Multi, tier)
+			option.Reason = data.Reason
+			var message *common.Message
+			if data.Drawable && errors.As(limits.check(a, tier.Count), &message) {
+				option.Reason = message.Key
+			}
+			data.Options = append(data.Options, option)
+		}
 		return nil
 	})
 	return data, err
 }
 
 func Draw(db *gorm.DB, userID int, key string, version int, now time.Time, verified bool) (*Result, error) {
-	if userID <= 0 || !requestPattern.MatchString(key) || now.Unix() < 0 {
+	return DrawBatch(db, userID, DrawRequest{Key: key, Version: version, Count: 1}, now, verified)
+}
+
+func DrawBatch(db *gorm.DB, userID int, req DrawRequest, now time.Time, verified bool) (*Result, error) {
+	if userID <= 0 || !ValidCount(req.Count) || !requestPattern.MatchString(req.Key) || now.Unix() < 0 {
 		return nil, ErrInvalid
 	}
 	var result *Result
@@ -207,11 +299,14 @@ func Draw(db *gorm.DB, userID int, key string, version int, now time.Time, verif
 		if err != nil {
 			return err
 		}
-		result, err = ResultFor(tx, userID, key)
+		result, err = ResultFor(tx, userID, req.Key)
+		if result != nil && result.Record.DrawCount != req.Count {
+			return ErrInvalid
+		}
 		if err != nil || result != nil {
 			return err
 		}
-		if s.Version != version {
+		if s.Version != req.Version {
 			return ErrConflict
 		}
 		if s.RequireTurnstile || common.TurnstileCheckEnabled {
@@ -230,47 +325,89 @@ func Draw(db *gorm.DB, userID int, key string, version int, now time.Time, verif
 		if err != nil {
 			return err
 		}
-		if err := preflight(tx, s, a, pool, user); err != nil {
-			return err
+		var tier MultiTier
+		if req.Count > 1 {
+			tier = s.Multi.Tiers[slices.Index(multiCounts[:], req.Count)]
+			if !s.Multi.Enabled || !tier.Enabled {
+				return ErrInvalid
+			}
 		}
-		number, err := rand.Int(rand.Reader, big.NewInt(ProbabilityTotal))
+		limits, err := limitsFor(tx, s, a, pool, user, now, req.Count > 1)
 		if err != nil {
 			return err
 		}
-		prize, err := SelectPrize(s.Prizes, int(number.Int64()))
-		if err != nil {
+		if err := limits.check(a, req.Count); err != nil {
 			return err
+		}
+		option := limits.option(s.Multi, tier)
+		if req.ExpectBonus && option.BonusQuota == 0 {
+			return ErrBonusChanged
 		}
 		snapshot, err := common.Marshal(s)
 		if err != nil {
 			return err
 		}
-		record := Record{UserID: userID, RequestKey: key, PrizeID: prize.ID, PrizeName: prize.Name, QuotaAwarded: prize.Quota, CreatedAt: now.Unix(), SettingsVersion: s.Version, Snapshot: string(snapshot)}
+		record := Record{
+			UserID: userID, RequestKey: req.Key, DrawCount: req.Count,
+			CreatedAt: now.Unix(), SettingsVersion: s.Version, Snapshot: string(snapshot),
+			BonusEligible: option.BonusQuota > 0,
+		}
+		awarded := make(map[string]int)
+		for range req.Count {
+			number, err := rand.Int(rand.Reader, big.NewInt(ProbabilityTotal))
+			if err != nil {
+				return err
+			}
+			prize, err := SelectPrize(s.Prizes, int(number.Int64()))
+			if err != nil {
+				return err
+			}
+			// The wheel lands on the last prize. Keep the exact order for replay.
+			record.PrizeID, record.PrizeName = prize.ID, prize.Name
+			record.QuotaAwarded += prize.Quota
+			if req.Count > 1 {
+				record.Items = append(record.Items, Award{ID: prize.ID, Name: prize.Name, Quota: prize.Quota})
+			}
+			awarded[prize.ID]++
+		}
+		if record.BonusEligible {
+			number, err := rand.Int(rand.Reader, big.NewInt(ProbabilityTotal))
+			if err != nil {
+				return err
+			}
+			if number.Int64() < int64(tier.Weight) {
+				record.BonusQuota = option.BonusQuota
+				record.QuotaAwarded += option.BonusQuota
+			}
+		}
 		if err := tx.Create(&record).Error; err != nil {
 			return err
 		}
-		if prize.Quota > 0 {
-			credit := tx.Model(&HostUser{}).Where("id = ? AND status = ? AND quota <= ?", userID, common.UserStatusEnabled, common.MaxWalletQuota-prize.Quota).UpdateColumn("quota", gorm.Expr("quota + ?", prize.Quota))
-			if credit.Error != nil {
-				return credit.Error
+		credit := tx.Model(&HostUser{}).Where("id = ? AND status = ? AND quota <= ?", userID, common.UserStatusEnabled, common.MaxWalletQuota-record.QuotaAwarded).UpdateColumn("quota", gorm.Expr("quota + ?", record.QuotaAwarded))
+		if credit.Error != nil {
+			return credit.Error
+		}
+		if credit.RowsAffected != 1 {
+			return ErrWallet
+		}
+		for id, count := range awarded {
+			stock := Stock{PrizeID: id, Awarded: int64(count)}
+			upsert := clause.OnConflict{
+				Columns: []clause.Column{{Name: "prize_id"}},
+				DoUpdates: clause.Assignments(map[string]any{
+					"awarded": gorm.Expr(stock.TableName()+".awarded + ?", count),
+				}),
 			}
-			if credit.RowsAffected != 1 {
-				return ErrWallet
+			if err := tx.Clauses(upsert).Create(&stock).Error; err != nil {
+				return err
 			}
 		}
-		stock := Stock{PrizeID: prize.ID}
-		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&stock).Error; err != nil {
-			return err
-		}
-		if err := tx.Model(&stock).UpdateColumn("awarded", gorm.Expr("awarded + 1")).Error; err != nil {
-			return err
-		}
-		a.SpentChances++
-		a.TotalDraws++
-		a.TotalQuota += prize.Quota
-		pool.DailyQuota += prize.Quota
-		pool.TotalQuota += prize.Quota
-		pool.TotalDraws++
+		a.SpentChances += int64(req.Count)
+		a.TotalDraws += int64(req.Count)
+		a.TotalQuota += record.QuotaAwarded
+		pool.DailyQuota += record.QuotaAwarded
+		pool.TotalQuota += record.QuotaAwarded
+		pool.TotalDraws += int64(req.Count)
 		if err := tx.Save(&a).Error; err != nil {
 			return err
 		}
@@ -280,7 +417,10 @@ func Draw(db *gorm.DB, userID int, key string, version int, now time.Time, verif
 		result = &Result{Record: record, Prizes: s.Prizes}
 		return nil
 	})
-	return result, err
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
 }
 
 // SelectPrize maps the cryptographic draw to the exact published integer weights.

@@ -19,7 +19,14 @@ For commercial licensing, please contact support@quantumnous.com
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 
-type DrawRequest = { key: string; version: number; resolved: boolean }
+export type DrawRequest = {
+  key: string
+  version: number
+  resolved: boolean
+  // Requests saved by the original wheel are single draws.
+  count?: number
+  expectBonus?: boolean
+}
 type DrawStore = {
   requests: Record<string, DrawRequest>
   remember: (userId: number, request: DrawRequest) => void

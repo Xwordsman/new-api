@@ -34,6 +34,8 @@ import { useIsAdmin } from '@/hooks/use-admin'
 import { useStatus } from '@/hooks/use-status'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatQuotaWithCurrency } from '@/lib/currency'
+import { formatNumber } from '@/lib/format'
+import { getServerErrorSources } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
@@ -43,18 +45,14 @@ import {
   recoverDraw,
   submitDraw,
 } from './api'
+import { BatchDetails } from './components/batch-details'
 import { DrawSummary } from './components/draw-summary'
 import { DrawTable } from './components/draw-table'
 import { PrizeWheel } from './components/prize-wheel'
-import { useDrawStore } from './draw-store'
-import type { DrawRecord, Winner } from './types'
+import { useDrawStore, type DrawRequest } from './draw-store'
+import type { HistoryRow, Winner } from './types'
 
 import '@/styles/lucky-draw.css'
-
-type HistoryRow = Pick<
-  DrawRecord,
-  'id' | 'user_id' | 'prize_name' | 'quota_awarded' | 'created_at'
-> & { username?: string }
 
 export function LuckyDrawPage() {
   const userId = useAuthStore((state) => state.auth.user?.id)
@@ -72,7 +70,7 @@ function DrawPageContent(props: { userId: number }) {
   const request = useDrawStore((s) => s.requests[props.userId])
   const remember = useDrawStore((s) => s.remember)
   const forget = useDrawStore((s) => s.forget)
-  const [verificationOpen, setVerificationOpen] = useState(false)
+  const [verification, setVerification] = useState<DrawRequest>()
   const [token, setToken] = useState('')
   const [challenge, setChallenge] = useState(0)
   const [discardOpen, setDiscardOpen] = useState(false)
@@ -80,11 +78,6 @@ function DrawPageContent(props: { userId: number }) {
     queryKey: [...DRAW_QUERY_KEY, 'dashboard', props.userId],
     queryFn: getDrawDashboard,
     refetchInterval: 60_000,
-  })
-  const recovery = useQuery({
-    queryKey: [...DRAW_QUERY_KEY, 'result', props.userId, request?.key],
-    queryFn: () => (request ? recoverDraw(request.key) : Promise.resolve(null)),
-    enabled: !!request,
   })
   const data = dashboard.data
   const winners = useQuery({
@@ -103,36 +96,74 @@ function DrawPageContent(props: { userId: number }) {
       remember(props.userId, {
         key: result.record.request_key,
         version: result.record.settings_version,
+        count: result.record.draw_count,
         resolved: true,
       })
-      setVerificationOpen(false)
+      setVerification(undefined)
       void client.invalidateQueries({ queryKey: ['account-balance'] })
     },
-    onSettled: () => {
+    onSettled: (_, error) => {
+      // Keep the original key on transport errors. A rejected batch can be
+      // reselected after the dashboard refreshes its limits and settings.
+      if (
+        error &&
+        getServerErrorSources(error).some(
+          (source) => source.code === 'lucky_draw_rejected'
+        )
+      ) {
+        forget(props.userId)
+        setVerification(undefined)
+      }
       setToken('')
       setChallenge((c) => c + 1)
       void client.invalidateQueries({ queryKey: DRAW_QUERY_KEY })
     },
+  })
+  const recovery = useQuery({
+    queryKey: [...DRAW_QUERY_KEY, 'result', props.userId, request?.key],
+    queryFn: () => (request ? recoverDraw(request.key) : Promise.resolve(null)),
+    enabled: !!request && !draw.isPending && !draw.data,
   })
   const result = draw.isPending
     ? undefined
     : (draw.data ?? recovery.data ?? undefined)
   const pendingRequest = !!request && !recovery.data && !draw.data
   const busy = draw.isPending || (!!request && recovery.isFetching)
-  function startDraw(proof?: string) {
+  const pendingCount = pendingRequest ? (request.count ?? 1) : undefined
+  function chooseDraw(count: number) {
     if (!data || busy || !data.drawable || recovery.isError) return
+    if (pendingCount && pendingCount !== count) return
+    const option = data.options?.find((item) => item.count === count)
+    if (
+      count > 1 &&
+      (!option || option.reason || count > data.remaining_attempts)
+    ) {
+      return
+    }
     const active =
       pendingRequest && request
         ? request
         : {
             key: crypto.randomUUID(),
             version: data.rules.version,
+            count,
+            expectBonus: !!option?.bonus_quota,
             resolved: false,
           }
+    if (data.verification_required) {
+      setToken('')
+      setChallenge((c) => c + 1)
+      setVerification(active)
+    } else startDraw(active)
+  }
+  function startDraw(active: DrawRequest, proof?: string) {
+    if (!data?.drawable || busy || recovery.isError) return
     remember(props.userId, active)
     draw.mutate({
       request_key: active.key,
       version: active.version,
+      count: active.count ?? 1,
+      expect_bonus: !!active.expectBonus,
       turnstile: proof,
     })
   }
@@ -206,6 +237,21 @@ function DrawPageContent(props: { userId: number }) {
                   'If any prize cannot be honored, drawing pauses without changing the odds.'
                 )}
               </li>
+              {!!data.options?.length && (
+                <li>
+                  {t('Each draw uses one chance and awards a separate prize.')}
+                  {data.options.some(
+                    (option) => option.bonus_quota || option.bonus_limited
+                  ) && (
+                    <>
+                      {' '}
+                      {t(
+                        'Each eligible multi-draw can trigger one extra bonus. Once a limit is reached, only base prizes apply.'
+                      )}
+                    </>
+                  )}
+                </li>
+              )}
               {(data.rules.daily_budget_quota > 0 ||
                 data.rules.total_budget_quota > 0 ||
                 data.rules.user_cap_quota > 0) && (
@@ -261,7 +307,7 @@ function DrawPageContent(props: { userId: number }) {
                   data-card-hover='false'
                   className='min-w-0 justify-center py-0'
                 >
-                  <CardContent className='draw-stage relative flex flex-1 flex-col items-center justify-center gap-4 px-7 py-9'>
+                  <CardContent className='draw-stage relative flex flex-1 flex-col items-center justify-center gap-4 px-4 py-9 sm:px-7'>
                     {!data.rules.enabled && (
                       <EmptyState
                         icon={Gift}
@@ -279,13 +325,10 @@ function DrawPageContent(props: { userId: number }) {
                           animate={!!draw.data && !draw.data.replay}
                           pending={draw.isPending}
                           disabled={!data.drawable || busy || recovery.isError}
-                          onDraw={() => {
-                            if (data.verification_required) {
-                              setToken('')
-                              setChallenge((c) => c + 1)
-                              setVerificationOpen(true)
-                            } else startDraw()
-                          }}
+                          options={data.options ?? []}
+                          chances={data.remaining_attempts}
+                          pendingCount={pendingCount}
+                          onDraw={chooseDraw}
                         />
                         {recovery.isError && (
                           <ErrorState onRetry={() => void recovery.refetch()} />
@@ -301,6 +344,14 @@ function DrawPageContent(props: { userId: number }) {
                           )}
                           {pendingRequest && !busy && (
                             <p className='text-muted-foreground text-sm'>
+                              {pendingCount && pendingCount > 1 && (
+                                <strong>
+                                  {t('{{draws}} draws', {
+                                    draws: formatNumber(pendingCount, locale),
+                                  })}{' '}
+                                  ·{' '}
+                                </strong>
+                              )}
                               {t(
                                 'An unfinished draw was found. Retry to recover the same result.'
                               )}
@@ -351,8 +402,13 @@ function DrawPageContent(props: { userId: number }) {
                         <ul className='grid gap-3 sm:grid-cols-2'>
                           {winners.data.map((w) => (
                             <li className='text-sm' key={w.id}>
-                              {w.participant} · {t(w.prize_name)} ·{' '}
-                              {quota(w.quota_awarded)}
+                              {w.participant} ·{' '}
+                              {w.draw_count > 1
+                                ? t('{{draws}} draws', {
+                                    draws: formatNumber(w.draw_count, locale),
+                                  })
+                                : t(w.prize_name)}{' '}
+                              · {quota(w.quota_awarded)}
                             </li>
                           ))}
                         </ul>
@@ -391,17 +447,20 @@ function DrawPageContent(props: { userId: number }) {
                         id: 'prize',
                         header: t('Prize'),
                         className: isAdmin ? 'w-[22%]' : 'max-sm:w-1/4',
-                        cell: (r) => (
-                          <div className='flex items-center gap-2'>
-                            <Gift
-                              aria-hidden='true'
-                              className='text-chart-1 hidden size-4 shrink-0 sm:block'
-                            />
-                            <span className='wrap-anywhere whitespace-normal'>
-                              {t(r.prize_name)}
-                            </span>
-                          </div>
-                        ),
+                        cell: (r) =>
+                          r.draw_count > 1 ? (
+                            <BatchDetails record={r} />
+                          ) : (
+                            <div className='flex items-center gap-2'>
+                              <Gift
+                                aria-hidden='true'
+                                className='text-chart-1 hidden size-4 shrink-0 sm:block'
+                              />
+                              <span className='wrap-anywhere whitespace-normal'>
+                                {t(r.prize_name)}
+                              </span>
+                            </div>
+                          ),
                       },
                       {
                         id: 'amount',
@@ -464,19 +523,25 @@ function DrawPageContent(props: { userId: number }) {
           }}
         />
         <Dialog
-          open={verificationOpen}
+          open={!!verification}
           onOpenChange={(open) => {
-            if (!draw.isPending) {
-              setVerificationOpen(open)
+            if (!draw.isPending && !open) {
+              setVerification(undefined)
               setToken('')
             }
           }}
           title={t('Security Check')}
-          description={t('Please complete the security check to continue.')}
+          description={
+            verification?.count && verification.count > 1
+              ? t('This draw will use {{draws}} chances.', {
+                  draws: formatNumber(verification.count, locale),
+                })
+              : t('Please complete the security check to continue.')
+          }
           footer={
             <Button
               disabled={!token || busy || !data?.drawable}
-              onClick={() => startDraw(token)}
+              onClick={() => verification && startDraw(verification, token)}
             >
               {t('Verify and draw')}
             </Button>

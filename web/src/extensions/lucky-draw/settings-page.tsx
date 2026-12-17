@@ -46,6 +46,7 @@ export function LuckyDrawSettingsPage() {
     queryKey: [...DRAW_QUERY_KEY, 'summary'],
     queryFn: getDrawSummary,
   })
+  const multi = summary.data?.multi
   return (
     <SectionPageLayout>
       <SectionPageLayout.Title
@@ -97,6 +98,33 @@ export function LuckyDrawSettingsPage() {
                     abbreviate: false,
                   })}
                 </span>
+                {multi && (
+                  <>
+                    <span>
+                      {t('Multi-draw batches')} ·{' '}
+                      {formatNumber(multi.batches, locale)}
+                    </span>
+                    <span>
+                      {t('Bonus hits')} · {formatNumber(multi.hits, locale)}
+                    </span>
+                    <span>
+                      {t('Hit rate on eligible batches')} ·{' '}
+                      {multi.eligible
+                        ? new Intl.NumberFormat(locale, {
+                            style: 'percent',
+                            maximumFractionDigits: 2,
+                          }).format(multi.hits / multi.eligible)
+                        : '—'}
+                    </span>
+                    <span>
+                      {t('Total bonuses')} ·{' '}
+                      {formatQuotaWithCurrency(multi.bonus_quota, {
+                        locale,
+                        abbreviate: false,
+                      })}
+                    </span>
+                  </>
+                )}
               </CardContent>
             </Card>
           )}

@@ -324,6 +324,164 @@ export function DrawSettingsForm(props: {
           </Card>
           <Card data-card-hover='false'>
             <CardHeader>
+              <CardTitle>{t('Multi-draw bonuses')}</CardTitle>
+            </CardHeader>
+            <CardContent className='space-y-4'>
+              <div className='grid gap-4 sm:grid-cols-2'>
+                {(
+                  [
+                    { name: 'multi.enabled', label: 'Enable multi-draw' },
+                    { name: 'multi.bonus_enabled', label: 'Enable bonus hits' },
+                  ] as const
+                ).map((s) => (
+                  <FormField
+                    key={s.name}
+                    control={form.control}
+                    name={s.name}
+                    render={({ field }) => (
+                      <FormItem className='flex items-center justify-between gap-3 rounded-md border p-3'>
+                        <FormLabel>{t(s.label)}</FormLabel>
+                        <FormControl>
+                          <Switch
+                            checked={field.value}
+                            onCheckedChange={field.onChange}
+                          />
+                        </FormControl>
+                      </FormItem>
+                    )}
+                  />
+                ))}
+                {(
+                  [
+                    {
+                      name: 'multi.user_daily_quota',
+                      label: 'Daily bonus cap per user',
+                    },
+                    {
+                      name: 'multi.site_daily_quota',
+                      label: 'Daily bonus cap for the site',
+                    },
+                  ] as const
+                ).map((s) => (
+                  <FormField
+                    key={s.name}
+                    control={form.control}
+                    name={s.name}
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>{t(s.label)} (USD)</FormLabel>
+                        <FormControl>
+                          <Input
+                            {...field}
+                            type='number'
+                            min={1 / unit}
+                            step={1 / unit}
+                            value={
+                              Number.isFinite(field.value)
+                                ? field.value / unit
+                                : ''
+                            }
+                            onChange={(e) =>
+                              field.onChange(
+                                Math.round(e.target.valueAsNumber * unit)
+                              )
+                            }
+                          />
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                ))}
+              </div>
+              <div className='grid gap-3 lg:grid-cols-3'>
+                {props.settings.multi.tiers.map((tier, index) => (
+                  <div
+                    key={tier.count}
+                    className='space-y-3 rounded-lg border p-4'
+                  >
+                    <FormField
+                      control={form.control}
+                      name={`multi.tiers.${index}.enabled`}
+                      render={({ field }) => (
+                        <FormItem className='flex items-center justify-between gap-3'>
+                          <FormLabel>
+                            {t('{{draws}} draws', {
+                              draws: formatNumber(tier.count, locale),
+                            })}
+                          </FormLabel>
+                          <FormControl>
+                            <Switch
+                              checked={field.value}
+                              onCheckedChange={field.onChange}
+                            />
+                          </FormControl>
+                        </FormItem>
+                      )}
+                    />
+                    {(
+                      [
+                        {
+                          name: 'weight',
+                          label: 'Bonus probability (%)',
+                          factor: 10_000,
+                          max: 100,
+                          min: 0,
+                        },
+                        {
+                          name: 'bonus_quota',
+                          label: 'Bonus amount (USD)',
+                          factor: unit,
+                          max: Number.MAX_SAFE_INTEGER / unit,
+                          min: 1 / unit,
+                        },
+                      ] as const
+                    ).map((s) => (
+                      <FormField
+                        key={s.name}
+                        control={form.control}
+                        name={`multi.tiers.${index}.${s.name}`}
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>{t(s.label)}</FormLabel>
+                            <FormControl>
+                              <Input
+                                {...field}
+                                type='number'
+                                min={s.min}
+                                max={s.max}
+                                step={1 / s.factor}
+                                value={
+                                  Number.isFinite(field.value)
+                                    ? field.value / s.factor
+                                    : ''
+                                }
+                                onChange={(e) =>
+                                  field.onChange(
+                                    Math.round(
+                                      e.target.valueAsNumber * s.factor
+                                    )
+                                  )
+                                }
+                              />
+                            </FormControl>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+                    ))}
+                  </div>
+                ))}
+              </div>
+              <p className='text-muted-foreground text-sm'>
+                {t(
+                  'Each eligible multi-draw can trigger one extra bonus. Once a limit is reached, only base prizes apply.'
+                )}
+              </p>
+            </CardContent>
+          </Card>
+          <Card data-card-hover='false'>
+            <CardHeader>
               <CardTitle>{t('Prize pool')}</CardTitle>
             </CardHeader>
             <CardContent className='space-y-5'>

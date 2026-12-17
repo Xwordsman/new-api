@@ -127,7 +127,7 @@ func openLuckyDB(t *testing.T, migrateExtension bool) *gorm.DB {
 		&payments.PaymentRefund{}, &payments.PaymentRecord{}, &payments.Audit{}, &payments.Account{}, &payments.Settings{},
 		&model.Checkin{}, &guard.Account{}, &model.UserSession{}, &model.UserAccessToken{},
 		&model.UserSubscription{}, &model.SubscriptionPlan{}, &model.SubscriptionOrder{}, &model.TopUp{},
-		&model.AuditLog{}, &model.Log{}, &model.Option{}, &model.User{},
+		&model.AuditLog{}, &model.Log{}, &model.Option{}, &model.Redemption{}, &model.User{},
 	}
 	for _, table := range tables {
 		require.NoError(t, db.Migrator().DropTable(table))
@@ -197,6 +197,10 @@ func TestLuckyExactOddsAndValidation(t *testing.T) {
 		{"schedule", func(s *policy.Settings) { s.StartsAt, s.EndsAt = 100, 99 }},
 		{"timezone", func(s *policy.Settings) { s.Timezone = "Local" }},
 		{"zero threshold", func(s *policy.Settings) { s.ThresholdAmount = "0" }},
+		{"unsupported batch", func(s *policy.Settings) { s.Multi.Tiers[0].Count = 4 }},
+		{"invalid bonus weight", func(s *policy.Settings) { s.Multi.Tiers[1].Weight = policy.ProbabilityTotal + 1 }},
+		{"invalid bonus amount", func(s *policy.Settings) { s.Multi.Tiers[1].BonusQuota = -1 }},
+		{"invalid daily cap", func(s *policy.Settings) { s.Multi.SiteDailyQuota = 0 }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			candidate, _ := policy.DefaultSettings()
@@ -246,6 +250,19 @@ func TestLuckyMigrationPreservesExistingAndAwardedData(t *testing.T) {
 			giveChances(t, db, user.Id, 1)
 			result, err := policy.Draw(db, user.Id, "migration-request-01", s.Version, time.Now(), false)
 			require.NoError(t, err)
+			if origin == "prefeature-main" {
+				// Recreate the last single-draw schema and snapshot before restarting.
+				require.NoError(t, db.Migrator().DropColumn(&policy.Settings{}, "multi_json"))
+				for _, column := range []string{"draw_count", "bonus_quota", "bonus_eligible", "items"} {
+					require.NoError(t, db.Migrator().DropColumn(&policy.Record{}, column))
+				}
+				legacy := s
+				legacy.Multi = nil
+				snapshot, err := common.Marshal(legacy)
+				require.NoError(t, err)
+				result.Record.Snapshot = string(snapshot)
+				require.NoError(t, db.Model(&result.Record).UpdateColumn("snapshot", string(snapshot)).Error)
+			}
 			for range 2 {
 				require.NoError(t, luckydraw.Migrate(db))
 			}
@@ -613,12 +630,203 @@ func TestLuckyHTTPAuthorityHistoryIsolationAndReplay(t *testing.T) {
 	}
 	response := request("POST", fmt.Sprintf("accounts/%d", user.Id), rootToken, []byte(`{"state":"active","reason":"review complete"}`))
 	assert.Contains(t, response.Body.String(), `"remaining_chances":2`)
+
+	giveChances(t, db, user.Id, 1)
+	s = luckySettings(t, db, func(s *policy.Settings) { s.Multi.Tiers[0].Weight = policy.ProbabilityTotal })
+	for _, count := range []int{-1, 0, 2, 4, 11, 2147483647} {
+		invalid := fmt.Sprintf(`{"request_key":"multi-invalid-0001","version":%d,"count":%d}`, s.Version, count)
+		assert.Equal(t, http.StatusBadRequest, request("POST", "draw", token, []byte(invalid)).Code)
+	}
+	batch := []byte(fmt.Sprintf(`{"request_key":"http-batch-00001","version":%d,"count":3,"expect_bonus":true}`, s.Version))
+	awarded = request("POST", "draw", token, batch)
+	require.NoError(t, common.Unmarshal(awarded.Body.Bytes(), &saved))
+	require.Equal(t, 3, saved.Data.Record.DrawCount)
+	require.Len(t, saved.Data.Record.Items, 3)
+	assert.Equal(t, s.Multi.Tiers[0].BonusQuota+300, saved.Data.Record.QuotaAwarded)
+	assert.Contains(t, request("POST", "draw", token, batch).Body.String(), `"replay":true`)
+	rejected := []byte(fmt.Sprintf(`{"request_key":"http-batch-00002","version":%d,"count":3}`, s.Version))
+	assert.Contains(t, request("POST", "draw", token, rejected).Body.String(), `"code":"lucky_draw_rejected"`)
+	assert.Contains(t, request("POST", "draw", token, []byte(`{"request_key":"http-batch-00001","count":5}`)).Body.String(), `"success":false`)
+	for _, r := range []*httptest.ResponseRecorder{awarded, request("GET", "result/http-batch-00001", token, nil), request("GET", "history", token, nil), request("GET", "site-history", adminToken, nil)} {
+		assert.Contains(t, r.Body.String(), `"draw_count":3`)
+		assert.Contains(t, r.Body.String(), `"items":[{"id":"recharge_2"`)
+		assert.NotContains(t, r.Body.String(), `"weight"`)
+	}
+	dashboard := request("GET", "dashboard", token, nil).Body.String()
+	assert.NotContains(t, dashboard, `"weight"`)
+	assert.Contains(t, dashboard, `"count":10`)
+	summary := request("GET", "summary", rootToken, nil).Body.String()
+	for _, part := range []string{`"batches":1`, `"eligible":1`, `"hits":1`, fmt.Sprintf(`"bonus_quota":%d`, s.Multi.Tiers[0].BonusQuota)} {
+		assert.Contains(t, summary, part)
+	}
 }
 
 func giveChances(t *testing.T, db *gorm.DB, userID int, count int64) {
 	t.Helper()
 	_, err := policy.AdjustChances(db, userID, 1, common.GetUUID(), count, "test correction")
 	require.NoError(t, err)
+}
+
+func TestLuckyMultiDrawReplayAndSeparateWalletLog(t *testing.T) {
+	db := openLuckyDB(t, true)
+	common.SQLitePath = filepath.ToSlash(filepath.Join(t.TempDir(), "logs.db"))
+	t.Setenv("LOG_SQL_DSN", "local")
+	require.NoError(t, model.InitLogDB())
+	logsDB, err := model.LOG_DB.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, logsDB.Close()) })
+	require.NoError(t, model.LOG_DB.AutoMigrate(&model.Log{}))
+	require.NoError(t, model.MigrateAuditLogs())
+	s := luckySettings(t, db, func(s *policy.Settings) {
+		payable(s)
+		s.Multi.Tiers[2].Weight = policy.ProbabilityTotal
+	})
+	user := luckyUser(t, db, common.RoleCommonUser)
+	giveChances(t, db, user.Id, 10)
+	req := policy.DrawRequest{Key: "multi-draw-key-01", Version: s.Version, Count: 10, ExpectBonus: true}
+	var results [2]*policy.Result
+	var errs [2]error
+	var group sync.WaitGroup
+	for i := range results {
+		group.Go(func() { results[i], errs[i] = model.UserLuckyDrawBatch(t.Context(), user.Id, req, false) })
+	}
+	group.Wait()
+	for _, err := range errs {
+		require.NoError(t, err)
+	}
+	assert.NotEqual(t, results[0].Replay, results[1].Replay)
+	assert.Equal(t, results[0].Record, results[1].Record)
+	record := results[0].Record
+	require.Len(t, record.Items, 10)
+	for _, item := range record.Items {
+		assert.Equal(t, 100, item.Quota)
+	}
+	bonus := s.Multi.Tiers[2].BonusQuota
+	assert.Equal(t, bonus, record.BonusQuota)
+	assert.Equal(t, 1000+bonus, record.QuotaAwarded)
+	var saved model.User
+	require.NoError(t, db.First(&saved, user.Id).Error)
+	assert.Equal(t, user.Quota+record.QuotaAwarded, saved.Quota)
+	var pool policy.Pool
+	require.NoError(t, db.First(&pool, 1).Error)
+	assert.EqualValues(t, 10, pool.TotalDraws)
+	assert.Equal(t, record.QuotaAwarded, pool.DailyQuota)
+	assert.Equal(t, record.QuotaAwarded, pool.TotalQuota)
+	var stock policy.Stock
+	require.NoError(t, db.First(&stock, "prize_id = ?", s.Prizes[1].ID).Error)
+	assert.EqualValues(t, 10, stock.Awarded)
+	logs, total, err := model.GetUserLogs(user.Id, model.LogFilter{Type: model.LogTypeSystem}, 0, 10)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, total)
+	require.Len(t, logs, 1)
+	assert.Equal(t, fmt.Sprintf("Lucky draw #%d (10 draws), base %s, bonus %s, %s credited to wallet", record.ID, logger.FormatQuota(1000), logger.FormatQuota(bonus), logger.FormatQuota(record.QuotaAwarded)), logs[0].Content)
+	for range 2 {
+		require.NoError(t, luckydraw.Migrate(db))
+	}
+	restored, err := policy.ResultFor(db, user.Id, req.Key)
+	require.NoError(t, err)
+	require.NotNil(t, restored)
+	assert.Equal(t, record, restored.Record)
+}
+
+func TestLuckyMultiDrawDailyCapsAndConcurrentSpend(t *testing.T) {
+	db := openLuckyDB(t, true)
+	s := luckySettings(t, db, func(s *policy.Settings) {
+		payable(s)
+		s.Timezone = "Asia/Shanghai"
+		s.Multi.UserDailyQuota, s.Multi.SiteDailyQuota = 100, 200
+		s.Multi.Tiers[0].Weight, s.Multi.Tiers[0].BonusQuota = policy.ProbabilityTotal, 100
+		s.Multi.Tiers[1].Weight = 0
+	})
+	first := luckyUser(t, db, common.RoleCommonUser)
+	second := luckyUser(t, db, common.RoleCommonUser)
+	third := luckyUser(t, db, common.RoleCommonUser)
+	for _, u := range []model.User{first, second, third} {
+		giveChances(t, db, u.Id, 11)
+	}
+	now := time.Date(2026, 12, 17, 15, 59, 59, 0, time.UTC)
+	req := policy.DrawRequest{Key: "limited-batch-001", Version: s.Version, Count: 3, ExpectBonus: true}
+	_, err := policy.DrawBatch(db, first.Id, req, now, false)
+	require.NoError(t, err)
+	dashboard, err := policy.Dashboard(db, first.Id, now)
+	require.NoError(t, err)
+	require.Len(t, dashboard.Options, 3)
+	assert.True(t, dashboard.Options[0].BonusLimited)
+	assert.Zero(t, dashboard.Options[0].BonusQuota)
+	assert.False(t, dashboard.Options[1].BonusLimited)
+	req.Key = "limited-batch-002"
+	_, err = policy.DrawBatch(db, first.Id, req, now, false)
+	require.ErrorIs(t, err, policy.ErrBonusChanged)
+	req.ExpectBonus = false
+	base, err := policy.DrawBatch(db, first.Id, req, now, false)
+	require.NoError(t, err)
+	assert.Equal(t, 300, base.Record.QuotaAwarded)
+	assert.False(t, base.Record.BonusEligible)
+	req.Count, req.Key = 5, "limited-batch-003"
+	base, err = policy.DrawBatch(db, first.Id, req, now, false)
+	require.NoError(t, err)
+	assert.Equal(t, 500, base.Record.QuotaAwarded)
+	req.Count, req.ExpectBonus = 3, true
+	var group sync.WaitGroup
+	var errs [2]error
+	for i, u := range []model.User{second, third} {
+		group.Go(func() { _, errs[i] = policy.DrawBatch(db, u.Id, req, now, false) })
+	}
+	group.Wait()
+	assert.ElementsMatch(t, []error{nil, policy.ErrBonusChanged}, errs[:])
+	for _, u := range []model.User{second, third} {
+		d, err := policy.Dashboard(db, u.Id, now)
+		require.NoError(t, err)
+		assert.True(t, d.Options[0].BonusLimited)
+		assert.Equal(t, d.Account.TotalDraws, d.Account.SpentChances)
+		assert.EqualValues(t, 11-d.Account.TotalDraws, d.Account.RemainingChances)
+	}
+	now = now.Add(time.Second)
+	giveChances(t, db, first.Id, 3)
+	for i := range errs {
+		group.Go(func() {
+			input := req
+			input.Key = fmt.Sprintf("next-day-batch-%02d", i)
+			_, errs[i] = policy.DrawBatch(db, first.Id, input, now, false)
+		})
+	}
+	group.Wait()
+	assert.ElementsMatch(t, []error{nil, policy.ErrAttempts}, errs[:])
+	dashboard, err = policy.Dashboard(db, first.Id, now)
+	require.NoError(t, err)
+	assert.EqualValues(t, 14, dashboard.Account.SpentChances)
+	assert.Equal(t, 1600, dashboard.Account.TotalQuota)
+}
+
+func TestLuckyMultiDrawRejectsUnpayableBatch(t *testing.T) {
+	db := openLuckyDB(t, true)
+	user := luckyUser(t, db, common.RoleCommonUser)
+	giveChances(t, db, user.Id, 5)
+	for _, tc := range []struct {
+		edit     func(*policy.Settings)
+		expected error
+	}{
+		{func(s *policy.Settings) { s.Multi.Enabled = false }, policy.ErrInvalid},
+		{func(s *policy.Settings) { s.Multi.Tiers[1].Enabled = false }, policy.ErrInvalid},
+		{func(s *policy.Settings) { s.Prizes[1].Stock = 4 }, policy.ErrStock},
+		{func(s *policy.Settings) { s.TotalBudgetQuota = 499 }, policy.ErrBudget},
+		{func(s *policy.Settings) { s.UserCapQuota = 499 }, policy.ErrCap},
+		{func(s *policy.Settings) { s.Prizes[1].Quota = common.MaxWalletQuota }, policy.ErrBudget},
+	} {
+		s := luckySettings(t, db, func(s *policy.Settings) {
+			payable(s)
+			s.Multi.Enabled, s.Multi.Tiers[1].Enabled = true, true
+			s.TotalBudgetQuota, s.UserCapQuota, s.Prizes[1].Stock = 0, 0, 0
+			tc.edit(s)
+		})
+		_, err := policy.DrawBatch(db, user.Id, policy.DrawRequest{Key: "multi-rejected-01", Count: 5, Version: s.Version}, time.Now(), false)
+		assert.ErrorIs(t, err, tc.expected)
+	}
+	d, err := policy.Dashboard(db, user.Id, time.Now())
+	require.NoError(t, err)
+	assert.Equal(t, 5, d.RemainingAttempts)
+	assert.Zero(t, d.Account.TotalQuota)
+	assert.Zero(t, d.Account.SpentChances)
 }
 
 func TestLuckyRechargeAccumulationSnapshotsAndRefunds(t *testing.T) {
