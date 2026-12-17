@@ -77,13 +77,36 @@ function Fixture() {
     </SettingsPageProvider>
   )
 }
-function renderPricing(data = settings) {
+function renderPricing(data = settings, retired = '') {
   const client = createAppQueryClient()
   client.setDefaultOptions({
     queries: { retry: false, gcTime: 0 },
     mutations: { retry: false },
   })
-  vi.spyOn(api, 'get').mockResolvedValue({ data: { success: true, data } })
+  vi.spyOn(api, 'get').mockImplementation(async (path) => {
+    if (path.endsWith('/key-counts')) {
+      return {
+        data: {
+          success: true,
+          data: retired ? { [retired]: { total: 8, enabled: 7 } } : {},
+        },
+      }
+    }
+    if (path.includes('/group-display/')) {
+      return {
+        data: {
+          success: true,
+          data: {
+            revision: 17,
+            groups: {},
+            categories: [],
+            log_colors: retired ? { [retired]: '#1a9900' } : {},
+          },
+        },
+      }
+    }
+    return { data: { success: true, data } }
+  })
   const put = vi.spyOn(api, 'put').mockImplementation(async (_path, update) => {
     const payload = update as PricingUpdate
     return {
@@ -385,6 +408,229 @@ it('keeps an unconfigured group offer editable without recreating its base price
   })
   expect(update.promotions.groups).toEqual([
     { group: 'retired', promotion: { ...rule, enabled: false } },
+  ])
+  client.clear()
+})
+
+it.each([true, false])(
+  'lets a new row reuse an old name when the offer is enabled = %s',
+  async (enabled) => {
+    const user = userEvent.setup()
+    const name = '【GPT】Pro速享'
+    const { client, put } = renderPricing(
+      {
+        ...settings,
+        promotions: {
+          revision: 1,
+          groups: [
+            { group: name, promotion: { ...rule, enabled } },
+            { group: 'vip', promotion: rule },
+          ],
+        },
+      },
+      name
+    )
+    await user.click(await screen.findByRole('button', { name: 'Add group' }))
+    const input = screen.getByDisplayValue('group_1')
+    await user.clear(input)
+    await user.type(input, name)
+    await user.tab()
+    const dialog = within(await screen.findByRole('alertdialog'))
+    expect(dialog.getByText(/8 linked API keys.*7 enabled/)).toBeVisible()
+    const keep = dialog.getByRole('checkbox', {
+      name: 'Reuse the saved discount, appearance and log color',
+    })
+    expect(keep).not.toBeChecked()
+    if (enabled) await user.click(keep)
+    await user.click(dialog.getByRole('button', { name: 'Add group' }))
+    expect(screen.getByDisplayValue(name)).toBeVisible()
+    expect(screen.queryByText('Group no longer configured')).toBeNull()
+    await user.click(
+      screen.getByRole('button', { name: 'Save group settings' })
+    )
+    await waitFor(() => expect(put).toHaveBeenCalledOnce())
+    const update = put.mock.calls[0][1] as PricingUpdate
+    expect(update.renames).toEqual({})
+    expect(JSON.parse(update.options.GroupRatio)[name]).toBe(1)
+    expect(JSON.parse(update.options.UserUsableGroups)).not.toHaveProperty(name)
+    expect(update.promotions.groups).toEqual(
+      enabled
+        ? [
+            { group: name, promotion: rule },
+            { group: 'vip', promotion: rule },
+          ]
+        : [{ group: 'vip', promotion: rule }]
+    )
+    expect(update.display_cleanup).toEqual(
+      enabled ? undefined : { revision: 17, groups: [name] }
+    )
+    client.clear()
+  }
+)
+
+it('requires an explicit base ratio to restore a group with an old discount', async () => {
+  const user = userEvent.setup()
+  const { client, put } = renderPricing(
+    {
+      ...settings,
+      promotions: {
+        revision: 1,
+        groups: [{ group: 'retired', promotion: rule }],
+      },
+    },
+    'retired'
+  )
+  await user.click(await screen.findByRole('button', { name: 'Restore group' }))
+  const dialog = within(screen.getByRole('alertdialog'))
+  const restore = dialog.getByRole('button', { name: 'Restore group' })
+  expect(restore).toBeDisabled()
+  const ratio = dialog.getByRole('spinbutton', { name: 'Base multiplier' })
+  fireEvent.change(ratio, { target: { value: '-1' } })
+  expect(restore).toBeDisabled()
+  fireEvent.change(ratio, { target: { value: '0.42' } })
+  await user.click(restore)
+  expect(screen.getByDisplayValue('retired')).toBeVisible()
+  expect(put).not.toHaveBeenCalled()
+  await user.click(screen.getByRole('button', { name: 'Save group settings' }))
+  await waitFor(() => expect(put).toHaveBeenCalledOnce())
+  const update = put.mock.calls[0][1] as PricingUpdate
+  expect(JSON.parse(update.options.GroupRatio).retired).toBe(0.42)
+  expect(JSON.parse(update.options.UserUsableGroups)).not.toHaveProperty(
+    'retired'
+  )
+  expect(update.promotions.groups).toEqual([
+    { group: 'retired', promotion: rule },
+  ])
+  expect(update.display_cleanup).toBeUndefined()
+  client.clear()
+})
+
+it('allows cancelling and then clearing a leftover log color without creating a group', async () => {
+  const user = userEvent.setup()
+  const { client, put } = renderPricing(settings, 'retired')
+  await user.click(
+    await screen.findByRole('button', { name: 'Delete permanently' })
+  )
+  await user.keyboard('{Escape}')
+  expect(screen.getByText('retired')).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Delete permanently' }))
+  await user.click(
+    within(screen.getByRole('alertdialog')).getByRole('button', {
+      name: 'Delete permanently',
+    })
+  )
+  expect(screen.queryByText('retired')).toBeNull()
+  await user.click(screen.getByRole('button', { name: 'Save group settings' }))
+  await waitFor(() => expect(put).toHaveBeenCalledOnce())
+  const update = put.mock.calls[0][1] as PricingUpdate
+  expect(update.options.GroupRatio).toBe(settings.options.GroupRatio)
+  expect(update.display_cleanup).toEqual({ revision: 17, groups: ['retired'] })
+  client.clear()
+})
+
+it.each([true, false])(
+  'deletes a pricing row with related cleanup = %s',
+  async (cleanup) => {
+    const user = userEvent.setup()
+    const { client, put } = renderPricing(
+      {
+        ...settings,
+        promotions: {
+          revision: 1,
+          groups: [{ group: 'public', promotion: rule }],
+        },
+      },
+      'public'
+    )
+    const row = (
+      await screen.findByRole('button', { name: 'Public discount for public' })
+    ).closest('tr')
+    if (!row) throw new Error('Expected a pricing row for public')
+    await user.click(within(row).getByRole('button', { name: 'Delete' }))
+    const dialog = within(screen.getByRole('alertdialog'))
+    expect(dialog.getByText(/8 linked API keys.*7 enabled/)).toBeVisible()
+    const clear = dialog.getByRole('checkbox', {
+      name: 'Also remove the public discount, appearance and log color',
+    })
+    expect(clear).toBeChecked()
+    if (!cleanup) await user.click(clear)
+    await user.click(dialog.getByRole('button', { name: 'Delete group' }))
+    expect(Boolean(screen.queryByText('Group no longer configured'))).toBe(
+      !cleanup
+    )
+    await user.click(
+      screen.getByRole('button', { name: 'Save group settings' })
+    )
+    await waitFor(() => expect(put).toHaveBeenCalledOnce())
+    const update = put.mock.calls[0][1] as PricingUpdate
+    expect(JSON.parse(update.options.GroupRatio)).toEqual({ vip: 0.5 })
+    expect(update.promotions.groups).toEqual(
+      cleanup ? [] : [{ group: 'public', promotion: rule }]
+    )
+    expect(update.display_cleanup).toEqual(
+      cleanup ? { revision: 17, groups: ['public'] } : undefined
+    )
+    client.clear()
+  }
+)
+
+it('keeps a fresh discount when deleting and rebuilding before a failed save and retry', async () => {
+  const user = userEvent.setup()
+  const { client, put } = renderPricing(
+    {
+      ...settings,
+      promotions: {
+        revision: 1,
+        groups: [{ group: 'public', promotion: rule }],
+      },
+    },
+    'public'
+  )
+  const row = (
+    await screen.findByRole('button', { name: 'Public discount for public' })
+  ).closest('tr')
+  if (!row) throw new Error('Expected a pricing row for public')
+  await user.click(within(row).getByRole('button', { name: 'Delete' }))
+  await user.click(
+    within(screen.getByRole('alertdialog')).getByRole('button', {
+      name: 'Delete group',
+    })
+  )
+  await user.click(screen.getByRole('button', { name: 'Add group' }))
+  await user.click(
+    screen.getByRole('button', { name: 'Public discount for group_1' })
+  )
+  await user.click(
+    screen.getByRole('switch', { name: 'Enable public discount' })
+  )
+  fireEvent.change(
+    screen.getByRole('spinbutton', { name: 'Discounted multiplier' }),
+    { target: { value: '0.13' } }
+  )
+  const input = screen.getByDisplayValue('group_1')
+  await user.clear(input)
+  await user.type(input, 'public')
+  await user.tab()
+  const dialog = within(screen.getByRole('alertdialog'))
+  expect(dialog.getByText(/8 linked API keys.*7 enabled/)).toBeVisible()
+  expect(dialog.queryByRole('checkbox')).toBeNull()
+  await user.click(dialog.getByRole('button', { name: 'Add group' }))
+  put.mockResolvedValueOnce({
+    data: { success: false, message: 'Save failed.' },
+  })
+  await user.click(screen.getByRole('button', { name: 'Save group settings' }))
+  await waitFor(() => expect(put).toHaveBeenCalledOnce())
+  await user.click(
+    await screen.findByRole('button', { name: 'Save group settings' })
+  )
+  await waitFor(() => expect(put).toHaveBeenCalledTimes(2))
+  const update = put.mock.calls[1][1] as PricingUpdate
+  expect(update).toEqual(put.mock.calls[0][1])
+  expect(JSON.parse(update.options.GroupRatio)).toEqual({ vip: 0.5, public: 1 })
+  expect(JSON.parse(update.options.UserUsableGroups)).toEqual({ vip: 'VIP' })
+  expect(update.display_cleanup).toEqual({ revision: 17, groups: ['public'] })
+  expect(update.promotions.groups).toMatchObject([
+    { group: 'public', promotion: { enabled: true, ratio: 0.13 } },
   ])
   client.clear()
 })
@@ -905,7 +1151,14 @@ it('blocks editing while loading and offers retry after a settings load failure'
           reject = fail
         })
     )
-    .mockResolvedValue({ data: { success: true, data: settings } })
+    .mockImplementation(async (path) => ({
+      data: {
+        success: true,
+        data: path.includes('/group-display/')
+          ? { revision: 0, groups: {}, categories: [] }
+          : settings,
+      },
+    }))
   render(
     <QueryClientProvider client={client}>
       <Fixture />

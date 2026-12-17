@@ -28,14 +28,7 @@ import {
   Trash2,
 } from 'lucide-react'
 import { Reorder } from 'motion/react'
-import {
-  useState,
-  useMemo,
-  useEffect,
-  useCallback,
-  memo,
-  type ReactNode,
-} from 'react'
+import { useState, useMemo, useCallback, memo, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { z } from 'zod'
 
@@ -101,7 +94,13 @@ export type GroupPricingRowExtension = {
   description: ReactNode
   renderCell: (group: string, baseRatio: number) => ReactNode
   renderDetails: (group: string, baseRatio: number) => ReactNode
-  renderFooter?: (configuredGroups: string[]) => ReactNode
+  renderFooter?: (
+    configuredGroups: string[],
+    restore: (name: string, ratio: string) => void
+  ) => ReactNode
+  reservedNames?: ReadonlySet<string>
+  onRemove?: (name: string, remove: () => void) => void
+  onReuse?: (original: string, name: string, apply: () => void) => boolean
   reveal?: { group: string }
 }
 
@@ -533,35 +532,29 @@ function GroupPricingTable({
   rowExtension,
 }: GroupPricingTableProps) {
   const { t } = useTranslation()
-  const [search, setSearch] = useState('')
   const reveal = rowExtension?.reveal
-  useEffect(() => {
-    if (reveal) setSearch('')
-  }, [reveal])
-  const [rows, setRows] = useState<GroupPricingRow[]>(() =>
-    buildGroupPricingRows(
-      groupRatio,
-      userUsableGroups,
-      topupGroupRatio,
-      groupDisplayOrder
-    )
+  const [filter, setFilter] = useState({ text: '', reveal })
+  const search = filter.reveal === reveal ? filter.text : ''
+  const setSearch = (text: string) => setFilter({ text, reveal })
+  const incomingRows = useMemo(
+    () =>
+      buildGroupPricingRows(
+        groupRatio,
+        userUsableGroups,
+        topupGroupRatio,
+        groupDisplayOrder
+      ),
+    [groupRatio, userUsableGroups, topupGroupRatio, groupDisplayOrder]
   )
-
-  useEffect(() => {
-    const incomingRows = buildGroupPricingRows(
-      groupRatio,
-      userUsableGroups,
-      topupGroupRatio,
-      groupDisplayOrder
-    )
-    const incomingSignature = groupPricingSignature(incomingRows)
-    setRows((currentRows) => {
-      if (groupPricingSignature(currentRows) === incomingSignature) {
-        return currentRows
-      }
-      return incomingRows
-    })
-  }, [groupRatio, userUsableGroups, topupGroupRatio, groupDisplayOrder])
+  const [previousRows, setPreviousRows] = useState(incomingRows)
+  const [rows, setRows] = useState(incomingRows)
+  if (previousRows !== incomingRows) {
+    setPreviousRows(incomingRows)
+    // Keep draft row IDs and input focus when the form echoes our edits.
+    if (groupPricingSignature(rows) !== groupPricingSignature(incomingRows)) {
+      setRows(incomingRows)
+    }
+  }
 
   const emitRows = useCallback(
     (nextRows: GroupPricingRow[]) => {
@@ -596,28 +589,33 @@ function GroupPricingTable({
     [emitRows, rows, onRename]
   )
 
-  const addRow = useCallback(() => {
+  const addRow = (name: string, ratio: string, selectable = false) => {
     setSearch('')
-    const existingNames = new Set(rows.map((row) => row.name))
-    let index = 1
-    let name = `group_${index}`
-    while (existingNames.has(name)) {
-      index += 1
-      name = `group_${index}`
-    }
     emitRows([
       ...rows,
       {
         _id: createGroupPricingId(),
         originalName: name,
         name,
-        ratio: '1',
+        ratio,
         topupRatio: '',
-        selectable: true,
+        selectable,
         description: '',
       },
     ])
-  }, [emitRows, rows])
+  }
+
+  const addNewRow = () => {
+    const existingNames = new Set(rows.map((row) => row.name))
+    let index = 1
+    while (
+      existingNames.has(`group_${index}`) ||
+      rowExtension?.reservedNames?.has(`group_${index}`)
+    ) {
+      index += 1
+    }
+    addRow(`group_${index}`, '1', true)
+  }
 
   const moveRow = useCallback(
     (id: string, direction: -1 | 1) => {
@@ -634,12 +632,11 @@ function GroupPricingTable({
     [emitRows, rows]
   )
 
-  const removeRow = useCallback(
-    (id: string) => {
-      emitRows(rows.filter((row) => row._id !== id))
-    },
-    [emitRows, rows]
-  )
+  const removeRow = (row: GroupPricingRow) => {
+    const remove = () => emitRows(rows.filter((item) => item._id !== row._id))
+    if (rowExtension?.onRemove) rowExtension.onRemove(row.originalName, remove)
+    else remove()
+  }
 
   const duplicateNames = useMemo(() => {
     const counts = new Map<string, number>()
@@ -673,7 +670,7 @@ function GroupPricingTable({
               )}
             </CardDescription>
           </div>
-          <Button onClick={addRow} size='sm' className='sm:self-start'>
+          <Button onClick={addNewRow} size='sm' className='sm:self-start'>
             <Plus className='mr-2 h-4 w-4' />
             {t('Add group')}
           </Button>
@@ -796,23 +793,42 @@ function GroupPricingTable({
                     onBlur={() => {
                       if (!onRename) return
                       const name = row.name.trim()
-                      const accepted =
+                      const commitName = (
+                        next: string,
+                        selectable = row.selectable
+                      ) => {
+                        emitRows(
+                          rows.map((item) =>
+                            item._id === row._id
+                              ? {
+                                  ...item,
+                                  name: next,
+                                  originalName: next,
+                                  selectable,
+                                }
+                              : item
+                          )
+                        )
+                      }
+                      if (
                         name &&
                         !duplicateNames.includes(name) &&
-                        onRename(row.originalName, name)
-                      emitRows(
-                        rows.map((item) =>
-                          item._id === row._id
-                            ? {
-                                ...item,
-                                name: accepted ? name : row.originalName,
-                                originalName: accepted
-                                  ? name
-                                  : row.originalName,
-                              }
-                            : item
-                        )
-                      )
+                        name !== row.originalName
+                      ) {
+                        if (
+                          rowExtension?.onReuse?.(row.originalName, name, () =>
+                            commitName(name, false)
+                          )
+                        ) {
+                          commitName(row.originalName)
+                          return
+                        }
+                        if (onRename(row.originalName, name)) {
+                          commitName(name)
+                          return
+                        }
+                      }
+                      commitName(row.originalName)
                     }}
                     aria-invalid={duplicateNames.includes(row.name.trim())}
                   />
@@ -922,7 +938,7 @@ function GroupPricingTable({
                     <Button
                       variant='ghost'
                       size='sm'
-                      onClick={() => removeRow(row._id)}
+                      onClick={() => removeRow(row)}
                       aria-label={t('Delete')}
                     >
                       <Trash2 className='h-4 w-4' />
@@ -932,7 +948,10 @@ function GroupPricingTable({
               },
             ]}
           />
-          {rowExtension?.renderFooter?.(rows.map((row) => row.originalName))}
+          {rowExtension?.renderFooter?.(
+            rows.map((row) => row.originalName),
+            addRow
+          )}
 
           {duplicateNames.length > 0 && (
             <p className='text-destructive text-sm'>
@@ -1289,21 +1308,21 @@ function GroupOverrideRules({
         </div>
       </Dialog>
 
-      <GroupOverrideDialog
-        open={overrideDialogOpen}
-        onOpenChange={setOverrideDialogOpen}
-        onSave={handleOverrideSave}
-        editData={overrideEditData}
-        userGroup={overrideUserGroup}
-        groupOptions={registryNames}
-        baseRatioByName={baseRatioByName}
-      />
+      {overrideDialogOpen && (
+        <GroupOverrideDialog
+          onOpenChange={setOverrideDialogOpen}
+          onSave={handleOverrideSave}
+          editData={overrideEditData}
+          userGroup={overrideUserGroup}
+          groupOptions={registryNames}
+          baseRatioByName={baseRatioByName}
+        />
+      )}
     </Card>
   )
 }
 
 type GroupOverrideDialogProps = {
-  open: boolean
   onOpenChange: (open: boolean) => void
   onSave: (targetGroup: string, ratio: number, oldTargetGroup?: string) => void
   editData: GroupOverride | null
@@ -1313,7 +1332,6 @@ type GroupOverrideDialogProps = {
 }
 
 function GroupOverrideDialog({
-  open,
   onOpenChange,
   onSave,
   editData,
@@ -1322,19 +1340,8 @@ function GroupOverrideDialog({
   baseRatioByName,
 }: GroupOverrideDialogProps) {
   const { t } = useTranslation()
-  const [targetGroup, setTargetGroup] = useState<string | null>(null)
-  const [ratio, setRatio] = useState('')
-
-  useEffect(() => {
-    if (!open) {
-      setTargetGroup(null)
-      setRatio('')
-      return
-    }
-
-    setTargetGroup(editData?.targetGroup ?? null)
-    setRatio(editData ? String(editData.ratio) : '')
-  }, [editData, open])
+  const [targetGroup, setTargetGroup] = useState(editData?.targetGroup ?? null)
+  const [ratio, setRatio] = useState(editData ? String(editData.ratio) : '')
 
   const baseRatio = targetGroup ? baseRatioByName.get(targetGroup) : undefined
 
@@ -1344,13 +1351,11 @@ function GroupOverrideDialog({
     if (Number.isNaN(parsedRatio)) return
 
     onSave(targetGroup, parsedRatio, editData?.targetGroup)
-    setTargetGroup(null)
-    setRatio('')
   }
 
   return (
     <Dialog
-      open={open}
+      open
       onOpenChange={onOpenChange}
       title={editData ? t('Edit ratio override') : t('Add ratio override')}
       description={

@@ -214,10 +214,19 @@ func Save(db *gorm.DB, s Settings) (Settings, error) {
 	return write(db, s, raw)
 }
 
-// Rename runs inside the pricing transaction, preserving every presentation
-// field while invalidating any appearance editor loaded before the rename.
+type Cleanup struct {
+	Revision int64    `json:"revision"`
+	Groups   []string `json:"groups"`
+}
+
 func Rename(tx *gorm.DB, renames map[string]string) error {
-	if len(renames) == 0 {
+	return ApplyPricingChanges(tx, renames, nil)
+}
+
+// ApplyPricingChanges runs inside the pricing transaction. A cleanup must
+// match the version the administrator reviewed, even for a reused name.
+func ApplyPricingChanges(tx *gorm.DB, renames map[string]string, cleanup *Cleanup) error {
+	if len(renames) == 0 && cleanup == nil {
 		return nil
 	}
 	s, raw, err := Read(tx)
@@ -225,6 +234,18 @@ func Rename(tx *gorm.DB, renames map[string]string) error {
 		return err
 	}
 	changed := false
+	if cleanup != nil {
+		if cleanup.Revision != s.Revision {
+			return ErrConflict
+		}
+		for _, name := range cleanup.Groups {
+			_, hasGroup := s.Groups[name]
+			_, hasColor := s.LogColors[name]
+			changed = changed || hasGroup || hasColor
+			delete(s.Groups, name)
+			delete(s.LogColors, name)
+		}
+	}
 	for old, name := range renames {
 		if appearance, exists := s.Groups[old]; exists {
 			if _, collision := s.Groups[name]; collision {

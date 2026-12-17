@@ -41,6 +41,16 @@ export type PricingUpdate = {
   baseline: Record<string, string>
   promotions: PromotionForm
   renames: Record<string, string>
+  display_cleanup?: { revision: number; groups: string[] }
+}
+export type KeyCount = { total: number; enabled: number }
+export async function getGroupKeyCounts(): Promise<Record<string, KeyCount>> {
+  const response = await api.get<{
+    success: boolean
+    message: string
+    data: Record<string, KeyCount>
+  }>('/api/extensions/group-pricing/admin/key-counts')
+  return requireServerSuccess(response.data).data
 }
 type Envelope = { success: boolean; message: string; data: PricingSnapshot }
 const endpoint = '/api/extensions/group-pricing/admin/settings'

@@ -173,6 +173,58 @@ func TestGroupAppearanceDatabaseMatrix(t *testing.T) {
 			reloaded, _, err = groupdisplay.Read(db)
 			require.NoError(t, err)
 			assert.Empty(t, reloaded.LogColors)
+
+			reloaded.LogColors = map[string]string{"gpt": "#2563eb", "retired": "#1a9900", "hidden": "#008080"}
+			reloaded, err = groupdisplay.Save(db, reloaded)
+			require.NoError(t, err)
+			pricing, err = grouppricing.Read(db)
+			require.NoError(t, err)
+			remove := grouppricing.Update{Snapshot: pricing, Baseline: maps.Clone(pricing.Options), DisplayCleanup: &groupdisplay.Cleanup{Revision: reloaded.Revision - 1, Groups: []string{"gpt", "retired"}}}
+			remove.Options = maps.Clone(pricing.Options)
+			remove.Options["GroupRatio"] = `{"retired":0.45}`
+			remove.Options["GroupDisplayOrder"] = `["retired"]`
+			remove.Options["UserUsableGroups"] = "{}"
+			_, err = grouppricing.Save(db, remove)
+			assert.ErrorIs(t, err, groupdisplay.ErrConflict)
+			unchanged, err := grouppricing.Read(db)
+			require.NoError(t, err)
+			assert.Equal(t, pricing, unchanged)
+			remove.DisplayCleanup.Revision = reloaded.Revision
+			_, err = grouppricing.Save(db, remove)
+			require.NoError(t, err)
+			cleaned, _, err := groupdisplay.Read(db)
+			require.NoError(t, err)
+			assert.Equal(t, reloaded.Revision+1, cleaned.Revision)
+			assert.Equal(t, map[string]groupdisplay.Appearance{"hidden": reloaded.Groups["hidden"]}, cleaned.Groups)
+			assert.Equal(t, map[string]string{"hidden": "#008080"}, cleaned.LogColors)
+			assert.Equal(t, reloaded.Categories, cleaned.Categories)
+			_, err = groupdisplay.Save(db, reloaded)
+			assert.ErrorIs(t, err, groupdisplay.ErrConflict)
+			_, err = grouppricing.Save(db, remove)
+			assert.ErrorIs(t, err, grouppricing.ErrConflict)
+		})
+	}
+}
+
+func TestGroupKeyCountsDatabaseMatrix(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			db := displayTestDB(t, dialect)
+			require.NoError(t, db.Migrator().DropTable(&model.Token{}))
+			require.NoError(t, db.AutoMigrate(&model.Token{}))
+			const name = "【GPT】Pro速享"
+			keys := []model.Token{
+				{Key: "one", Group: name, Status: common.TokenStatusEnabled},
+				{Key: "two", Group: name, Status: common.TokenStatusDisabled},
+				{Key: "three", Group: name, Status: common.TokenStatusEnabled},
+				{Key: "four", Group: "other", Status: common.TokenStatusEnabled},
+				{Key: "five", Group: "", Status: common.TokenStatusEnabled},
+			}
+			require.NoError(t, db.Create(&keys).Error)
+			require.NoError(t, db.Delete(&keys[2]).Error)
+			counts, err := grouppricing.KeyCounts(db)
+			require.NoError(t, err)
+			assert.Equal(t, map[string]grouppricing.KeyCount{name: {Total: 2, Enabled: 1}, "other": {Total: 1, Enabled: 1}}, counts)
 		})
 	}
 }

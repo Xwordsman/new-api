@@ -26,8 +26,10 @@ import { z } from 'zod'
 
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
+import { Button } from '@/components/ui/button'
 import { Form } from '@/components/ui/form'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { getGroupDisplay } from '@/extensions/group-display/api'
 import { LogColorWorkspace } from '@/extensions/group-display/log-color-workspace'
 import { GroupDisplayWorkspace } from '@/extensions/group-display/workspace'
 import {
@@ -36,7 +38,14 @@ import {
 } from '@/features/system-settings/models/group-ratio-form'
 import { orderGroupNames } from '@/lib/group-order'
 
-import { getGroupPricing, saveGroupPricing, type PricingSnapshot } from './api'
+import {
+  getGroupKeyCounts,
+  getGroupPricing,
+  saveGroupPricing,
+  type PricingSnapshot,
+  type PricingUpdate,
+} from './api'
+import { GroupActionDialog, type GroupAction } from './group-action-dialog'
 import { PromotionFields } from './promotion-fields'
 import { PromotionToggle } from './promotion-toggle'
 import { promotionsSchema, type PromotionForm } from './schema'
@@ -172,6 +181,17 @@ function PricingEditor(props: {
   const client = useQueryClient()
   const [baseline, setBaseline] = useState(props.initial)
   const [renames, setRenames] = useState<Record<string, string>>({})
+  const [action, setAction] = useState<GroupAction>()
+  const [cleanup, setCleanup] = useState<PricingUpdate['display_cleanup']>()
+  const counts = useQuery({
+    queryKey: ['group-pricing', 'key-counts'],
+    queryFn: getGroupKeyCounts,
+  })
+  const display = useQuery({
+    queryKey: ['group-display'],
+    queryFn: getGroupDisplay,
+    refetchOnWindowFocus: false,
+  })
   const [expanded, setExpanded] = useState<string | null>(null)
   const [reveal, setReveal] = useState<{ group: string }>()
   const [section, setSection] = useState('pricing')
@@ -233,6 +253,7 @@ function PricingEditor(props: {
       setBaseline(snapshot)
       offers.reset(promotionValues(snapshot))
       setRenames({})
+      setCleanup(undefined)
       setExpanded((current) =>
         snapshot.promotions.groups.some((entry) => entry.group === current)
           ? current
@@ -253,28 +274,58 @@ function PricingEditor(props: {
           'group-display',
         ].map((key) => client.invalidateQueries({ queryKey: [key] }))
       )
-      if (Object.keys(renames).length > 0) {
+      if (cleanup || Object.keys(renames).length > 0) {
         await client.invalidateQueries({ queryKey: ['logs', 'common'] })
       }
       toast.success(t('Group settings saved'))
     },
   })
-  const onRename = (original: string, name: string) => {
+  if (display.isPending || counts.isPending) return <LoadingState />
+  if (!display.data || !counts.data) {
+    return (
+      <ErrorState
+        onRetry={() => {
+          if (!display.data) void display.refetch()
+          if (!counts.data) void counts.refetch()
+        }}
+      />
+    )
+  }
+  const displayRevision = display.data.revision
+  const displayNames = new Set([
+    ...Object.keys(display.data.groups),
+    ...Object.keys(display.data.log_colors ?? {}),
+  ])
+  displayNames.delete('auto')
+  for (const name of cleanup?.groups ?? []) displayNames.delete(name)
+  const savedSettings = new Set([
+    ...displayNames,
+    ...groups.filter((entry) => entry.promotion).map((entry) => entry.group),
+  ])
+  const reservedNames = new Set([
+    ...savedSettings,
+    ...Object.keys(counts.data),
+    ...routingGroups,
+  ])
+  const onRename = (
+    original: string,
+    name: string,
+    reuse?: 'saved' | 'fresh'
+  ) => {
     const root =
       Object.entries(renames).find(
         ([, current]) => current === original
       )?.[0] ?? original
-    const previous = renames[root] ?? original
+    const previous = Object.hasOwn(renames, root) ? renames[root] : original
     if (previous === name) return true
     const savedBases = JSON.parse(baseline.options.GroupRatio) as Record<
       string,
       number
     >
     if (
-      (name !== root && Object.hasOwn(savedBases, name)) ||
-      offers
-        .getValues('groups')
-        .some((group) => group.group === name && group.promotion)
+      !reuse &&
+      name !== root &&
+      (Object.hasOwn(savedBases, name) || savedSettings.has(name))
     ) {
       toast.error(
         t('The target group already has settings. Choose another name.')
@@ -302,13 +353,16 @@ function PricingEditor(props: {
       'groups',
       offers
         .getValues('groups')
+        .filter(
+          (entry) => entry.group !== (reuse === 'saved' ? previous : name)
+        )
         .map((group) =>
           group.group === previous ? { ...group, group: name } : group
         ),
       { shouldDirty: true }
     )
     setExpanded((current) => (current === previous ? name : current))
-    if (Object.hasOwn(savedBases, root)) {
+    if (Object.hasOwn(savedBases, root) && !cleanup?.groups.includes(root)) {
       setRenames((current) => {
         const next = { ...current }
         if (name === root) delete next[root]
@@ -317,6 +371,39 @@ function PricingEditor(props: {
       })
     }
     return true
+  }
+  const confirmAction = (clear: boolean, ratio: string) => {
+    if (!action) return
+    setAction(undefined)
+    const name = action.name
+    if (action.kind === 'reuse') {
+      const reuse = !clear && savedSettings.has(name) ? 'saved' : 'fresh'
+      if (!onRename(action.original, name, reuse)) return
+      action.apply()
+    }
+    if (action.kind === 'restore') {
+      action.restore(name, ratio)
+      setReveal({ group: name })
+    }
+    if (action.kind === 'delete') {
+      if (action.current !== name && !onRename(action.current, name)) return
+      action.remove()
+    }
+    if (!clear) return
+    if (action.kind !== 'reuse') {
+      offers.setValue(
+        'groups',
+        offers.getValues('groups').filter((entry) => entry.group !== name),
+        { shouldDirty: true }
+      )
+      setExpanded((current) => (current === name ? null : current))
+    }
+    if (displayNames.has(name)) {
+      setCleanup({
+        revision: cleanup?.revision ?? displayRevision,
+        groups: [...(cleanup?.groups ?? []), name],
+      })
+    }
   }
   const renderToggle = (name: string, baseRatio?: number) => (
     <PromotionToggle
@@ -389,6 +476,35 @@ function PricingEditor(props: {
           isSaving={save.isPending}
           onRename={onRename}
           rowExtension={{
+            reservedNames,
+            onRemove: (current, remove) => {
+              if (save.isPending) return
+              const name =
+                Object.entries(renames).find(
+                  ([, value]) => value === current
+                )?.[0] ?? current
+              setAction({ kind: 'delete', name, current, remove })
+            },
+            onReuse: (original, name, apply) => {
+              if (
+                !reservedNames.has(name) ||
+                routingGroups.includes(original) ||
+                Object.values(renames).includes(original)
+              ) {
+                return false
+              }
+              if (save.isPending) return true
+              if (Object.hasOwn(renames, name)) {
+                toast.error(
+                  t(
+                    'The target group already has settings. Choose another name.'
+                  )
+                )
+                return true
+              }
+              setAction({ kind: 'reuse', name, original, apply })
+              return true
+            },
             header: t('Public discount'),
             description: (
               <div className='text-muted-foreground space-y-1 text-sm'>
@@ -407,15 +523,16 @@ function PricingEditor(props: {
             renderCell: renderToggle,
             renderDetails,
             reveal,
-            renderFooter: (configuredGroups) => {
+            renderFooter: (configuredGroups, restore) => {
               const configured = new Set(configuredGroups)
-              const orphaned = groups.filter(
-                (group) => group.promotion && !configured.has(group.group)
+              const orphaned = [...savedSettings].filter(
+                (group) =>
+                  !configured.has(group) && !Object.hasOwn(renames, group)
               )
               if (!orphaned.length) return null
               return (
                 <div className='divide-y rounded-md border'>
-                  {orphaned.map(({ group }) => (
+                  {orphaned.map((group) => (
                     <div key={group}>
                       <div className='flex flex-wrap items-center justify-between gap-3 p-3'>
                         <div className='min-w-0 space-y-1'>
@@ -424,7 +541,36 @@ function PricingEditor(props: {
                             {t('Group no longer configured')}
                           </p>
                         </div>
-                        {renderToggle(group)}
+                        <div className='flex flex-wrap items-center gap-2'>
+                          {entries.get(group)?.promotion && renderToggle(group)}
+                          <Button
+                            type='button'
+                            variant='outline'
+                            size='sm'
+                            disabled={save.isPending}
+                            onClick={() =>
+                              setAction({
+                                kind: 'restore',
+                                name: group,
+                                restore,
+                              })
+                            }
+                          >
+                            {t('Restore group')}
+                          </Button>
+                          <Button
+                            type='button'
+                            variant='ghost'
+                            size='sm'
+                            className='text-destructive'
+                            disabled={save.isPending}
+                            onClick={() =>
+                              setAction({ kind: 'purge', name: group })
+                            }
+                          >
+                            {t('Delete permanently')}
+                          </Button>
+                        </div>
                       </div>
                       {expanded === group && (
                         <div className='bg-muted/20 border-t p-5'>
@@ -438,6 +584,7 @@ function PricingEditor(props: {
             },
           }}
           onSave={async (values) => {
+            if (action) return
             await offers.handleSubmit(
               async (promotions) => {
                 const options: Record<string, string> = { ...baseline.options }
@@ -453,6 +600,7 @@ function PricingEditor(props: {
                     options,
                     baseline: baseline.options,
                     renames,
+                    display_cleanup: cleanup,
                     promotions: {
                       ...promotions,
                       groups: promotions.groups.filter(
@@ -473,6 +621,18 @@ function PricingEditor(props: {
             )()
           }}
         />
+        {action && (
+          <GroupActionDialog
+            action={action}
+            counts={counts.data[action.name]}
+            hasSettings={
+              savedSettings.has(action.name) ||
+              (action.kind === 'delete' && savedSettings.has(action.current))
+            }
+            onCancel={() => setAction(undefined)}
+            onConfirm={confirmAction}
+          />
+        )}
       </TabsContent>
       <TabsContent value='appearance' keepMounted>
         {appearanceOpened && (

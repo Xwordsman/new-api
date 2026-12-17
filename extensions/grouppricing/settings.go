@@ -44,8 +44,9 @@ type Snapshot struct {
 }
 type Update struct {
 	Snapshot
-	Baseline map[string]string `json:"baseline"`
-	Renames  map[string]string `json:"renames"`
+	Baseline       map[string]string     `json:"baseline"`
+	Renames        map[string]string     `json:"renames"`
+	DisplayCleanup *groupdisplay.Cleanup `json:"display_cleanup,omitempty"`
 }
 
 // Migrate copies legacy rules exactly once. Persist even an empty sentinel so
@@ -229,6 +230,17 @@ func validate(update Update) error {
 		}
 		targets[name] = true
 	}
+	if cleanup := update.DisplayCleanup; cleanup != nil {
+		if len(cleanup.Groups) == 0 || len(cleanup.Groups) > 2048 {
+			return ErrInvalid
+		}
+		for _, name := range cleanup.Groups {
+			// A delete and fresh addition of the same name can share one save.
+			if !validGroup(name) || targets[name] || update.Renames[name] != "" {
+				return ErrInvalid
+			}
+		}
+	}
 	return nil
 }
 
@@ -323,7 +335,7 @@ func Save(db *gorm.DB, update Update) (Snapshot, error) {
 			}
 		}
 		// A consistent order prevents two nodes from locking these rows in opposite orders.
-		if err := groupdisplay.Rename(tx, update.Renames); err != nil {
+		if err := groupdisplay.ApplyPricingChanges(tx, update.Renames, update.DisplayCleanup); err != nil {
 			return err
 		}
 		keys := append(slices.Clone(optionKeys), groupdiscount.OptionKey)
@@ -386,8 +398,44 @@ func Save(db *gorm.DB, update Update) (Snapshot, error) {
 	return result, nil
 }
 
+type KeyCount struct {
+	Total   int64 `json:"total"`
+	Enabled int64 `json:"enabled"`
+}
+
+// KeyCounts includes direct assignments to retired groups, excluding soft-deleted keys.
+func KeyCounts(db *gorm.DB) (map[string]KeyCount, error) {
+	var rows []struct {
+		Name   string
+		Status int
+		Total  int64
+	}
+	group := clause.Column{Name: "group"}
+	err := db.Model(&model.Token{}).
+		Select("? AS name, status, COUNT(*) AS total", group).
+		Where(clause.Neq{Column: group, Value: ""}).
+		Group("group").Group("status").Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	counts := make(map[string]KeyCount, len(rows))
+	for _, row := range rows {
+		count := counts[row.Name]
+		count.Total += row.Total
+		if row.Status == common.TokenStatusEnabled {
+			count.Enabled += row.Total
+		}
+		counts[row.Name] = count
+	}
+	return counts, nil
+}
+
 func RegisterRoutes(api *gin.RouterGroup) {
 	admin := api.Group("/extensions/group-pricing/admin", middleware.RootAuth(), middleware.DisableCache())
+	admin.GET("/key-counts", func(c *gin.Context) {
+		data, err := KeyCounts(model.DB.WithContext(c.Request.Context()))
+		respond(c, data, err)
+	})
 	admin.GET("/settings", func(c *gin.Context) {
 		data, err := Read(model.DB.WithContext(c.Request.Context()))
 		respond(c, data, err)
