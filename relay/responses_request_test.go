@@ -38,9 +38,9 @@ func TestGroupServiceTierForwardingAndBilling(t *testing.T) {
 		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(ratios))
 	})
 	groupdiscount.Default = &groupdiscount.Runtime{}
-	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"paid":1,"fast":1,"free":1,"free-uf":1,"client":1,"legacy":1,"half":0.5,"custom":1,"both":1,"uf-only":1,"fast-only":1,"mixed":1}`))
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"paid":1,"fast":1,"free":1,"free-uf":1,"client":1,"legacy":1,"half":0.5,"custom":1,"both":1,"uf-only":1,"fast-only":1,"mixed":1,"limits":1}`))
 	require.NoError(t, groupdiscount.Default.Load(`{"revision":1,"service_tiers":[
-        {"group":"both","mode":"auto","force_fast":true,"force_ultrafast":true},
+        {"group":"both","mode":"auto","force_fast":true,"force_ultrafast":true,"model_tiers":{"gpt-5.6-terra":"ultrafast"}},
         {"group":"uf-only","mode":"auto","force_ultrafast":true},
         {"group":"fast-only","mode":"auto","force_fast":true},
         {"group":"mixed","mode":"auto","force_fast":true,"force_ultrafast":true,"free_fast":true,"free_ultrafast":false},
@@ -49,13 +49,14 @@ func TestGroupServiceTierForwardingAndBilling(t *testing.T) {
         {"group":"free-uf","mode":"ultrafast","ultrafast_models":["gpt-6.2-astra"],"free_ultrafast":true},
         {"group":"fast","mode":"fast"},
         {"group":"custom","mode":"client","free_fast":true},
+        {"group":"limits","mode":"auto","free_fast":true,"model_tiers":{"gpt-6.3-astra":"ultrafast","gpt-6.1-sol":"standard","gpt-5.6-terra":"priority"}},
         {"group":"client","mode":"client","free_fast":true,"ultrafast_models":["gpt-6.2-astra"],"standard_models":["gpt-old"]}
     ]}`))
 	const expr = `tier("base", p * 2 + cr + c * 4) * ((serviceTier() == "priority" || serviceTier() == "fast") ? 2 : 1) * (serviceTier() == "ultrafast" ? 6 : 1)`
 	const uf, fast = "gpt-6.2-astra", "gpt-6.3-astra"
 	expressions := map[string]string{
 		uf: expr, fast: expr, "gpt-old": expr, "other": expr, "gpt-image-2": expr,
-		"gpt-6.3-astra-2026-12-11": expr, "gpt-6.1-sol": expr,
+		"gpt-6.3-astra-2026-12-11": expr, "gpt-6.1-sol": expr, "gpt-5.6-terra": expr,
 		"gpt-6.3-astra@effort:high@thinking:on": expr, "gpt-6.2-astra-mini": expr,
 		"gpt-new":      strings.ReplaceAll(expr, "serviceTier()", `param("service_tier")`),
 		"gpt-fast":     `tier("priority", p * 2 + cr + c * 4) * (param("service_tier") == "fast" ? 3 : 1)`,
@@ -79,6 +80,10 @@ func TestGroupServiceTierForwardingAndBilling(t *testing.T) {
 		passthrough                                   bool
 	}{
 		{"both prefer free UF", "both", uf, "priority", "ultrafast", "ultrafast", 1, 1, true},
+		{"force UF for added model", "both", "gpt-5.6-terra", "", "ultrafast", "ultrafast", 1, 1, false},
+		{"limit UF to Fast per group", "limits", "gpt-5.6-terra", "ultrafast", "priority", "priority", 1, 1, true},
+		{"disable acceleration per model", "limits", "gpt-6.1-sol", "fast", "", "priority", 1, 1, true},
+		{"override dated Fast cap", "limits", "gpt-6.3-astra-2026-12-11", "ultrafast", "ultrafast", "ultrafast", 6, 6, false},
 		{"both use free Fast on capped model", "both", fast, "", "priority", "priority", 1, 1, false},
 		{"both cap dated model", "both", "gpt-6.3-astra-2026-12-11", "ultrafast", "priority", "priority", 1, 1, false},
 		{"both cap reasoning price variant", "both", "gpt-6.3-astra@effort:high", "ultrafast", "priority", "priority", 1, 1, false},
@@ -178,7 +183,7 @@ func TestGroupServiceTierForwardingAndBilling(t *testing.T) {
 			other := service.GenerateTextOtherInfo(c, info, 0, 1, 0, 20, 0, 0, 0)
 			service.InjectTieredBillingInfo(other, info, result)
 			admin := gjson.Get(other.JSONString(), "admin_info")
-			if tc.model == "other" || (tc.group == "legacy" && tc.requested == "") {
+			if tc.model == "other" || tc.model == "gpt-image-2" || (tc.group == "legacy" && tc.requested == "") {
 				assert.False(t, admin.Get("forwarded_service_tier").Exists())
 			} else {
 				assert.Equal(t, tc.requested, admin.Get("requested_service_tier").Value())

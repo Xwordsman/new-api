@@ -19,10 +19,11 @@ For commercial licensing, please contact support@quantumnous.com
 import { api } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
-import type { PromotionForm } from './schema'
+import type { ModelTier, PromotionForm } from './schema'
 
 export type PricingSnapshot = {
   options: Record<string, string>
+  gpt_models: Record<string, Record<string, ModelTier | ''>>
   user_names?: Record<number, string>
   promotions: {
     revision: number

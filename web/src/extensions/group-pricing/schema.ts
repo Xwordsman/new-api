@@ -140,6 +140,8 @@ const gptModel = z
   .string()
   .max(256)
   .regex(/^gpt-[^\s,*@]+$/)
+const modelTier = z.enum(['standard', 'priority', 'ultrafast'])
+export type ModelTier = z.infer<typeof modelTier>
 export const serviceTierSchema = z
   .object({
     group: z.string().min(1),
@@ -150,6 +152,7 @@ export const serviceTierSchema = z
     free_ultrafast: z.boolean(),
     ultrafast_models: z.array(gptModel),
     standard_models: z.array(gptModel),
+    model_tiers: z.record(gptModel, modelTier).optional(),
   })
   .refine((rule) => {
     const models = [...rule.ultrafast_models, ...rule.standard_models]

@@ -531,6 +531,7 @@ function PricingEditor(props: {
             renderServiceTiers: (names) => (
               <ServiceTiers
                 groups={names}
+                models={baseline.gpt_models ?? {}}
                 rules={serviceTiers ?? []}
                 disabled={save.isPending}
                 onChange={(rules) =>

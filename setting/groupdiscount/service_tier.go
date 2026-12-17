@@ -13,14 +13,15 @@ import (
 
 // Groups without a rule forward client-selected GPT acceleration at model rates.
 type ServiceTierRule struct {
-	Group           string   `json:"group"`
-	Mode            string   `json:"mode"`
-	ForceFast       bool     `json:"force_fast,omitempty"`
-	ForceUltraFast  bool     `json:"force_ultrafast,omitempty"`
-	FreeFast        bool     `json:"free_fast"`
-	FreeUltraFast   bool     `json:"free_ultrafast"`
-	UltraFastModels []string `json:"ultrafast_models"`
-	StandardModels  []string `json:"standard_models"`
+	Group           string            `json:"group"`
+	Mode            string            `json:"mode"`
+	ForceFast       bool              `json:"force_fast,omitempty"`
+	ForceUltraFast  bool              `json:"force_ultrafast,omitempty"`
+	FreeFast        bool              `json:"free_fast"`
+	FreeUltraFast   bool              `json:"free_ultrafast"`
+	UltraFastModels []string          `json:"ultrafast_models"`
+	StandardModels  []string          `json:"standard_models"`
+	ModelTiers      map[string]string `json:"model_tiers,omitempty"`
 }
 
 // A new forced tier defaults to the group base rate. Preserve explicit fee
@@ -78,6 +79,11 @@ func IndexServiceTiers(rules []ServiceTierRule) (ServiceTiers, error) {
 				seen[model] = true
 			}
 		}
+		for model, tier := range rule.ModelTiers {
+			if model == "" || GPTServiceTierModel(model) != model || !slices.Contains([]string{"standard", "priority", "ultrafast"}, tier) {
+				return ServiceTiers{}, errors.New("invalid GPT model tier limit")
+			}
+		}
 		index.rules[rule.Group] = rule
 	}
 	return index, nil
@@ -89,9 +95,12 @@ type ServiceTier struct {
 	freeFast, freeUltraFast bool
 }
 
-// Use the billing model family across channels. Pricing can contain a UF
-// multiplier before a model supports it. Unknown models follow the client.
-func maxGPTServiceTier(model string) string {
+// GPTServiceTierModel shares the same text model family between the settings
+// catalog and relay, including dated releases and reasoning variants.
+func GPTServiceTierModel(model string) string {
+	if !strings.HasPrefix(model, "gpt-") {
+		return ""
+	}
 	if strings.Contains(model, "@") {
 		model = reasoning.ParseModelModifiers(model).Base
 	}
@@ -101,6 +110,20 @@ func maxGPTServiceTier(model string) string {
 			model = model[:i]
 		}
 	}
+	if len(model) <= 4 || len(model) > 256 || strings.ContainsAny(model, " \t\r\n,*@/") {
+		return ""
+	}
+	for part := range strings.SplitSeq(model, "-") {
+		switch part {
+		case "image", "audio", "realtime", "tts", "transcribe", "embedding", "video":
+			return ""
+		}
+	}
+	return model
+}
+
+// DefaultGPTServiceTier is independent of pricing. Unknown models follow the client.
+func DefaultGPTServiceTier(model string) string {
 	switch model {
 	case "gpt-6.3-astra":
 		return "priority"
@@ -112,7 +135,8 @@ func maxGPTServiceTier(model string) string {
 }
 
 func (tiers ServiceTiers) Resolve(group, model, requested string) ServiceTier {
-	if !strings.HasPrefix(model, "gpt-") {
+	family := GPTServiceTierModel(model)
+	if family == "" {
 		return ServiceTier{}
 	}
 	rule, configured := tiers.rules[group]
@@ -123,7 +147,13 @@ func (tiers ServiceTiers) Resolve(group, model, requested string) ServiceTier {
 		rule.Mode = "client"
 	}
 	tier := requested
-	limit := maxGPTServiceTier(model)
+	limit, overridden := rule.ModelTiers[family]
+	if !overridden {
+		limit = DefaultGPTServiceTier(family)
+	}
+	if limit == "standard" {
+		return ServiceTier{Managed: true}
+	}
 	switch rule.Mode {
 	case "auto":
 		if rule.ForceUltraFast && limit == "ultrafast" {
@@ -135,14 +165,14 @@ func (tiers ServiceTiers) Resolve(group, model, requested string) ServiceTier {
 		tier = rule.Mode
 	}
 	// Old rules with explicit lists keep their original fallback and fees.
-	if rule.Mode == "ultrafast" || len(rule.UltraFastModels) > 0 {
+	if !overridden && (rule.Mode == "ultrafast" || len(rule.UltraFastModels) > 0) {
 		if tier == "ultrafast" && !slices.Contains(rule.UltraFastModels, model) {
 			tier = "priority"
 		}
-	} else if tier == "ultrafast" && (limit == "priority" || strings.HasPrefix(model, "gpt-6.3-astra-")) {
+	} else if tier == "ultrafast" && (limit == "priority" || (!overridden && strings.HasPrefix(model, "gpt-6.3-astra-"))) {
 		tier = "priority"
 	}
-	if slices.Contains(rule.StandardModels, model) {
+	if !overridden && slices.Contains(rule.StandardModels, model) {
 		tier = ""
 	} else if tier == "fast" {
 		tier = "priority"
