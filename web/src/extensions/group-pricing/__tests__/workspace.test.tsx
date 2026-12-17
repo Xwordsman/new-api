@@ -84,6 +84,14 @@ function renderPricing(data = settings, retired = '') {
     mutations: { retry: false },
   })
   vi.spyOn(api, 'get').mockImplementation(async (path) => {
+    if (path.startsWith('/api/user/')) {
+      if (path === '/api/user/23') {
+        return {
+          data: { success: true, data: { id: 23, username: 'customer' } },
+        }
+      }
+      return { data: { success: false, message: 'User does not exist' } }
+    }
     if (path.endsWith('/key-counts')) {
       return {
         data: {
@@ -114,6 +122,7 @@ function renderPricing(data = settings, retired = '') {
         success: true,
         data: {
           options: payload.options,
+          user_names: { 23: 'customer' },
           promotions: {
             ...payload.promotions,
             revision: payload.promotions.revision + 1,
@@ -129,6 +138,86 @@ function renderPricing(data = settings, retired = '') {
   )
   return { client, put }
 }
+
+it('verifies accounts and saves one personal price alongside existing group overrides', async () => {
+  const user = userEvent.setup()
+  const { client, put } = renderPricing()
+  await user.click(
+    await screen.findByRole('tab', { name: 'Special ratio rules' })
+  )
+  const add = screen.getByRole('button', { name: 'Add User' })
+  expect(add).toBeDisabled()
+  await user.click(screen.getByRole('combobox', { name: 'Billing group' }))
+  await user.click(await screen.findByRole('option', { name: 'public' }))
+  await user.click(add)
+  const dialog = within(screen.getByRole('dialog'))
+  const id = dialog.getByLabelText('User ID')
+  const ratio = dialog.getByLabelText('Personal ratio')
+  const apply = dialog.getByRole('button', { name: 'Add' })
+  fireEvent.change(id, { target: { value: '999' } })
+  fireEvent.change(ratio, { target: { value: '0.08' } })
+  expect(
+    await dialog.findByText('Failed to fetch user information')
+  ).toBeVisible()
+  expect(apply).toBeDisabled()
+  fireEvent.change(id, { target: { value: '23' } })
+  fireEvent.change(ratio, { target: { value: '0' } })
+  expect(await dialog.findByText('customer')).toBeVisible()
+  expect(apply).toBeDisabled()
+  fireEvent.change(ratio, { target: { value: '0.08' } })
+  await user.click(apply)
+  const table = within(screen.getByRole('table', { name: 'Personal ratios' }))
+  expect(table.getByText('0.08')).toBeVisible()
+  await user.click(add)
+  const repeated = within(screen.getByRole('dialog'))
+  fireEvent.change(repeated.getByLabelText('User ID'), {
+    target: { value: '23' },
+  })
+  expect(
+    repeated.getByText('This user already has a personal ratio for this group.')
+  ).toBeVisible()
+  await user.click(repeated.getByRole('button', { name: 'Cancel' }))
+  await user.click(table.getByRole('button', { name: 'Edit' }))
+  const edit = within(screen.getByRole('dialog'))
+  expect(edit.getByLabelText('User ID')).toBeDisabled()
+  fireEvent.change(edit.getByLabelText('Personal ratio'), {
+    target: { value: '0.09' },
+  })
+  await user.click(edit.getByRole('button', { name: 'Apply' }))
+  await user.click(screen.getByRole('button', { name: 'Save group settings' }))
+  await waitFor(() => expect(put).toHaveBeenCalledOnce())
+  const update = put.mock.calls[0][1] as PricingUpdate
+  expect(update.promotions.user_ratios).toEqual([
+    { user_id: 23, group: 'public', ratio: 0.09 },
+  ])
+  expect(update.options.GroupGroupRatio).toBe(settings.options.GroupGroupRatio)
+  client.clear()
+})
+
+it('clears the last personal ratio explicitly', async () => {
+  const user = userEvent.setup()
+  const { client, put } = renderPricing({
+    ...settings,
+    user_names: { 23: 'customer' },
+    promotions: {
+      ...settings.promotions,
+      user_ratios: [{ user_id: 23, group: 'vip', ratio: 0.2 }],
+    },
+  })
+  await user.click(
+    await screen.findByRole('tab', { name: 'Special ratio rules' })
+  )
+  const table = within(screen.getByRole('table', { name: 'Personal ratios' }))
+  expect(table.getByText('customer')).toBeVisible()
+  await user.click(table.getByRole('button', { name: 'Open menu' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Delete' }))
+  await user.click(screen.getByRole('button', { name: 'Save group settings' }))
+  await waitFor(() => expect(put).toHaveBeenCalledOnce())
+  expect(
+    (put.mock.calls[0][1] as PricingUpdate).promotions.user_ratios
+  ).toEqual([])
+  client.clear()
+})
 
 it('opens a full-width offer panel immediately below its pricing row', async () => {
   const user = userEvent.setup()
@@ -537,6 +626,7 @@ it.each([true, false])(
         ...settings,
         promotions: {
           revision: 1,
+          user_ratios: [{ user_id: 23, group: 'public', ratio: 0.09 }],
           groups: [{ group: 'public', promotion: rule }],
         },
       },
@@ -564,6 +654,7 @@ it.each([true, false])(
     await waitFor(() => expect(put).toHaveBeenCalledOnce())
     const update = put.mock.calls[0][1] as PricingUpdate
     expect(JSON.parse(update.options.GroupRatio)).toEqual({ vip: 0.5 })
+    expect(update.promotions.user_ratios).toEqual([])
     expect(update.promotions.groups).toEqual(
       cleanup ? [] : [{ group: 'public', promotion: rule }]
     )
@@ -1008,7 +1099,11 @@ it('preserves offers and references across repeated visual renames and a JSON ed
   const user = userEvent.setup()
   const { client, put } = renderPricing({
     ...settings,
-    promotions: { revision: 1, groups: [{ group: 'public', promotion: rule }] },
+    promotions: {
+      revision: 1,
+      groups: [{ group: 'public', promotion: rule }],
+      user_ratios: [{ user_id: 23, group: 'public', ratio: 0.09 }],
+    },
   })
   const input = (
     await screen.findAllByRole<HTMLInputElement>('textbox', {
@@ -1041,6 +1136,9 @@ it('preserves offers and references across repeated visual renames and a JSON ed
   await waitFor(() => expect(put).toHaveBeenCalledOnce())
   const update = put.mock.calls[0][1] as PricingUpdate
   expect(update.renames).toEqual({ public: 'gpt' })
+  expect(update.promotions.user_ratios).toEqual([
+    { user_id: 23, group: 'gpt', ratio: 0.09 },
+  ])
   expect(JSON.parse(update.options.GroupRatio)).toEqual({ gpt: 0.3, vip: 0.5 })
   expect(JSON.parse(update.options.TopupGroupRatio)).toEqual({ gpt: 1.1 })
   expect(JSON.parse(update.options.GroupDisplayOrder)).toEqual(['gpt', 'vip'])

@@ -5,6 +5,7 @@ package groupdiscount
 
 import (
 	"errors"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/QuantumNous/new-api/types"
 )
 
 const OptionKey = "extension.group_pricing.promotions"
@@ -86,8 +88,35 @@ type compiledRule struct {
 }
 
 type configuration struct {
-	revision int64
-	rules    map[string]compiledRule
+	revision   int64
+	rules      map[string]compiledRule
+	userLimits map[int]map[string]float64
+}
+
+// UserRatio caps the final multiplier for one account and one concrete route.
+type UserRatio struct {
+	UserID int     `json:"user_id"`
+	Group  string  `json:"group"`
+	Ratio  float64 `json:"ratio"`
+}
+
+func IndexUserRatios(rules []UserRatio) (map[int]map[string]float64, error) {
+	limits := make(map[int]map[string]float64)
+	for _, rule := range rules {
+		if rule.UserID <= 0 || int64(rule.UserID) > 1<<53-1 || rule.Group == "" || rule.Group == "auto" ||
+			strings.TrimSpace(rule.Group) != rule.Group || utf8.RuneCountInString(rule.Group) > 128 ||
+			rule.Ratio <= 0 || math.IsInf(rule.Ratio, 0) || math.IsNaN(rule.Ratio) {
+			return nil, errors.New("invalid user ratio")
+		}
+		if limits[rule.UserID] == nil {
+			limits[rule.UserID] = make(map[string]float64)
+		}
+		if _, duplicate := limits[rule.UserID][rule.Group]; duplicate {
+			return nil, errors.New("duplicate user ratio")
+		}
+		limits[rule.UserID][rule.Group] = rule.Ratio
+	}
+	return limits, nil
 }
 
 type Runtime struct {
@@ -169,8 +198,9 @@ func dailyMinutes(from, until string) (int, int, error) {
 // undo a newer settings save on this node.
 func (r *Runtime) Load(raw string) error {
 	var saved struct {
-		Revision int64 `json:"revision"`
-		Groups   []struct {
+		Revision   int64       `json:"revision"`
+		UserRatios []UserRatio `json:"user_ratios"`
+		Groups     []struct {
 			Group     string `json:"group"`
 			Promotion *Rule  `json:"promotion"`
 		} `json:"groups"`
@@ -181,7 +211,11 @@ func (r *Runtime) Load(raw string) error {
 	if saved.Revision < 0 || len(saved.Groups) > 1024 {
 		return errors.New("invalid public group discount configuration")
 	}
-	next := &configuration{revision: saved.Revision, rules: make(map[string]compiledRule)}
+	limits, err := IndexUserRatios(saved.UserRatios)
+	if err != nil {
+		return err
+	}
+	next := &configuration{revision: saved.Revision, rules: make(map[string]compiledRule), userLimits: limits}
 	seen := make(map[string]bool, len(saved.Groups))
 	for _, group := range saved.Groups {
 		if group.Group == "" || group.Group == "auto" || seen[group.Group] {
@@ -221,8 +255,21 @@ func (r *Runtime) Load(raw string) error {
 // Offers evaluates half-open intervals [start, end) using the rule's IANA time
 // zone. An overnight daily window belongs to the date on which it starts.
 func (r *Runtime) Offers(now time.Time) map[string]Offer {
-	offers := make(map[string]Offer)
+	return offersAt(r.current.Load(), now)
+}
+
+// OffersForUser reads both sets of rules from the same immutable revision.
+func (r *Runtime) OffersForUser(userID int, now time.Time) (map[string]Offer, map[string]float64) {
 	state := r.current.Load()
+	var limits map[string]float64
+	if state != nil {
+		limits = maps.Clone(state.userLimits[userID])
+	}
+	return offersAt(state, now), limits
+}
+
+func offersAt(state *configuration, now time.Time) map[string]Offer {
+	offers := make(map[string]Offer)
 	if state == nil {
 		return offers
 	}
@@ -323,11 +370,39 @@ func publicFactor(base, ratio float64) float64 {
 }
 
 func (r *Runtime) Capture(now time.Time) map[string]float64 {
+	return r.CaptureForUser(0, now).Factors
+}
+
+type Prices struct {
+	Factors    map[string]float64
+	UserLimits map[string]float64
+}
+
+func (r *Runtime) CaptureForUser(userID int, now time.Time) Prices {
+	offers, limits := r.OffersForUser(userID, now)
 	factors := make(map[string]float64)
-	for group, offer := range r.Offers(now) {
+	for group, offer := range offers {
 		if offer.Active {
 			factors[group] = offer.Factor
 		}
 	}
-	return factors
+	return Prices{Factors: factors, UserLimits: limits}
+}
+
+// Resolve applies the public promotion once, then honors the lower price.
+func (p Prices) Resolve(userGroup, group string) types.GroupRatioInfo {
+	special, ok := ratio_setting.GetGroupGroupRatio(userGroup, group)
+	price := types.GroupRatioInfo{GroupSpecialRatio: special, HasSpecialRatio: ok, GroupRatio: special}
+	if !ok {
+		price.GroupRatio = ratio_setting.GetGroupRatio(group)
+	}
+	if factor, active := p.Factors[group]; active {
+		price.GroupRatio *= factor
+	}
+	if limit, matched := p.UserLimits[group]; matched {
+		price.GroupRatio = min(price.GroupRatio, limit)
+		price.GroupSpecialRatio = price.GroupRatio
+		price.HasSpecialRatio = true
+	}
+	return price
 }

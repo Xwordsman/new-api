@@ -162,6 +162,64 @@ func TestChannelMonitorDatabaseMatrix(t *testing.T) {
 				}
 				t.Skip("external database not configured")
 			}
+			t.Run("personal prices follow the billed group and are frozen across retries", func(t *testing.T) {
+				monitorTestSettings(t)
+				db := monitorTestDB(t, dialect, "")
+				require.NoError(t, db.Migrator().DropTable(&model.User{}))
+				require.NoError(t, db.AutoMigrate(&model.User{}))
+				require.NoError(t, db.Create(&model.User{Id: 23, Username: "customer", Group: "other"}).Error)
+				require.NoError(t, grouppricing.Migrate(db))
+				initial, err := grouppricing.Read(db)
+				require.NoError(t, err)
+				update := grouppricing.Update{Snapshot: initial, Baseline: maps.Clone(initial.Options)}
+				public := 0.1
+				update.Promotions.Groups = []grouppricing.Group{{Group: "public", Promotion: &groupdiscount.Rule{Enabled: true, Ratio: &public}}}
+				personal := groupdiscount.UserRatio{UserID: 23, Group: "public", Ratio: 0.09}
+				for _, invalid := range [][]groupdiscount.UserRatio{
+					{personal, personal},
+					{{UserID: 999, Group: "public", Ratio: 0.1}},
+					{{UserID: 23, Group: "missing", Ratio: 0.1}},
+					{{UserID: 23, Group: "auto", Ratio: 0.1}},
+					{{UserID: 23, Group: "public", Ratio: 0}},
+					{{UserID: 23, Group: "public", Ratio: -1}},
+				} {
+					update.Promotions.UserRatios = invalid
+					_, err = grouppricing.Save(db, update)
+					require.ErrorIs(t, err, grouppricing.ErrInvalid)
+				}
+				update.Promotions.UserRatios = []groupdiscount.UserRatio{personal, {UserID: 23, Group: "idle", Ratio: 0.2}}
+				saved, err := grouppricing.Save(db, update)
+				require.NoError(t, err)
+				assert.Equal(t, "customer", saved.UserNames[23])
+				reloaded, err := grouppricing.Read(db)
+				require.NoError(t, err)
+				assert.Equal(t, update.Promotions.UserRatios, reloaded.Promotions.UserRatios)
+				now := time.Now()
+				_, rates, err := service.CaptureTokenGroupPrices(db, &model.Token{UserId: 23, Group: "public"}, now)
+				require.NoError(t, err)
+				assert.Equal(t, 0.09, rates["public"])
+				ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+				ctx.Set("auto_group", "public")
+				request := &relaycommon.RelayInfo{UserId: 23, UserGroup: "other", UsingGroup: "auto"}
+				price := helper.HandleGroupRatio(ctx, request)
+				assert.Equal(t, 0.09, price.GroupRatio)
+				assert.Equal(t, 0.09, price.GroupSpecialRatio)
+				assert.True(t, price.HasSpecialRatio)
+				assert.InDelta(t, 0.1, helper.HandleGroupRatio(ctx, &relaycommon.RelayInfo{UserId: 24, UserGroup: "other"}).GroupRatio, 1e-12)
+				assert.InDelta(t, 0.08, helper.HandleGroupRatio(ctx, &relaycommon.RelayInfo{UserId: 23, UserGroup: "member"}).GroupRatio, 1e-12)
+				assert.Equal(t, 0.5, groupdiscount.Default.CaptureForUser(23, now).Resolve("other", "private").GroupRatio)
+				assert.False(t, service.IsUserSelectableGroup("other", "private"))
+				update.Snapshot = reloaded
+				update.Promotions.UserRatios = nil
+				_, err = grouppricing.Save(db, update)
+				require.ErrorIs(t, err, grouppricing.ErrConflict)
+				update.Promotions.UserRatios = []groupdiscount.UserRatio{}
+				_, err = grouppricing.Save(db, update)
+				require.NoError(t, err)
+				ctx.Set("auto_group", "idle")
+				assert.Equal(t, 0.2, helper.HandleGroupRatio(ctx, request).GroupRatio)
+				assert.Equal(t, 0.4, helper.HandleGroupRatio(ctx, &relaycommon.RelayInfo{UserId: 23, UserGroup: "other"}).GroupRatio)
+			})
 			t.Run("public pricing migrates once and renames preserve offers independently of monitoring", func(t *testing.T) {
 				for _, legacy := range []bool{false, true} {
 					t.Run(fmt.Sprint("legacy=", legacy), func(t *testing.T) {

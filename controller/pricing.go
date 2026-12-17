@@ -53,22 +53,13 @@ func GetPricing(c *gin.Context) {
 	usableGroup := service.GetUserUsableGroups(userGroup)
 	pricing := filterPricingByUsableGroups(model.GetPricing(), usableGroup)
 	groupRatio := ratio_setting.GetGroupRatioCopy()
+	prices := groupdiscount.Default.CaptureForUser(c.GetInt("id"), time.Now())
 	for group := range groupRatio {
 		if _, ok := usableGroup[group]; !ok {
 			delete(groupRatio, group)
 			continue
 		}
-		if userGroup != "" {
-			if ratio, ok := ratio_setting.GetGroupGroupRatio(userGroup, group); ok {
-				groupRatio[group] = ratio
-			}
-		}
-	}
-
-	for name, factor := range groupdiscount.Default.Capture(time.Now()) {
-		if ratio, exists := groupRatio[name]; exists {
-			groupRatio[name] = ratio * factor
-		}
+		groupRatio[group] = prices.Resolve(userGroup, group).GroupRatio
 	}
 	groupNames := make([]string, 0, len(usableGroup))
 	for name := range usableGroup {

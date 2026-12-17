@@ -38,11 +38,6 @@ func modelPriceNotConfiguredError(c *gin.Context, modelName string, userId int) 
 
 // HandleGroupRatio checks for "auto_group" in the context and updates the group ratio and relayInfo.UsingGroup if present
 func HandleGroupRatio(ctx *gin.Context, relayInfo *relaycommon.RelayInfo) hosttypes.GroupRatioInfo {
-	groupRatioInfo := hosttypes.GroupRatioInfo{
-		GroupRatio:        1.0, // default ratio
-		GroupSpecialRatio: -1,
-	}
-
 	// check auto group
 	autoGroup, exists := ctx.Get("auto_group")
 	if exists {
@@ -50,24 +45,12 @@ func HandleGroupRatio(ctx *gin.Context, relayInfo *relaycommon.RelayInfo) hostty
 		relayInfo.UsingGroup = autoGroup.(string)
 	}
 
-	// check user group special ratio
-	userGroupRatio, ok := ratio_setting.GetGroupGroupRatio(relayInfo.UserGroup, relayInfo.UsingGroup)
-	if ok {
-		// user group special ratio
-		groupRatioInfo.GroupSpecialRatio = userGroupRatio
-		groupRatioInfo.GroupRatio = userGroupRatio
-		groupRatioInfo.HasSpecialRatio = true
-	} else {
-		// normal group ratio
-		groupRatioInfo.GroupRatio = ratio_setting.GetGroupRatio(relayInfo.UsingGroup)
-	}
-
+	prices := groupdiscount.Prices{Factors: relayInfo.GroupDiscounts, UserLimits: relayInfo.UserRatioLimits}
 	if relayInfo.GroupDiscounts == nil {
-		relayInfo.GroupDiscounts = groupdiscount.Default.Capture(time.Now())
+		prices = groupdiscount.Default.CaptureForUser(relayInfo.UserId, time.Now())
+		relayInfo.GroupDiscounts, relayInfo.UserRatioLimits = prices.Factors, prices.UserLimits
 	}
-	if factor, ok := relayInfo.GroupDiscounts[relayInfo.UsingGroup]; ok {
-		groupRatioInfo.GroupRatio *= factor
-	}
+	groupRatioInfo := prices.Resolve(relayInfo.UserGroup, relayInfo.UsingGroup)
 	relayInfo.LeaderboardSavings = &record.SavingsBasis{
 		Standard: ratio_setting.GetGroupRatio(relayInfo.UsingGroup), Effective: groupRatioInfo.GroupRatio,
 	}

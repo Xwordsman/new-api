@@ -67,16 +67,21 @@ func TestEventGroupOffers(t *testing.T) {
 	groupdiscount.Default = &groupdiscount.Runtime{}
 	require.NoError(t, groupdiscount.Default.Load(`{"revision":1,"groups":[{"group":"public","promotion":{"enabled":true,"starts_at":100,"ends_at":200,"factor":0.8}}]}`))
 	names := []string{"private", "public"}
-	before := groupOffers(names, "", false, time.Unix(99, 0))
+	before := groupOffers(names, "", 0, false, time.Unix(99, 0))
 	require.Len(t, before, 1)
 	assert.Equal(t, "public", before[0].Name)
 	assert.Nil(t, before[0].Ratio)
 	assert.Equal(t, &groupdiscount.ScheduledOffer{StartsAt: 100, EndsAt: 200, Factor: 0.8}, before[0].Next)
-	active := groupOffers(names, "member", false, time.Unix(100, 0))
+	active := groupOffers(names, "member", 1, false, time.Unix(100, 0))
 	require.Len(t, active, 1)
 	require.NotNil(t, active[0].Ratio)
 	assert.InDelta(t, 1.2, *active[0].Ratio*active[0].Factor, 1e-12)
 	assert.Equal(t, int64(200), active[0].Until)
+	require.NoError(t, groupdiscount.Default.Load(`{"revision":2,"groups":[{"group":"public","promotion":{"enabled":true,"factor":0.8}}],"user_ratios":[{"user_id":23,"group":"public","ratio":1.1}]}`))
+	personal := groupOffers(names, "member", 23, false, time.Unix(100, 0))
+	require.Len(t, personal, 1)
+	require.NotNil(t, personal[0].Ratio)
+	assert.Equal(t, 1.1, *personal[0].Ratio*personal[0].Factor)
 }
 
 func TestEventCenter(t *testing.T) {

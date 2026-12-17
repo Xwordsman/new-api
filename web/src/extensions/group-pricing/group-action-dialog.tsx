@@ -42,6 +42,7 @@ export function GroupActionDialog(props: {
   action: GroupAction
   counts?: KeyCount
   hasSettings: boolean
+  hasUserRatios?: boolean
   onCancel: () => void
   onConfirm: (clear: boolean, ratio: string) => void
 }) {
@@ -81,6 +82,9 @@ export function GroupActionDialog(props: {
               enabled: formatNumber(props.counts?.enabled ?? 0, locale),
             })}
           </p>
+          {props.hasUserRatios && (
+            <p>{t('Deleting this group also removes its personal ratios.')}</p>
+          )}
           {kind === 'purge' && (
             <p>
               {t('Remove the saved public discount, appearance and log color.')}

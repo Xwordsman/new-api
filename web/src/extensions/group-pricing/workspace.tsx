@@ -49,6 +49,7 @@ import { GroupActionDialog, type GroupAction } from './group-action-dialog'
 import { PromotionFields } from './promotion-fields'
 import { PromotionToggle } from './promotion-toggle'
 import { promotionsSchema, type PromotionForm } from './schema'
+import { UserRatios } from './user-ratios'
 
 function pricingValues(snapshot: PricingSnapshot): GroupFormValues {
   return {
@@ -71,6 +72,7 @@ function promotionValues(snapshot: PricingSnapshot): PromotionForm {
   >
   return {
     revision: snapshot.promotions.revision,
+    user_ratios: snapshot.promotions.user_ratios ?? undefined,
     groups: snapshot.promotions.groups.map((entry) => {
       if (!entry.promotion) return { group: entry.group, promotion: null }
       const rule = entry.promotion
@@ -180,6 +182,7 @@ function PricingEditor(props: {
   const { t } = useTranslation()
   const client = useQueryClient()
   const [baseline, setBaseline] = useState(props.initial)
+  const [userNames, setUserNames] = useState(props.initial.user_names)
   const [renames, setRenames] = useState<Record<string, string>>({})
   const [action, setAction] = useState<GroupAction>()
   const [cleanup, setCleanup] = useState<PricingUpdate['display_cleanup']>()
@@ -204,6 +207,7 @@ function PricingEditor(props: {
     defaultValues: promotionValues(props.initial),
   })
   const groups = useWatch({ control: offers.control, name: 'groups' })
+  const userRatios = useWatch({ control: offers.control, name: 'user_ratios' })
   const entries = new Map(
     groups.map((group, index) => [group.group, { ...group, index }])
   )
@@ -251,6 +255,7 @@ function PricingEditor(props: {
     mutationFn: saveGroupPricing,
     onSuccess: async (snapshot) => {
       setBaseline(snapshot)
+      setUserNames(snapshot.user_names)
       offers.reset(promotionValues(snapshot))
       setRenames({})
       setCleanup(undefined)
@@ -361,6 +366,16 @@ function PricingEditor(props: {
         ),
       { shouldDirty: true }
     )
+    const personal = offers.getValues('user_ratios')
+    if (personal?.some((rule) => rule.group === previous)) {
+      offers.setValue(
+        'user_ratios',
+        personal.map((rule) =>
+          rule.group === previous ? { ...rule, group: name } : rule
+        ),
+        { shouldDirty: true }
+      )
+    }
     setExpanded((current) => (current === previous ? name : current))
     if (Object.hasOwn(savedBases, root) && !cleanup?.groups.includes(root)) {
       setRenames((current) => {
@@ -387,6 +402,14 @@ function PricingEditor(props: {
     }
     if (action.kind === 'delete') {
       if (action.current !== name && !onRename(action.current, name)) return
+      const personal = offers.getValues('user_ratios')
+      if (personal?.length) {
+        offers.setValue(
+          'user_ratios',
+          personal.filter((rule) => rule.group !== name),
+          { shouldDirty: true }
+        )
+      }
       action.remove()
     }
     if (!clear) return
@@ -477,6 +500,20 @@ function PricingEditor(props: {
           onRename={onRename}
           rowExtension={{
             reservedNames,
+            renderUserRatios: (names) => (
+              <UserRatios
+                groups={names}
+                rules={userRatios ?? []}
+                userNames={userNames}
+                onUserVerified={(id, username) =>
+                  setUserNames((current) => ({ ...current, [id]: username }))
+                }
+                disabled={save.isPending}
+                onChange={(rules) =>
+                  offers.setValue('user_ratios', rules, { shouldDirty: true })
+                }
+              />
+            ),
             onRemove: (current, remove) => {
               if (save.isPending) return
               const name =
@@ -595,6 +632,10 @@ function PricingEditor(props: {
                       : key
                   ] = String(value)
                 }
+                const configured = JSON.parse(options.GroupRatio) as Record<
+                  string,
+                  number
+                >
                 await save
                   .mutateAsync({
                     options,
@@ -603,6 +644,9 @@ function PricingEditor(props: {
                     display_cleanup: cleanup,
                     promotions: {
                       ...promotions,
+                      user_ratios: promotions.user_ratios?.filter((rule) =>
+                        Object.hasOwn(configured, rule.group)
+                      ),
                       groups: promotions.groups.filter(
                         (group) => group.promotion
                       ),
@@ -624,6 +668,10 @@ function PricingEditor(props: {
         {action && (
           <GroupActionDialog
             action={action}
+            hasUserRatios={
+              action.kind === 'delete' &&
+              userRatios?.some((rule) => rule.group === action.current)
+            }
             counts={counts.data[action.name]}
             hasSettings={
               savedSettings.has(action.name) ||

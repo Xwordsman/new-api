@@ -41,14 +41,14 @@ type groupOffer struct {
 	Next   *groupdiscount.ScheduledOffer `json:"next,omitempty"`
 }
 
-func groupOffers(names []string, userGroup string, admin bool, now time.Time) []groupOffer {
+func groupOffers(names []string, userGroup string, userID int, admin bool, now time.Time) []groupOffer {
 	result := []groupOffer{}
 	if len(names) == 0 {
 		return result
 	}
 	usable := service.GetUserUsableGroups(userGroup)
 	ratios := ratio_setting.GetGroupRatioCopy()
-	offers := groupdiscount.Default.Offers(now)
+	offers, limits := groupdiscount.Default.OffersForUser(userID, now)
 	for _, name := range names {
 		if _, ok := usable[name]; !ok && !admin {
 			continue
@@ -69,6 +69,9 @@ func groupOffers(names []string, userGroup string, admin bool, now time.Time) []
 		}
 		if offer.Active {
 			item.Factor, item.Until = offer.Factor, offer.EndsAt
+		}
+		if limit, matched := limits[name]; matched && limit < ratio*item.Factor {
+			item.Ratio, item.Factor = &limit, 1
 		}
 		if schedule := offer.Schedule; schedule != nil {
 			item.Next = schedule.NextOffer
@@ -109,7 +112,7 @@ func settings(c *gin.Context) {
 	stores, storeErr := redemptionshop.PublicStores(db, operation_setting.IsPaymentComplianceConfirmed())
 	common.ApiSuccess(c, gin.H{
 		"settings":      s,
-		"groups":        groupOffers(names, "", true, now),
+		"groups":        groupOffers(names, "", 0, true, now),
 		"store_enabled": storeErr == nil && len(stores) > 0,
 		"now":           now.Unix(),
 	})
@@ -155,7 +158,7 @@ func page(c *gin.Context) {
 	}
 	groups := []groupOffer{}
 	if e.EndsAt > now.Unix() {
-		groups = groupOffers(e.Groups, c.GetString("user_group"), false, now)
+		groups = groupOffers(e.Groups, c.GetString("user_group"), c.GetInt("id"), false, now)
 	}
 	// Only the purchase endpoint resolves the external destination.
 	e.Groups = []string{}

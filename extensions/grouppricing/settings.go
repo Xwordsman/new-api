@@ -5,6 +5,7 @@ package grouppricing
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"math"
 	"net/http"
 	"slices"
@@ -35,12 +36,14 @@ type Group struct {
 	Promotion *groupdiscount.Rule `json:"promotion"`
 }
 type Promotions struct {
-	Revision int64   `json:"revision"`
-	Groups   []Group `json:"groups"`
+	Revision   int64                     `json:"revision"`
+	Groups     []Group                   `json:"groups"`
+	UserRatios []groupdiscount.UserRatio `json:"user_ratios"`
 }
 type Snapshot struct {
 	Options    map[string]string `json:"options"`
 	Promotions Promotions        `json:"promotions"`
+	UserNames  map[int]string    `json:"user_names,omitempty"`
 }
 type Update struct {
 	Snapshot
@@ -126,7 +129,32 @@ func Read(db *gorm.DB) (Snapshot, error) {
 	if result.Promotions.Groups == nil {
 		result.Promotions.Groups = []Group{}
 	}
+	if result.Promotions.UserRatios == nil {
+		result.Promotions.UserRatios = []groupdiscount.UserRatio{}
+	}
 	return result, nil
+}
+
+// Only the admin workspace needs account names. Never persist them in pricing rules.
+func userNames(db *gorm.DB, rules []groupdiscount.UserRatio) (map[int]string, error) {
+	if len(rules) == 0 {
+		return nil, nil
+	}
+	ids := make(map[int]struct{})
+	for _, rule := range rules {
+		ids[rule.UserID] = struct{}{}
+	}
+	names := make(map[int]string, len(ids))
+	for batch := range slices.Chunk(slices.Collect(maps.Keys(ids)), 500) {
+		var users []model.User
+		if err := db.Select("id", "username").Where("id IN ?", batch).Find(&users).Error; err != nil {
+			return nil, err
+		}
+		for _, user := range users {
+			names[user.Id] = user.Username
+		}
+	}
+	return names, nil
 }
 
 func stringValues(values []string) []any {
@@ -219,6 +247,14 @@ func validate(update Update) error {
 	if common.UnmarshalJsonStr(update.Baseline["GroupRatio"], &before) != nil || common.UnmarshalJsonStr(update.Options["GroupRatio"], &after) != nil {
 		return ErrInvalid
 	}
+	if _, err := groupdiscount.IndexUserRatios(update.Promotions.UserRatios); err != nil {
+		return ErrInvalid
+	}
+	for _, rule := range update.Promotions.UserRatios {
+		if _, exists := after[rule.Group]; !exists {
+			return ErrInvalid
+		}
+	}
 	targets := map[string]bool{}
 	for old, name := range update.Renames {
 		_, exists := before[old]
@@ -267,6 +303,24 @@ func Save(db *gorm.DB, update Update) (Snapshot, error) {
 			}
 		}
 		next := update.Promotions
+		// Older clients omit this field. Only an explicit empty list clears it.
+		if next.UserRatios == nil && len(current.Promotions.UserRatios) > 0 {
+			return ErrConflict
+		}
+		names, err := userNames(tx, next.UserRatios)
+		if err != nil {
+			return err
+		}
+		// A deleted account must not block unrelated edits to existing settings.
+		previous := make(map[groupdiscount.UserRatio]bool, len(current.Promotions.UserRatios))
+		for _, rule := range current.Promotions.UserRatios {
+			previous[rule] = true
+		}
+		for _, rule := range next.UserRatios {
+			if _, exists := names[rule.UserID]; !exists && !previous[rule] {
+				return ErrInvalid
+			}
+		}
 		next.Revision++
 		if next.Groups == nil {
 			next.Groups = []Group{}
@@ -378,7 +432,7 @@ func Save(db *gorm.DB, update Update) (Snapshot, error) {
 				return ErrConflict
 			}
 		}
-		result = Snapshot{Options: update.Options, Promotions: next}
+		result = Snapshot{Options: update.Options, Promotions: next, UserNames: names}
 		return nil
 	})
 	if err != nil {
@@ -437,7 +491,11 @@ func RegisterRoutes(api *gin.RouterGroup) {
 		respond(c, data, err)
 	})
 	admin.GET("/settings", func(c *gin.Context) {
-		data, err := Read(model.DB.WithContext(c.Request.Context()))
+		db := model.DB.WithContext(c.Request.Context())
+		data, err := Read(db)
+		if err == nil {
+			data.UserNames, err = userNames(db, data.Promotions.UserRatios)
+		}
 		respond(c, data, err)
 	})
 	admin.PUT("/settings", middleware.SessionCookieOriginGuard(), middleware.UserCriticalRateLimit("group-pricing-admin"), func(c *gin.Context) {

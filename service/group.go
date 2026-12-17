@@ -128,12 +128,5 @@ func GetGroupsEnabledModels(groups []string) []string {
 // userGroup 用户分组
 // group 需要获取倍率的分组
 func GetUserGroupRatio(userGroup, group string) float64 {
-	ratio, ok := ratio_setting.GetGroupGroupRatio(userGroup, group)
-	if !ok {
-		ratio = ratio_setting.GetGroupRatio(group)
-	}
-	if factor, ok := groupdiscount.Default.Capture(time.Now())[group]; ok {
-		ratio *= factor
-	}
-	return ratio
+	return groupdiscount.Default.CaptureForUser(0, time.Now()).Resolve(userGroup, group).GroupRatio
 }

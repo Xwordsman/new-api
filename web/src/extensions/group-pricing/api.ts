@@ -23,8 +23,10 @@ import type { PromotionForm } from './schema'
 
 export type PricingSnapshot = {
   options: Record<string, string>
+  user_names?: Record<number, string>
   promotions: {
     revision: number
+    user_ratios?: PromotionForm['user_ratios'] | null
     groups: {
       group: string
       promotion:

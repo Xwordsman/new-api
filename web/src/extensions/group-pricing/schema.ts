@@ -129,8 +129,16 @@ export const promotionSchema = z
     }
   })
 
+export const userRatioSchema = z.object({
+  user_id: z.number().int().positive(),
+  group: z.string().min(1),
+  ratio: discountedRatio,
+})
+export type UserRatio = z.infer<typeof userRatioSchema>
+
 export const promotionsSchema = z.object({
   revision: z.number().int().nonnegative(),
+  user_ratios: z.array(userRatioSchema).optional(),
   groups: z
     .array(
       z.object({

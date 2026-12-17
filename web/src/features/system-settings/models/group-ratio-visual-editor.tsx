@@ -92,6 +92,7 @@ export type GroupSettingsSection =
 export type GroupPricingRowExtension = {
   header: ReactNode
   description: ReactNode
+  renderUserRatios?: (groups: string[]) => ReactNode
   renderCell: (group: string, baseRatio: number) => ReactNode
   renderDetails: (group: string, baseRatio: number) => ReactNode
   renderFooter?: (
@@ -413,7 +414,13 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
           rowExtension={rowExtension}
         />
       </TabsContent>
-      <TabsContent value='overrides' keepMounted>
+      <TabsContent value='overrides' keepMounted className='space-y-5'>
+        {rowExtension?.renderUserRatios?.(
+          orderGroupNames(
+            Object.keys(parseRatioMap(groupRatio)),
+            parseGroupNames(groupDisplayOrder)
+          ).filter((group) => group !== 'auto')
+        )}
         <GroupOverrideRules
           registry={registry}
           groupGroupRatio={groupGroupRatio}
@@ -1090,7 +1097,7 @@ function GroupOverrideRules({
   return (
     <Card className={sectionCardClassName}>
       <CardHeader className={sectionHeaderClassName}>
-        <CardTitle>{t('Special ratio rules')}</CardTitle>
+        <CardTitle>{t('User group overrides')}</CardTitle>
         <CardDescription>
           {t(
             'Each rule reads as a sentence: users of one group pay a special ratio when billed as another group. Without a rule, the billing group base ratio applies.'

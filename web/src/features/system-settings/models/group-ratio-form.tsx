@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Code2, Eye, HelpCircle } from 'lucide-react'
-import { memo, useCallback, useEffect, useState, type ReactNode } from 'react'
+import { memo, useCallback, useState, type ReactNode } from 'react'
 import { useWatch, type UseFormReturn } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 
@@ -97,15 +97,15 @@ export const GroupRatioForm = memo(function GroupRatioForm({
 }: GroupRatioFormProps) {
   const { t } = useTranslation()
   const values = useWatch({ control: form.control })
-  const [editMode, setEditMode] = useState<'visual' | 'json'>('visual')
   const [guideOpen, setGuideOpen] = useState(false)
-  const [section, setSection] = useState<GroupSettingsSection>('pricing')
   const reveal = rowExtension?.reveal
-  useEffect(() => {
-    if (!reveal) return
-    setEditMode('visual')
-    setSection('pricing')
-  }, [reveal])
+  const [view, setView] = useState<{
+    editMode: 'visual' | 'json'
+    section: GroupSettingsSection
+    reveal: typeof reveal
+  }>({ editMode: 'visual', section: 'pricing', reveal })
+  const editMode = view.reveal === reveal ? view.editMode : 'visual'
+  const section = view.reveal === reveal ? view.section : 'pricing'
 
   const handleFieldChange = useCallback(
     (field: keyof GroupFormValues, value: string) => {
@@ -117,9 +117,13 @@ export const GroupRatioForm = memo(function GroupRatioForm({
     [form]
   )
 
-  const toggleEditMode = useCallback(() => {
-    setEditMode((prev) => (prev === 'visual' ? 'json' : 'visual'))
-  }, [])
+  const toggleEditMode = () => {
+    setView({
+      editMode: editMode === 'visual' ? 'json' : 'visual',
+      section,
+      reveal,
+    })
+  }
 
   return (
     <div className='space-y-6'>
@@ -168,8 +172,7 @@ export const GroupRatioForm = memo(function GroupRatioForm({
               size='sm'
               onClick={form.handleSubmit(onSave, (errors) => {
                 if (errors.MaxTokenAutoGroups) {
-                  setEditMode('visual')
-                  setSection('auto')
+                  setView({ editMode: 'visual', section: 'auto', reveal })
                   requestAnimationFrame(() =>
                     form.setFocus('MaxTokenAutoGroups')
                   )
@@ -186,7 +189,9 @@ export const GroupRatioForm = memo(function GroupRatioForm({
             onRename={onRename}
             rowExtension={rowExtension}
             section={section}
-            onSectionChange={setSection}
+            onSectionChange={(section) =>
+              setView({ editMode, section, reveal })
+            }
             groupRatio={values.GroupRatio ?? ''}
             groupDisplayOrder={values.GroupDisplayOrder ?? '[]'}
             topupGroupRatio={values.TopupGroupRatio ?? ''}
@@ -586,6 +591,9 @@ function GroupPricingGuide({ open, onOpenChange }: GroupPricingGuideProps) {
                 </span>{' '}
                 {t(
                   'Look for a special ratio rule matching this user group and this billing group. If one exists, use its ratio. Otherwise use the billing group base ratio from the pricing table.'
+                )}{' '}
+                {t(
+                  'Apply public discounts first, then use the lower of the resulting ratio and the personal ratio for this billing group.'
                 )}
               </li>
               <li>

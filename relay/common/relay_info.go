@@ -181,9 +181,10 @@ type RelayInfo struct {
 	requestPluginIngressRecord int
 
 	PriceData hosttypes.PriceData
-	// Non-nil captures all public promotion factors at the request's first
-	// pricing pass, including for groups selected by later Auto retries.
-	GroupDiscounts map[string]float64
+	// Freeze both public and personal discounts on the first pricing pass,
+	// including groups selected by later Auto retries.
+	GroupDiscounts  map[string]float64
+	UserRatioLimits map[string]float64 `json:"-"`
 	// LeaderboardSavings is observational; it must never change the charge.
 	LeaderboardSavings *record.SavingsBasis
 
