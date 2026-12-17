@@ -58,6 +58,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
+import { useIsAdmin } from '@/hooks/use-admin'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber, formatTimestamp } from '@/lib/format'
 import { cn } from '@/lib/utils'
@@ -78,6 +79,7 @@ export function ChannelMonitorPage() {
   const [search, setSearch] = useState('')
   const statuses = useMonitorStatuses()
   const role = useAuthStore((state) => state.auth.user?.role)
+  const isAdmin = useIsAdmin()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const sortOptions = [
     {
@@ -189,6 +191,13 @@ export function ChannelMonitorPage() {
   const hasIdlePeriods = data?.groups.some((group) =>
     group.timeline.some((bucket) => bucket.status === 'idle')
   )
+  const idleDescription = isAdmin
+    ? t(
+        'Idle periods also appear in green. Success rates use real requests only.'
+      )
+    : t(
+        'Green also marks periods without requests or probes. Success rates use real requests only.'
+      )
   const cards = [
     {
       title: t('Request success rate'),
@@ -261,9 +270,7 @@ export function ChannelMonitorPage() {
         title={t('Channel monitor')}
         description={
           hasIdlePeriods
-            ? t(
-                'Idle periods also appear in green. Success rates use real requests only.'
-              )
+            ? idleDescription
             : t('Real request observations. Unobserved periods remain unknown.')
         }
         actions={

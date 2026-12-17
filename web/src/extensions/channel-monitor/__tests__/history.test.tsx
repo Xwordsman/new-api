@@ -156,15 +156,13 @@ it('uses the normal green for idle periods and keeps idle and failure tooltips d
     />
   )
   const idle = screen.getByRole('button', {
-    name: '2026-11-17 12:00 · Idle period · Success rate: —',
+    name: '2026-11-17 12:00',
   })
   const healthy = screen.getByRole('button', { name: /Operating normally/ })
   expect(healthy).toHaveClass('bg-success/80')
   expect(idle).toHaveClass('bg-success/80')
   await user.hover(idle)
-  expect(
-    await screen.findByText('2026-11-17 12:00 · Idle period · Success rate: —')
-  ).toBeVisible()
+  expect(await screen.findByText('2026-11-17 12:00')).toBeVisible()
   const failed = screen.getByRole('button', {
     name: '2026-11-17 12:30 · Success rate: 0% · Abnormal',
   })
@@ -172,6 +170,29 @@ it('uses the normal green for idle periods and keeps idle and failure tooltips d
   await user.hover(failed)
   expect(
     await screen.findByText('2026-11-17 12:30 · Success rate: 0%')
+  ).toBeVisible()
+})
+
+it('shows the zero count without a success rate when request counts are visible for an idle period', async () => {
+  const user = userEvent.setup()
+  const start = new Date(2026, 11, 17, 8, 0).getTime() / 1000
+  render(
+    <HistoryStrip
+      buckets={[
+        {
+          start,
+          end: start + 1800,
+          status: 'idle',
+          outcomes: 0,
+          success_rate: null,
+        },
+      ]}
+    />
+  )
+
+  await user.tab()
+  expect(
+    await screen.findByText('2026-12-17 08:00 · Requests: 0')
   ).toBeVisible()
 })
 

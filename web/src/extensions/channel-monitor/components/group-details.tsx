@@ -332,7 +332,7 @@ export function GroupDetails(props: {
             {
               label:
                 hasIdlePeriods && !isAdmin
-                  ? `≥80% / ${t('Idle period')}`
+                  ? `≥80% / ${t('No requests')}`
                   : '≥80%',
               color: 'bg-success',
             },

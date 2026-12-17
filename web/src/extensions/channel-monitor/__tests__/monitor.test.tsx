@@ -98,7 +98,7 @@ function renderMonitor() {
 }
 
 it.each([
-  [ROLE.USER, 'bg-success/80', '≥80% / Idle period'],
+  [ROLE.USER, 'bg-success/80', '≥80% / No requests'],
   [ROLE.ADMIN, 'bg-success/40', 'Idle period'],
   [ROLE.SUPER_ADMIN, 'bg-success/40', 'Idle period'],
 ] as const)(
@@ -106,17 +106,21 @@ it.each([
   async (role, idleColor, idleLabel) => {
     useAuthStore.getState().auth.setUser({ id: 1, username: 'viewer', role })
     const user = userEvent.setup()
+    const start = new Date(2026, 11, 17, 8, 0).getTime() / 1000
+    const isAdmin = role >= ROLE.ADMIN
     const timeline: MonitorGroup['timeline'] = [
       {
-        start: 1700000000,
-        end: 1700001800,
+        start,
+        end: start + 1800,
         status: 'idle',
+        outcomes: isAdmin ? 0 : undefined,
         success_rate: null,
       },
       {
-        start: 1700001800,
-        end: 1700003600,
+        start: start + 1800,
+        end: start + 3600,
         status: 'healthy',
+        outcomes: isAdmin ? 2 : undefined,
         success_rate: 100,
       },
     ]
@@ -133,9 +137,12 @@ it.each([
 
     const histories = screen.getAllByRole('group', { name: 'Observed history' })
     expect(histories).toHaveLength(2)
+    const idleSummary = isAdmin
+      ? '2026-12-17 08:00 · Idle period · Requests: 0'
+      : '2026-12-17 08:00'
     for (const history of histories) {
       const periods = within(history)
-      expect(periods.getByRole('button', { name: /Idle period/ })).toHaveClass(
+      expect(periods.getByRole('button', { name: idleSummary })).toHaveClass(
         idleColor
       )
       expect(
@@ -144,6 +151,12 @@ it.each([
     }
     const details = screen.getByRole('region', { name: 'Public group' })
     expect(within(details).getByText(idleLabel)).toBeVisible()
+    await user.hover(within(details).getByRole('button', { name: idleSummary }))
+    expect(await screen.findByText(idleSummary)).toBeVisible()
+    const description = isAdmin
+      ? 'Idle periods also appear in green. Success rates use real requests only.'
+      : 'Green also marks periods without requests or probes. Success rates use real requests only.'
+    expect(screen.getByText(description)).toBeVisible()
     view.client.clear()
   }
 )
