@@ -38,8 +38,12 @@ func TestGroupServiceTierForwardingAndBilling(t *testing.T) {
 		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(ratios))
 	})
 	groupdiscount.Default = &groupdiscount.Runtime{}
-	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"paid":1,"fast":1,"free":1,"free-uf":1,"client":1,"legacy":1,"half":0.5,"custom":1}`))
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"paid":1,"fast":1,"free":1,"free-uf":1,"client":1,"legacy":1,"half":0.5,"custom":1,"both":1,"uf-only":1,"fast-only":1,"mixed":1}`))
 	require.NoError(t, groupdiscount.Default.Load(`{"revision":1,"service_tiers":[
+        {"group":"both","mode":"auto","force_fast":true,"force_ultrafast":true},
+        {"group":"uf-only","mode":"auto","force_ultrafast":true},
+        {"group":"fast-only","mode":"auto","force_fast":true},
+        {"group":"mixed","mode":"auto","force_fast":true,"force_ultrafast":true,"free_fast":true,"free_ultrafast":false},
         {"group":"paid","mode":"ultrafast","ultrafast_models":["gpt-6.2-astra"]},
         {"group":"free","mode":"ultrafast","ultrafast_models":["gpt-6.2-astra"],"free_ultrafast":true,"free_fast":true},
         {"group":"free-uf","mode":"ultrafast","ultrafast_models":["gpt-6.2-astra"],"free_ultrafast":true},
@@ -50,7 +54,9 @@ func TestGroupServiceTierForwardingAndBilling(t *testing.T) {
 	const expr = `tier("base", p * 2 + cr + c * 4) * ((serviceTier() == "priority" || serviceTier() == "fast") ? 2 : 1) * (serviceTier() == "ultrafast" ? 6 : 1)`
 	const uf, fast = "gpt-6.2-astra", "gpt-6.3-astra"
 	expressions := map[string]string{
-		uf: expr, fast: expr, "gpt-old": expr, "other": expr,
+		uf: expr, fast: expr, "gpt-old": expr, "other": expr, "gpt-image-2": expr,
+		"gpt-6.3-astra-2026-12-11": expr, "gpt-6.1-sol": expr,
+		"gpt-6.3-astra@effort:high@thinking:on": expr, "gpt-6.2-astra-mini": expr,
 		"gpt-new":      strings.ReplaceAll(expr, "serviceTier()", `param("service_tier")`),
 		"gpt-fast":     `tier("priority", p * 2 + cr + c * 4) * (param("service_tier") == "fast" ? 3 : 1)`,
 		"gpt-priority": `tier("fast", p * 2 + cr + c * 4) * (serviceTier() == "priority" ? 4 : 1)`,
@@ -72,6 +78,19 @@ func TestGroupServiceTierForwardingAndBilling(t *testing.T) {
 		reserve, charge                               int
 		passthrough                                   bool
 	}{
+		{"both prefer free UF", "both", uf, "priority", "ultrafast", "ultrafast", 1, 1, true},
+		{"both use free Fast on capped model", "both", fast, "", "priority", "priority", 1, 1, false},
+		{"both cap dated model", "both", "gpt-6.3-astra-2026-12-11", "ultrafast", "priority", "priority", 1, 1, false},
+		{"both cap reasoning price variant", "both", "gpt-6.3-astra@effort:high", "ultrafast", "priority", "priority", 1, 1, false},
+		{"new model sharing prefix", "both", "gpt-6.2-astra-mini", "", "", "", 1, 1, false},
+		{"UF alone does not force Fast", "uf-only", fast, "", "", "", 1, 1, false},
+		{"UF alone keeps client Fast price", "uf-only", fast, "fast", "priority", "priority", 2, 2, false},
+		{"UF alone uses free UF", "uf-only", "gpt-6.1-sol", "", "ultrafast", "ultrafast", 1, 1, false},
+		{"Fast alone overrides UF for free", "fast-only", uf, "ultrafast", "priority", "priority", 1, 1, true},
+		{"explicit paid UF", "mixed", uf, "", "ultrafast", "ultrafast", 6, 6, false},
+		{"paid UF downgraded to free Fast", "mixed", uf, "", "ultrafast", "priority", 6, 1, false},
+		{"skip GPT image", "both", "gpt-image-2", "", "", "", 1, 1, false},
+		{"unknown model stays client selected", "both", "gpt-new", "", "", "", 1, 1, false},
 		{"force UF", "paid", uf, "", "ultrafast", "ultrafast", 6, 6, false},
 		{"Fast cap", "paid", fast, "ultrafast", "priority", "ultrafast", 2, 2, false},
 		{"unconfirmed", "paid", fast, "", "priority", "", 2, 1, false},

@@ -143,7 +143,9 @@ const gptModel = z
 export const serviceTierSchema = z
   .object({
     group: z.string().min(1),
-    mode: z.enum(['client', 'fast', 'ultrafast']),
+    mode: z.enum(['client', 'fast', 'ultrafast', 'auto']),
+    force_fast: z.boolean().optional(),
+    force_ultrafast: z.boolean().optional(),
     free_fast: z.boolean(),
     free_ultrafast: z.boolean(),
     ultrafast_models: z.array(gptModel),

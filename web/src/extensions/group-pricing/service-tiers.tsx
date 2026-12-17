@@ -16,11 +16,15 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useId, useState } from 'react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { toast } from 'sonner'
 
-import { TagInput } from '@/components/tag-input'
+import {
+  StaticDataTable,
+  type StaticDataTableColumn,
+} from '@/components/data-table'
+import { EmptyState } from '@/components/empty-state'
+import { Button } from '@/components/ui/button'
 import {
   Card,
   CardContent,
@@ -28,12 +32,27 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/ui/card'
-import { Combobox } from '@/components/ui/combobox'
-import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
-import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
-import { SettingsSwitchField } from '@/features/system-settings/components/settings-form-layout'
+import { Checkbox } from '@/components/ui/checkbox'
+import { Switch } from '@/components/ui/switch'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatNumber } from '@/lib/format'
 
-import { serviceTierSchema, type ServiceTierRule } from './schema'
+import type { ServiceTierRule } from './schema'
+
+function tierSettings(rule?: ServiceTierRule) {
+  // The former UF policy forced Fast for every model outside its UF list.
+  return {
+    force_fast:
+      rule?.mode === 'fast' || rule?.mode === 'ultrafast' || !!rule?.force_fast,
+    force_ultrafast:
+      (rule?.mode === 'ultrafast' && rule.ultrafast_models.length > 0) ||
+      !!rule?.force_ultrafast,
+    charge_fast: !rule?.free_fast,
+    charge_ultrafast: !rule?.free_ultrafast,
+  }
+}
+
+type TierColumn = keyof ReturnType<typeof tierSettings>
 
 export function ServiceTiers({
   groups,
@@ -46,169 +65,207 @@ export function ServiceTiers({
   disabled: boolean
   onChange: (rules: ServiceTierRule[]) => void
 }) {
-  const { t } = useTranslation()
-  const id = useId()
-  const [selected, setSelected] = useState<string | null>(null)
-  const group = selected && groups.includes(selected) ? selected : null
-  const rule = rules.find((item) => item.group === group)
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const [selection, setSelection] = useState<string[]>([])
+  const byGroup = new Map(rules.map((rule) => [rule.group, rule]))
+  const selected = groups.filter((group) => selection.includes(group))
+  const allSelected = selected.length > 0 && selected.length === groups.length
+  const batchSettings = selected.map((group) =>
+    tierSettings(byGroup.get(group))
+  )
 
-  function update(patch: Partial<ServiceTierRule>) {
-    if (!group) return
-    const result = serviceTierSchema.safeParse({
-      group,
-      free_fast: false,
-      free_ultrafast: false,
-      ultrafast_models: [],
-      standard_models: [],
-      ...rule,
-      ...patch,
-    })
-    if (!result.success) {
-      toast.error(t('Enter an exact gpt- model ID in only one list.'))
-      return
+  function change(targets: string[], field: TierColumn, checked: boolean) {
+    const next = new Map(byGroup)
+    for (const group of targets) {
+      const rule = byGroup.get(group)
+      const settings = tierSettings(rule)
+      if (settings[field] === checked) continue
+      settings[field] = checked
+      if (field === 'force_fast') settings.charge_fast = !checked
+      if (field === 'force_ultrafast') settings.charge_ultrafast = !checked
+
+      const fees = {
+        free_fast: !settings.charge_fast,
+        free_ultrafast: !settings.charge_ultrafast,
+      }
+      if (
+        rule &&
+        rule.mode !== 'auto' &&
+        (field === 'charge_fast' || field === 'charge_ultrafast')
+      ) {
+        next.set(group, { ...rule, ...fees })
+        continue
+      }
+      if (
+        !settings.force_fast &&
+        !settings.force_ultrafast &&
+        !fees.free_fast &&
+        !fees.free_ultrafast
+      ) {
+        next.delete(group)
+        continue
+      }
+      next.set(group, {
+        group,
+        mode: 'auto',
+        force_fast: settings.force_fast,
+        force_ultrafast: settings.force_ultrafast,
+        ...fees,
+        ultrafast_models: [],
+        standard_models: [],
+      })
     }
-    onChange([...rules.filter((item) => item.group !== group), result.data])
+    onChange([...next.values()])
+  }
+
+  const controls: [TierColumn, string][] = [
+    ['force_fast', t('Force Fast')],
+    ['force_ultrafast', t('Force UltraFast')],
+    ['charge_fast', t('Charge for Fast')],
+    ['charge_ultrafast', t('Charge for UltraFast')],
+  ]
+  const columns: StaticDataTableColumn<string | null>[] = [
+    {
+      id: 'group',
+      header: (
+        <div className='flex items-center gap-3'>
+          <Checkbox
+            aria-label={t('Select all')}
+            checked={allSelected}
+            indeterminate={selected.length > 0 && !allSelected}
+            disabled={disabled || !groups.length}
+            onCheckedChange={(checked) => setSelection(checked ? groups : [])}
+          />
+          {t('Billing group')}
+        </div>
+      ),
+      cell: (group) => {
+        if (group === null) {
+          return (
+            <div className='flex flex-wrap items-center gap-2 font-medium'>
+              <span aria-live='polite'>
+                {t('{{count}} / {{max}} groups selected', {
+                  count: formatNumber(selected.length, locale),
+                  max: formatNumber(groups.length, locale),
+                })}
+              </span>
+              <Button
+                type='button'
+                variant='outline'
+                size='sm'
+                disabled={
+                  disabled || !selected.some((name) => byGroup.has(name))
+                }
+                onClick={() =>
+                  onChange(
+                    rules.filter((rule) => !selected.includes(rule.group))
+                  )
+                }
+              >
+                {t('Restore defaults')}
+              </Button>
+            </div>
+          )
+        }
+        const rule = byGroup.get(group)
+        return (
+          <div className='flex items-center gap-3'>
+            <Checkbox
+              aria-label={group}
+              checked={selected.includes(group)}
+              disabled={disabled}
+              onCheckedChange={(checked) =>
+                setSelection(
+                  checked
+                    ? [...selected, group]
+                    : selected.filter((name) => name !== group)
+                )
+              }
+            />
+            <div className='max-w-xs min-w-28 font-medium wrap-anywhere whitespace-normal'>
+              {group}
+              {rule && rule.mode !== 'auto' && (
+                <p
+                  data-table-text='secondary'
+                  className='text-muted-foreground'
+                >
+                  {t(
+                    'Changing a forced tier replaces the old model rules with automatic selection.'
+                  )}
+                </p>
+              )}
+            </div>
+          </div>
+        )
+      },
+    },
+  ]
+  for (const [field, label] of controls) {
+    columns.push({
+      id: field,
+      header: label,
+      className: 'min-w-24 text-center whitespace-normal',
+      cellClassName: 'text-center',
+      cell: (group) => {
+        if (group === null) {
+          const checked = batchSettings.every((settings) => settings[field])
+          const mixed =
+            !checked && batchSettings.some((settings) => settings[field])
+          return (
+            <Checkbox
+              className='data-indeterminate:bg-primary/30 mx-auto'
+              aria-label={label}
+              checked={checked}
+              indeterminate={mixed}
+              disabled={disabled}
+              onCheckedChange={(value) => change(selected, field, value)}
+            />
+          )
+        }
+        return (
+          <Switch
+            aria-label={label}
+            checked={tierSettings(byGroup.get(group))[field]}
+            disabled={disabled}
+            onCheckedChange={(checked) => change([group], field, checked)}
+          />
+        )
+      },
+    })
   }
 
   return (
     <Card className='min-w-0 shadow-none'>
-      <CardHeader className='gap-2 border-b'>
+      <CardHeader className='gap-2'>
         <CardTitle>{t('GPT acceleration')}</CardTitle>
         <CardDescription>
           {t(
-            'All groups forward client-selected Fast and UltraFast by default. Confirmed acceleration uses the model’s tier multiplier and the group rate.'
+            'Select groups to edit them together. Forcing a tier waives its surcharge by default. With both enabled, supported models use UltraFast first, then Fast.'
           )}
         </CardDescription>
       </CardHeader>
-      <CardContent className='space-y-5'>
-        <div className='grid gap-4 md:grid-cols-2'>
-          <Field>
-            <FieldLabel htmlFor={id}>{t('Billing group')}</FieldLabel>
-            <Combobox
-              id={id}
-              aria-label={t('Billing group')}
-              className='w-full'
-              placeholder={t('Select a group')}
-              options={groups.map((name) => ({ label: name, value: name }))}
-              value={group}
-              disabled={disabled}
-              onValueChange={setSelected}
+      <CardContent className='space-y-3'>
+        <StaticDataTable
+          columns={columns}
+          tableProps={{ 'aria-label': t('GPT acceleration') }}
+          data={selected.length ? [null, ...groups] : groups}
+          getRowKey={(group) => group ?? ''}
+          getRowClassName={(group) => {
+            if (group === null) return 'bg-primary/10'
+            if (selected.includes(group)) return 'bg-muted/40'
+          }}
+          emptyContent={
+            <EmptyState
+              title={t('No groups yet. Add a group to get started.')}
             />
-          </Field>
-          <Field>
-            <FieldLabel htmlFor={`${id}-mode`}>
-              {t('Acceleration policy')}
-            </FieldLabel>
-            <NativeSelect
-              id={`${id}-mode`}
-              className='w-full'
-              value={rule?.mode ?? 'default'}
-              disabled={disabled || !group}
-              onChange={(event) => {
-                const mode = event.target.value
-                if (mode === 'default') {
-                  onChange(rules.filter((item) => item.group !== group))
-                } else if (
-                  mode === 'fast' ||
-                  mode === 'ultrafast' ||
-                  mode === 'client'
-                ) {
-                  update({ mode })
-                }
-              }}
-            >
-              <NativeSelectOption value='default'>
-                {t('Default · Forward at model rates')}
-              </NativeSelectOption>
-              <NativeSelectOption value='client'>
-                {t('Forward with custom rules')}
-              </NativeSelectOption>
-              <NativeSelectOption value='fast'>
-                {t('Force Fast')}
-              </NativeSelectOption>
-              <NativeSelectOption value='ultrafast'>
-                {t('Force UltraFast')}
-              </NativeSelectOption>
-            </NativeSelect>
-          </Field>
-        </div>
-        {rule && (
-          <div key={group} className='space-y-5'>
-            <div className='grid gap-4 md:grid-cols-2'>
-              <Field>
-                <FieldLabel htmlFor={`${id}-uf`}>
-                  {t('UltraFast models')}
-                </FieldLabel>
-                <TagInput
-                  id={`${id}-uf`}
-                  value={rule.ultrafast_models}
-                  disabled={disabled}
-                  placeholder={t('Enter a model ID and press Enter')}
-                  onChange={(models) => update({ ultrafast_models: models })}
-                />
-                <FieldDescription>
-                  {rule.mode === 'client' && !rule.ultrafast_models.length
-                    ? t(
-                        'An empty list uses the default. To restrict UltraFast to specific models, add their IDs.'
-                      )
-                    : t(
-                        'Other GPT models fall back to Fast and use the Fast fee setting.'
-                      )}
-                </FieldDescription>
-              </Field>
-              <Field>
-                <FieldLabel htmlFor={`${id}-standard`}>
-                  {t('Standard-only models')}
-                </FieldLabel>
-                <TagInput
-                  id={`${id}-standard`}
-                  value={rule.standard_models}
-                  disabled={disabled}
-                  placeholder={t('Enter a model ID and press Enter')}
-                  onChange={(models) => update({ standard_models: models })}
-                />
-                <FieldDescription>
-                  {t(
-                    'Skip acceleration for models that also lack Fast support.'
-                  )}
-                </FieldDescription>
-              </Field>
-            </div>
-            <div className='border-t pt-2'>
-              <div className='grid gap-x-4 md:grid-cols-2'>
-                <SettingsSwitchField
-                  controlId={`${id}-charge-fast`}
-                  checked={!rule.free_fast}
-                  disabled={disabled}
-                  label={t('Charge for Fast')}
-                  onCheckedChange={(checked) => update({ free_fast: !checked })}
-                />
-                <SettingsSwitchField
-                  controlId={`${id}-charge-uf`}
-                  checked={!rule.free_ultrafast}
-                  disabled={disabled}
-                  label={t('Charge for UltraFast')}
-                  onCheckedChange={(checked) =>
-                    update({ free_ultrafast: !checked })
-                  }
-                />
-              </div>
-              <p className='text-muted-foreground text-sm'>
-                {t(
-                  'Apply the model’s tier multiplier only when the upstream confirms acceleration. Turn it off to charge the base rate.'
-                )}
-              </p>
-            </div>
-          </div>
-        )}
-        {(!rule ||
-          (rule.mode === 'client' && !rule.ultrafast_models.length)) && (
-          <p className='text-muted-foreground text-sm'>
-            {t(
-              'By default, gpt-6.3-astra uses Fast when UltraFast is requested.'
-            )}
-          </p>
-        )}
+          }
+        />
+        <p className='text-muted-foreground text-sm'>
+          {t(
+            'Unrecognized models follow the client request. gpt-6.3-astra supports up to Fast. Surcharges apply only to acceleration confirmed by the upstream.'
+          )}
+        </p>
       </CardContent>
     </Card>
   )

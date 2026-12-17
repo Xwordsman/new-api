@@ -193,6 +193,8 @@ func TestChannelMonitorDatabaseMatrix(t *testing.T) {
 					{tier, tier},
 					{{Group: "missing", Mode: "fast"}},
 					{{Group: "public", Mode: "invalid"}},
+					{{Group: "public", Mode: "auto", ForceUltraFast: true, UltraFastModels: tier.UltraFastModels}},
+					{{Group: "public", Mode: "client", ForceFast: true}},
 					{{Group: "public", Mode: "client", UltraFastModels: []string{"gpt-*"}}},
 					{{Group: "public", Mode: "fast", UltraFastModels: tier.UltraFastModels, StandardModels: tier.UltraFastModels}},
 				} {
@@ -200,7 +202,10 @@ func TestChannelMonitorDatabaseMatrix(t *testing.T) {
 					_, err = grouppricing.Save(db, update)
 					require.ErrorIs(t, err, grouppricing.ErrInvalid)
 				}
-				update.Promotions.ServiceTiers = []groupdiscount.ServiceTierRule{tier}
+				update.Promotions.ServiceTiers = []groupdiscount.ServiceTierRule{
+					tier,
+					{Group: "idle", Mode: "auto", ForceFast: true, ForceUltraFast: true, FreeFast: true, FreeUltraFast: true},
+				}
 				saved, err := grouppricing.Save(db, update)
 				require.NoError(t, err)
 				assert.Equal(t, "customer", saved.UserNames[23])
@@ -235,6 +240,9 @@ func TestChannelMonitorDatabaseMatrix(t *testing.T) {
 				_, err = grouppricing.Save(db, update)
 				require.NoError(t, err)
 				assert.Equal(t, "priority", request.GroupServiceTiers.Resolve("public", "gpt-6.3-astra", "").Forwarded)
+				accelerated := request.GroupServiceTiers.Resolve("idle", "gpt-6.2-astra", "")
+				assert.Equal(t, "ultrafast", accelerated.Forwarded)
+				assert.Empty(t, accelerated.Billable(accelerated.Forwarded))
 				assert.False(t, groupdiscount.Default.CaptureForUser(23, now).ServiceTiers.Resolve("public", "gpt-6.3-astra", "").Managed)
 				ctx.Set("auto_group", "idle")
 				assert.Equal(t, 0.2, helper.HandleGroupRatio(ctx, request).GroupRatio)

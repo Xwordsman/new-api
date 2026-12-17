@@ -194,76 +194,116 @@ it('verifies accounts and saves one personal price alongside existing group over
   client.clear()
 })
 
-it('saves independent GPT tier fees and model limits for each billing group', async () => {
+it('forces both GPT tiers for selected groups for free, with independent fee overrides', async () => {
   const user = userEvent.setup()
   const { client, put } = renderPricing()
   await user.click(await screen.findByRole('tab', { name: 'GPT acceleration' }))
-  const selectGroup = async (name: string) => {
-    await user.click(screen.getByRole('combobox', { name: 'Billing group' }))
-    await user.click(await screen.findByRole('option', { name }))
-  }
-  const mode = screen.getByLabelText('Acceleration policy')
-  expect(mode).toBeDisabled()
-  await selectGroup('vip')
-  await user.selectOptions(mode, 'ultrafast')
-  await user.click(screen.getByRole('switch', { name: 'Charge for UltraFast' }))
-  await user.type(
-    screen.getByLabelText('UltraFast models'),
-    'gpt-6.2-astra{Enter}'
+  const row = (name: string) =>
+    within(screen.getByRole('row', { name: new RegExp(name) }))
+  const first = screen.getByRole('checkbox', { name: 'vip' })
+  first.focus()
+  await user.keyboard('[Space]')
+  expect(screen.getByRole('checkbox', { name: 'Select all' })).toHaveAttribute(
+    'aria-checked',
+    'mixed'
   )
-  await user.type(
-    screen.getByLabelText('Standard-only models'),
-    'gpt-6.2-astra{Enter}'
-  )
-  expect(screen.getAllByText('gpt-6.2-astra')).toHaveLength(1)
-  await selectGroup('public')
-  expect(mode).toHaveValue('default')
-  expect(mode).toHaveDisplayValue('Default · Forward at model rates')
-  await user.selectOptions(mode, 'client')
-  expect(screen.getByRole('switch', { name: 'Charge for Fast' })).toBeChecked()
   expect(
-    screen.getByRole('switch', { name: 'Charge for UltraFast' })
+    screen.getByRole('button', { name: 'Restore defaults' })
+  ).toBeDisabled()
+  await user.click(screen.getByRole('checkbox', { name: 'public' }))
+  expect(screen.queryByLabelText('UltraFast models')).toBeNull()
+  expect(screen.queryByLabelText('Standard-only models')).toBeNull()
+  const batch = row('2 / 2 groups selected')
+  expect(batch.getByRole('checkbox', { name: 'Charge for Fast' })).toBeChecked()
+  expect(
+    batch.getByRole('checkbox', { name: 'Charge for UltraFast' })
   ).toBeChecked()
-  await user.selectOptions(mode, 'fast')
-  await user.click(screen.getByRole('switch', { name: 'Charge for Fast' }))
+  await user.click(batch.getByRole('checkbox', { name: 'Force Fast' }))
+  await user.click(batch.getByRole('checkbox', { name: 'Force UltraFast' }))
+  for (const group of ['vip', 'public']) {
+    expect(row(group).getByRole('switch', { name: 'Force Fast' })).toBeChecked()
+    expect(
+      row(group).getByRole('switch', { name: 'Force UltraFast' })
+    ).toBeChecked()
+    expect(
+      row(group).getByRole('switch', { name: 'Charge for Fast' })
+    ).not.toBeChecked()
+    expect(
+      row(group).getByRole('switch', { name: 'Charge for UltraFast' })
+    ).not.toBeChecked()
+  }
+  await user.click(
+    row('public').getByRole('switch', { name: 'Charge for UltraFast' })
+  )
+  expect(
+    batch.getByRole('checkbox', { name: 'Charge for UltraFast' })
+  ).toHaveAttribute('aria-checked', 'mixed')
+  await user.click(batch.getByRole('checkbox', { name: 'Force Fast' }))
+  await user.click(screen.getByRole('button', { name: 'Save group settings' }))
+  await waitFor(() => expect(put).toHaveBeenCalledOnce())
+  const tiers = (put.mock.calls[0][1] as PricingUpdate).promotions.service_tiers
+  expect(tiers).toEqual(
+    ['vip', 'public'].map((group) => ({
+      group,
+      mode: 'auto',
+      force_fast: false,
+      force_ultrafast: true,
+      free_fast: false,
+      free_ultrafast: group === 'vip',
+      ultrafast_models: [],
+      standard_models: [],
+    }))
+  )
+  await user.click(await screen.findByRole('tab', { name: 'GPT acceleration' }))
+  expect(
+    row('public').getByRole('switch', { name: 'Charge for UltraFast' })
+  ).toBeChecked()
+  expect(
+    row('vip').getByRole('switch', { name: 'Force UltraFast' })
+  ).toBeChecked()
+  await user.click(screen.getByRole('checkbox', { name: 'Select all' }))
+  await user.click(screen.getByRole('button', { name: 'Restore defaults' }))
+  await user.click(screen.getByRole('button', { name: 'Save group settings' }))
+  await waitFor(() => expect(put).toHaveBeenCalledTimes(2))
+  expect(
+    (put.mock.calls[1][1] as PricingUpdate).promotions.service_tiers
+  ).toEqual([])
+  client.clear()
+})
+
+it('keeps saved GPT model exceptions and fees when changing another group', async () => {
+  const user = userEvent.setup()
+  const legacy = {
+    group: 'vip',
+    mode: 'ultrafast' as const,
+    free_fast: true,
+    free_ultrafast: false,
+    ultrafast_models: ['gpt-6.2-astra'],
+    standard_models: ['gpt-old'],
+  }
+  const { client, put } = renderPricing({
+    ...settings,
+    promotions: { ...settings.promotions, service_tiers: [legacy] },
+  })
+  await user.click(await screen.findByRole('tab', { name: 'GPT acceleration' }))
+  const vip = within(screen.getByRole('row', { name: /vip/ }))
+  expect(
+    vip.getByRole('switch', { name: 'Charge for UltraFast' })
+  ).toBeChecked()
+  await user.click(screen.getByRole('checkbox', { name: 'public' }))
+  await user.click(screen.getByRole('checkbox', { name: 'Force Fast' }))
   await user.click(screen.getByRole('button', { name: 'Save group settings' }))
   await waitFor(() => expect(put).toHaveBeenCalledOnce())
   expect(
     (put.mock.calls[0][1] as PricingUpdate).promotions.service_tiers
   ).toEqual([
-    {
-      group: 'vip',
-      mode: 'ultrafast',
-      free_fast: false,
-      free_ultrafast: true,
-      ultrafast_models: ['gpt-6.2-astra'],
-      standard_models: [],
-    },
-    {
+    legacy,
+    expect.objectContaining({
       group: 'public',
-      mode: 'fast',
+      force_fast: true,
       free_fast: true,
-      free_ultrafast: false,
-      ultrafast_models: [],
-      standard_models: [],
-    },
+    }),
   ])
-  await user.click(await screen.findByRole('tab', { name: 'GPT acceleration' }))
-  await selectGroup('vip')
-  const savedMode = screen.getByLabelText('Acceleration policy')
-  expect(savedMode).toHaveValue('ultrafast')
-  expect(screen.getByRole('switch', { name: 'Charge for Fast' })).toBeChecked()
-  expect(
-    screen.getByRole('switch', { name: 'Charge for UltraFast' })
-  ).not.toBeChecked()
-  await user.selectOptions(savedMode, 'default')
-  await user.click(screen.getByRole('button', { name: 'Save group settings' }))
-  await waitFor(() => expect(put).toHaveBeenCalledTimes(2))
-  expect(
-    (put.mock.calls[1][1] as PricingUpdate).promotions.service_tiers?.map(
-      (rule) => rule.group
-    )
-  ).toEqual(['public'])
   client.clear()
 })
 
