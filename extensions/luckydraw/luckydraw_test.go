@@ -20,6 +20,7 @@ import (
 	"github.com/QuantumNous/new-api/extensions/referral/ledger"
 	"github.com/QuantumNous/new-api/extensions/registrationrisk/guard"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
@@ -27,7 +28,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
+	gormlogger "gorm.io/gorm/logger"
 )
 
 func openLuckyDB(t *testing.T, migrateExtension bool) *gorm.DB {
@@ -97,7 +98,7 @@ func openLuckyDB(t *testing.T, migrateExtension bool) *gorm.DB {
 		common.OptionMapRWMutex.Unlock()
 	})
 	require.NoError(t, model.InitDB())
-	db := model.DB.Session(&gorm.Session{Logger: logger.Default.LogMode(logger.Silent)})
+	db := model.DB.Session(&gorm.Session{Logger: gormlogger.Default.LogMode(gormlogger.Silent)})
 	model.DB, model.LOG_DB = db, db
 	connection, err := db.DB()
 	require.NoError(t, err)
@@ -278,7 +279,9 @@ func TestLuckyConcurrentIdempotencyAndAccumulatedLimits(t *testing.T) {
 	results := make([]*policy.Result, 4)
 	errs := make([]error, 4)
 	for i := range results {
-		wg.Go(func() { results[i], errs[i] = policy.Draw(db, user.Id, "same-request-0001", s.Version, now, false) })
+		wg.Go(func() {
+			results[i], errs[i] = model.UserLuckyDraw(t.Context(), user.Id, "same-request-0001", s.Version, false)
+		})
 	}
 	wg.Wait()
 	fresh := 0
@@ -296,8 +299,11 @@ func TestLuckyConcurrentIdempotencyAndAccumulatedLimits(t *testing.T) {
 	missing, err := policy.ResultFor(db, other.Id, "same-request-0001")
 	require.NoError(t, err)
 	assert.Nil(t, missing)
-	_, err = policy.Draw(db, user.Id, "another-request-01", s.Version, now, false)
+	_, err = model.UserLuckyDraw(t.Context(), user.Id, "another-request-01", s.Version, false)
 	assert.ErrorIs(t, err, policy.ErrAttempts)
+	_, total, err := model.GetUserLogs(user.Id, model.LogFilter{Type: model.LogTypeSystem}, 0, 10)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, total, "concurrent replays and rejected draws must not log extra credits")
 	s = luckySettings(t, db, func(s *policy.Settings) { s.Enabled = false; s.Prizes[1].Quota = 200; s.Prizes[1].Name = "Changed" })
 	replay, err := policy.Draw(db, user.Id, "same-request-0001", 1, now, false)
 	require.NoError(t, err)
@@ -549,6 +555,23 @@ func TestLuckyHTTPAuthorityHistoryIsolationAndReplay(t *testing.T) {
 		Data policy.Result `json:"data"`
 	}
 	require.NoError(t, common.Unmarshal(awarded.Body.Bytes(), &saved))
+	logs, total, err := model.GetUserLogs(user.Id, model.LogFilter{Type: model.LogTypeSystem}, 0, 10)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, total)
+	require.Len(t, logs, 1)
+	assert.Equal(t, user.Username, logs[0].Username)
+	assert.Zero(t, logs[0].Quota)
+	award := logger.FormatQuota(saved.Data.Record.QuotaAwarded)
+	assert.Equal(t, fmt.Sprintf("Lucky draw #%d, %s credited to wallet", saved.Data.Record.ID, award), logs[0].Content)
+	var otherLogData struct {
+		Parts []common.Message `json:"content_parts"`
+	}
+	require.NoError(t, common.UnmarshalJsonStr(logs[0].Other, &otherLogData))
+	require.Len(t, otherLogData.Parts, 1)
+	assert.Equal(t, "Lucky draw #{{draw_id}}, {{quota}} credited to wallet", otherLogData.Parts[0].Key)
+	assert.EqualValues(t, saved.Data.Record.ID, otherLogData.Parts[0].Params["draw_id"])
+	assert.Equal(t, award, otherLogData.Parts[0].Params["quota"])
+
 	snapshotPath := fmt.Sprintf("records/%d", saved.Data.Record.ID)
 	assert.NotEqual(t, http.StatusOK, request("GET", snapshotPath, token, nil).Code)
 	var snapshotResponse struct {

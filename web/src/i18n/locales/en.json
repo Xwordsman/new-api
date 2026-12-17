@@ -5166,6 +5166,7 @@
     "Low balance reminder": "Low balance reminder",
     "Lowest median first-token latency": "Lowest median first-token latency",
     "Lucky draw": "Lucky draw",
+    "Lucky draw #{{draw_id}}, {{quota}} credited to wallet": "Lucky draw #{{draw_id}}, {{quota}} credited to wallet",
     "Lucky draw human verification is not configured": "Lucky draw human verification is not configured",
     "Lucky draw is not enabled": "Lucky draw is not enabled",
     "Lucky draw is outside the activity period": "Lucky draw is outside the activity period",

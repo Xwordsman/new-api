@@ -5166,6 +5166,7 @@
     "Low balance reminder": "Rappel de solde faible",
     "Lowest median first-token latency": "Latence médiane de premier jeton la plus faible",
     "Lucky draw": "Tirage au sort",
+    "Lucky draw #{{draw_id}}, {{quota}} credited to wallet": "Tirage au sort n° {{draw_id}}, {{quota}} crédités sur le portefeuille",
     "Lucky draw human verification is not configured": "La vérification humaine du tirage n’est pas configurée",
     "Lucky draw is not enabled": "Le tirage au sort n’est pas activé",
     "Lucky draw is outside the activity period": "Le tirage est hors de la période prévue",

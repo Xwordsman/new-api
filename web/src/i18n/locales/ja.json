@@ -5166,6 +5166,7 @@
     "Low balance reminder": "残高不足の通知",
     "Lowest median first-token latency": "最初のトークンまでの中央値レイテンシの最小値",
     "Lucky draw": "ラッキー抽選",
+    "Lucky draw #{{draw_id}}, {{quota}} credited to wallet": "ラッキー抽選 #{{draw_id}} で {{quota}} がウォレットに加算されました",
     "Lucky draw human verification is not configured": "抽選の認証が設定されていません",
     "Lucky draw is not enabled": "ラッキー抽選は無効です",
     "Lucky draw is outside the activity period": "現在は抽選の開催期間外です",

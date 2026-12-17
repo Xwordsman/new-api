@@ -5166,6 +5166,7 @@
     "Low balance reminder": "Напоминание о низком балансе",
     "Lowest median first-token latency": "Минимальная медианная задержка первого токена",
     "Lucky draw": "Розыгрыш призов",
+    "Lucky draw #{{draw_id}}, {{quota}} credited to wallet": "Розыгрыш призов № {{draw_id}}, на кошелёк зачислено {{quota}}",
     "Lucky draw human verification is not configured": "Проверка для розыгрыша не настроена",
     "Lucky draw is not enabled": "Розыгрыш не включён",
     "Lucky draw is outside the activity period": "Розыгрыш вне периода проведения",

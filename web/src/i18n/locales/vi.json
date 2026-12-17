@@ -5166,6 +5166,7 @@
     "Low balance reminder": "Nhắc nhở khi số dư thấp",
     "Lowest median first-token latency": "Độ trễ trung vị token đầu tiên thấp nhất",
     "Lucky draw": "Vòng quay may mắn",
+    "Lucky draw #{{draw_id}}, {{quota}} credited to wallet": "Vòng quay may mắn #{{draw_id}}, đã cộng {{quota}} vào ví",
     "Lucky draw human verification is not configured": "Chưa cấu hình xác minh cho vòng quay",
     "Lucky draw is not enabled": "Vòng quay chưa được bật",
     "Lucky draw is outside the activity period": "Hiện không trong thời gian quay thưởng",

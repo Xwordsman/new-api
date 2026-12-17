@@ -5166,6 +5166,7 @@
     "Low balance reminder": "余额不足提醒",
     "Lowest median first-token latency": "最低首 token 延迟中位数",
     "Lucky draw": "幸运抽奖",
+    "Lucky draw #{{draw_id}}, {{quota}} credited to wallet": "幸运抽奖 #{{draw_id}}，奖励 {{quota}} 已发放至钱包",
     "Lucky draw human verification is not configured": "抽奖人机验证尚未配置",
     "Lucky draw is not enabled": "幸运抽奖尚未开启",
     "Lucky draw is outside the activity period": "当前不在抽奖活动时间内",
