@@ -46,7 +46,7 @@ import { formatQuotaWithCurrency } from '@/lib/currency'
 import { formatNumber } from '@/lib/format'
 
 import type { DrawOption, DrawResult, PublicPrize } from '../types'
-import { BatchDetails, BatchRewards } from './batch-details'
+import { BatchRewards } from './batch-details'
 
 const prizeIcons = [Coins, Gift, Star, Gem, Trophy, Award, Cherry, Diamond]
 
@@ -55,6 +55,8 @@ const prizeIcons = [Coins, Gift, Star, Gem, Trophy, Award, Cherry, Diamond]
 export function PrizeWheel(props: {
   prizes: PublicPrize[]
   result?: DrawResult
+  revealedId?: number
+  onReveal: (id: number) => void
   animate: boolean
   disabled: boolean
   pending: boolean
@@ -68,7 +70,7 @@ export function PrizeWheel(props: {
   const reduced = useMediaQuery('(prefers-reduced-motion: reduce)')
   const wheelFace = useRef<HTMLDivElement>(null)
   const previousAngle = useRef(0)
-  const [finishedId, setFinishedId] = useState<number>()
+  const { revealedId, onReveal } = props
   const [skippedId, setSkippedId] = useState<number>()
   const [closedId, setClosedId] = useState<number>()
   const record = props.result?.record
@@ -78,16 +80,12 @@ export function PrizeWheel(props: {
   const prizes = props.result?.prizes ?? props.prizes
   const sector = 360 / Math.max(1, prizes.length)
   const index = prizes.findIndex((prize) => prize.id === record?.prize_id)
-  // Turning motion back on must not replay an already revealed result.
-  if (reduced && record && finishedId !== record.id) {
-    setFinishedId(record.id)
-  }
   const spinning =
     !!record &&
     index >= 0 &&
     props.animate &&
     !reduced &&
-    finishedId !== record.id
+    revealedId !== record.id
   const destination = index >= 0 ? -index * sector : 0
 
   useLayoutEffect(() => {
@@ -100,21 +98,20 @@ export function PrizeWheel(props: {
     if (!spinning) {
       rotate(destination)
       previousAngle.current = destination
+      // Restored draws and reduced motion reveal the result immediately.
+      if (revealedId !== record.id) onReveal(record.id)
       return
     }
     const spin = animate(previousAngle.current, destination + 5 * 360, {
       duration: 3.8,
       ease: [0.18, 0.65, 0.14, 1],
       onUpdate: rotate,
-      onComplete: () => setFinishedId(record.id),
+      onComplete: () => onReveal(record.id),
     })
     return () => spin.stop()
-  }, [record, spinning, destination])
+  }, [record, spinning, destination, revealedId, onReveal])
 
   const topPrize = Math.max(...prizes.map((prize) => prize.quota))
-  const reward =
-    record &&
-    formatQuotaWithCurrency(record.quota_awarded, { locale, abbreviate: false })
   const sectors = prizes.map((_, i) => {
     let color = i % 2 ? 'var(--draw-tint)' : 'var(--card)'
     if (prizes.length % 2 && i === prizes.length - 1) {
@@ -278,73 +275,47 @@ export function PrizeWheel(props: {
           variant='ghost'
           onClick={() => {
             setSkippedId(record.id)
-            setFinishedId(record.id)
+            onReveal(record.id)
           }}
         >
           {t('Skip animation')}
         </Button>
       )}
       {record && !spinning && record.draw_count > 1 && (
-        <>
-          <div className='flex flex-wrap items-center justify-center gap-2 text-sm'>
-            <BatchDetails record={record} />
-            <span>
-              {t('Credited to your wallet: {{amount}}', { amount: reward })}
-            </span>
-          </div>
-          <Dialog
-            key={record.id}
-            open={props.animate && closedId !== record.id}
-            onOpenChange={(open) => {
-              if (!open) setClosedId(record.id)
-            }}
-            title={t('{{draws}} draws', {
-              draws: formatNumber(record.draw_count, locale),
-            })}
-            contentClassName='sm:max-w-md'
-            footer={
-              repeat &&
-              !repeat.reason &&
-              props.chances >= repeat.count && (
-                <Button
-                  disabled={props.disabled}
-                  onClick={() => {
-                    setClosedId(record.id)
-                    props.onDraw(repeat.count)
-                  }}
-                >
-                  {t('Draw {{draws}} again', {
-                    draws: formatNumber(repeat.count, locale),
-                  })}
-                  {repeat.bonus_limited && <> · {t('Base only')}</>}
-                </Button>
-              )
-            }
-          >
-            <BatchRewards
-              record={record}
-              animate={!reduced && skippedId !== record.id}
-            />
-          </Dialog>
-        </>
-      )}
-      {record && !spinning && !(record.draw_count > 1) && (
-        <div
-          role='status'
-          className='text-accent-foreground bg-card/80 flex max-w-full flex-wrap items-center justify-center gap-x-2 rounded-xl px-4 py-2 text-sm shadow-xs'
+        <Dialog
+          key={record.id}
+          open={props.animate && closedId !== record.id}
+          onOpenChange={(open) => {
+            if (!open) setClosedId(record.id)
+          }}
+          title={t('{{draws}} draws', {
+            draws: formatNumber(record.draw_count, locale),
+          })}
+          contentClassName='sm:max-w-md'
+          footer={
+            repeat &&
+            !repeat.reason &&
+            props.chances >= repeat.count && (
+              <Button
+                disabled={props.disabled}
+                onClick={() => {
+                  setClosedId(record.id)
+                  props.onDraw(repeat.count)
+                }}
+              >
+                {t('Draw {{draws}} again', {
+                  draws: formatNumber(repeat.count, locale),
+                })}
+                {repeat.bonus_limited && <> · {t('Base only')}</>}
+              </Button>
+            )
+          }
         >
-          <Sparkle aria-hidden='true' className='size-4 fill-current' />
-          {t(record.prize_name) !== reward && (
-            <span className='font-semibold wrap-anywhere'>
-              {t(record.prize_name)}
-            </span>
-          )}
-          <span>
-            {record.quota_awarded > 0
-              ? t('Credited to your wallet: {{amount}}', { amount: reward })
-              : t('Better luck next time')}
-          </span>
-        </div>
+          <BatchRewards
+            record={record}
+            animate={!reduced && skippedId !== record.id}
+          />
+        </Dialog>
       )}
     </div>
   )

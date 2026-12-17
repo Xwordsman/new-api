@@ -74,6 +74,7 @@ function DrawPageContent(props: { userId: number }) {
   const [token, setToken] = useState('')
   const [challenge, setChallenge] = useState(0)
   const [discardOpen, setDiscardOpen] = useState(false)
+  const [revealedId, setRevealedId] = useState<number>()
   const dashboard = useQuery({
     queryKey: [...DRAW_QUERY_KEY, 'dashboard', props.userId],
     queryFn: getDrawDashboard,
@@ -322,6 +323,8 @@ function DrawPageContent(props: { userId: number }) {
                         <PrizeWheel
                           prizes={data.rules.prizes}
                           result={result}
+                          revealedId={revealedId}
+                          onReveal={setRevealedId}
                           animate={!!draw.data && !draw.data.replay}
                           pending={draw.isPending}
                           disabled={!data.drawable || busy || recovery.isError}
@@ -333,16 +336,8 @@ function DrawPageContent(props: { userId: number }) {
                         {recovery.isError && (
                           <ErrorState onRetry={() => void recovery.refetch()} />
                         )}
-                        <div className='relative space-y-3 text-center empty:hidden'>
-                          {data.reason && (
-                            <p
-                              className='text-muted-foreground text-sm'
-                              role='status'
-                            >
-                              {t(data.reason)}
-                            </p>
-                          )}
-                          {pendingRequest && !busy && (
+                        {pendingRequest && !busy && (
+                          <div className='relative space-y-3 text-center'>
                             <p className='text-muted-foreground text-sm'>
                               {pendingCount && pendingCount > 1 && (
                                 <strong>
@@ -356,22 +351,28 @@ function DrawPageContent(props: { userId: number }) {
                                 'An unfinished draw was found. Retry to recover the same result.'
                               )}
                             </p>
-                          )}
-
-                          {pendingRequest && !busy && !recovery.isError && (
-                            <Button
-                              variant='ghost'
-                              onClick={() => setDiscardOpen(true)}
-                            >
-                              {t('Discard unfinished draw')}
-                            </Button>
-                          )}
-                        </div>
+                            {!recovery.isError && (
+                              <Button
+                                variant='ghost'
+                                onClick={() => setDiscardOpen(true)}
+                              >
+                                {t('Discard unfinished draw')}
+                              </Button>
+                            )}
+                          </div>
+                        )}
                       </>
                     )}
                   </CardContent>
                 </Card>
-                <DrawSummary data={data} />
+                <DrawSummary
+                  data={data}
+                  record={
+                    result?.record.id === revealedId
+                      ? result?.record
+                      : undefined
+                  }
+                />
               </div>
               <Card
                 role='region'

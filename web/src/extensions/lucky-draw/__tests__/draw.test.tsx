@@ -324,9 +324,13 @@ test('no remaining chances blocks drawing and translates the server reason', asy
   dashboard.remaining_amount = '30'
   await renderDraw()
   expect(await screen.findByRole('button', { name: 'Draw now' })).toBeDisabled()
-  expect(screen.getByText(dashboard.reason)).toHaveAttribute('role', 'status')
+  const summary = screen.getByRole('region', { name: 'alice' })
+  expect(summary).toContainElement(screen.getByText(dashboard.reason))
   await act(() => i18next.changeLanguage('zhCN'))
-  expect(screen.getByText('没有剩余抽奖次数')).toHaveAttribute('role', 'status')
+  expect(within(summary).getByText('没有剩余抽奖次数')).toHaveAttribute(
+    'role',
+    'status'
+  )
   expect(api.post).not.toHaveBeenCalled()
 })
 
@@ -494,6 +498,11 @@ test('multi-draw buttons show missing chances and one result includes all prizes
   expect(result.getByText('+$1')).toBeVisible()
   expect(result.getByText('Credited to your wallet: $1.03')).toBeVisible()
   await user.keyboard('{Escape}')
+  const summary = await screen.findByRole('region', { name: 'alice' })
+  expect(summary).toContainElement(
+    screen.getByText('Credited to your wallet: $1.03')
+  )
+  expect(within(summary).getByRole('button', { name: /3 draws/ })).toBeVisible()
   const history = within(
     await screen.findByRole('region', { name: 'My draw history' })
   )
@@ -598,10 +607,14 @@ test('a network failure retries the same identity and updates the wallet only af
   expect(vi.mocked(api.post).mock.calls[1][1]).toEqual(first)
   const skip = await screen.findByRole('button', { name: 'Skip animation' })
   expect(screen.getByRole('button', { name: 'Drawing...' })).toBeDisabled()
-  await user.click(skip)
   expect(
+    screen.queryByText('Credited to your wallet: $0.01')
+  ).not.toBeInTheDocument()
+  await user.click(skip)
+  const summary = screen.getByRole('region', { name: 'alice' })
+  expect(summary).toContainElement(
     await screen.findByText('Credited to your wallet: $0.01')
-  ).toBeVisible()
+  )
   expect(useDrawStore.getState().requests[7]).toMatchObject({
     key: first.request_key,
     resolved: true,

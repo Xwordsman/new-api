@@ -25,13 +25,23 @@ import { toIntlLocale } from '@/i18n/languages'
 import { formatQuotaWithCurrency } from '@/lib/currency'
 import { formatNumber } from '@/lib/format'
 
-import type { DrawDashboard } from '../types'
+import type { DrawDashboard, DrawRecord } from '../types'
+import { BatchDetails } from './batch-details'
 
-export function DrawSummary({ data }: { data: DrawDashboard }) {
+export function DrawSummary({
+  data,
+  record,
+}: {
+  data: DrawDashboard
+  record?: DrawRecord
+}) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const { account, rules, remaining_attempts } = data
   const available = formatNumber(remaining_attempts, locale)
+  const reward =
+    record &&
+    formatQuotaWithCurrency(record.quota_awarded, { locale, abbreviate: false })
   // The recharge rule has its own currency, independent of the wallet display.
   const payment = new Intl.NumberFormat(locale, {
     style: 'currency',
@@ -77,9 +87,14 @@ export function DrawSummary({ data }: { data: DrawDashboard }) {
             className='mt-2 max-w-[70%] text-5xl font-semibold text-white sm:text-5xl'
             value={available}
           />
+          {(rules.enabled || record) && data.reason && (
+            <p role='status' className='mt-2 max-w-[65%] text-sm wrap-anywhere'>
+              {t(data.reason)}
+            </p>
+          )}
           <div
             aria-hidden='true'
-            className='absolute end-[6%] top-1/2 -z-10 -translate-y-1/2'
+            className='absolute end-[6%] top-1/2 -z-10 -translate-y-1/2 @max-xs/summary:origin-right @max-xs/summary:scale-65'
           >
             <Ticket
               className='absolute -start-4 -top-2 size-24 -rotate-35 fill-white/15 text-white/30'
@@ -95,6 +110,29 @@ export function DrawSummary({ data }: { data: DrawDashboard }) {
         </>
       }
     >
+      {record && (
+        <div
+          role='status'
+          className='bg-primary/5 text-accent-foreground flex flex-wrap items-center gap-x-2 gap-y-1 rounded-xl px-4 py-3 text-sm wrap-anywhere'
+        >
+          <Sparkle
+            aria-hidden='true'
+            className='text-primary size-4 fill-current'
+          />
+          {record.draw_count > 1 ? (
+            <BatchDetails record={record} />
+          ) : (
+            t(record.prize_name) !== reward && (
+              <span className='font-semibold'>{t(record.prize_name)}</span>
+            )
+          )}
+          <span>
+            {record.quota_awarded > 0
+              ? t('Credited to your wallet: {{amount}}', { amount: reward })
+              : t('Better luck next time')}
+          </span>
+        </div>
+      )}
       <div className='space-y-3'>
         <RechargeProgress
           label={t('Recharge this round')}
