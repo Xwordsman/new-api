@@ -41,7 +41,7 @@ type Run struct {
 	SyncedAt      int64  `json:"-"`
 }
 
-// GroupState keeps scheduling and prompt rotation independent of history
+// GroupState keeps scheduling and the SVG check count independent of history
 // retention. The system-task lease serializes updates to these cursors.
 type GroupState struct {
 	GroupName   string `gorm:"size:191;primaryKey"`

@@ -279,6 +279,7 @@ function PricingEditor(props: {
           'token-auto-groups',
           'playground-groups',
           'channel-monitor',
+          'benchmark',
           'model-pricing-config',
           'model-pricing-preview',
           'group-display',

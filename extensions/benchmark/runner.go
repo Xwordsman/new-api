@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"math/rand/v2"
 	"strings"
 	"sync"
 	"time"
@@ -120,6 +121,37 @@ func scheduledGroups(db *gorm.DB, s Settings, now int64, manualGroup string) ([]
 	return due, nil
 }
 
+// Assign one shuffled pool per dispatch. If there are more SVG checks than
+// distinct prompts, exhaust each pool before drawing from a fresh permutation.
+func assignSVGPrompts(groups []GroupSettings, prompts []SVGPrompt) map[string]SVGPrompt {
+	pool := make([]SVGPrompt, 0, len(prompts))
+	seen := make(map[string]bool, len(prompts))
+	for _, p := range prompts {
+		p.Prompt = strings.TrimSpace(p.Prompt)
+		if !p.Enabled || p.Prompt == "" || seen[p.Prompt] {
+			continue
+		}
+		seen[p.Prompt] = true
+		pool = append(pool, p)
+	}
+	if len(pool) == 0 {
+		return nil
+	}
+	assigned := make(map[string]SVGPrompt, len(groups))
+	var remaining []int
+	for _, g := range groups {
+		if !g.SVGEnabled {
+			continue
+		}
+		if len(remaining) == 0 {
+			remaining = rand.Perm(len(pool))
+		}
+		assigned[g.Group] = pool[remaining[0]]
+		remaining = remaining[1:]
+	}
+	return assigned
+}
+
 func (h taskHandler) Run(ctx context.Context, task *model.SystemTask, runnerID string) {
 	err := h.run(ctx, model.DB, task, time.Now().Unix())
 	status := model.SystemTaskStatusSucceeded
@@ -161,9 +193,14 @@ func (h taskHandler) run(ctx context.Context, db *gorm.DB, task *model.SystemTas
 	if err != nil {
 		return err
 	}
-	jobs := make([]Run, 0)
+	svgPrompts := assignSVGPrompts(groups, s.SVGPrompts)
+	jobs := make([]Run, 0, len(groups)+len(svgPrompts))
+	states := make([]GroupState, 0, len(groups))
 	for _, g := range groups {
-		var batch []Run
+		prompt, hasSVG := svgPrompts[g.Group]
+		if !g.CandyEnabled && !hasSVG {
+			continue
+		}
 		var state GroupState
 		if err := db.WithContext(ctx).Where("group_name = ?", g.Group).Take(&state).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
@@ -173,36 +210,34 @@ func (h taskHandler) run(ctx context.Context, db *gorm.DB, task *model.SystemTas
 		if g.CandyEnabled {
 			r := base
 			r.Kind, r.Prompt, r.Expected = "candy", s.CandyPrompt, s.CandyAnswer
-			batch = append(batch, r)
+			jobs = append(jobs, r)
 		}
-		prompts := make([]SVGPrompt, 0)
-		for _, p := range s.SVGPrompts {
-			if p.Enabled {
-				prompts = append(prompts, p)
-			}
-		}
-		if g.SVGEnabled && len(prompts) > 0 {
-			p := prompts[state.SVGSequence%int64(len(prompts))]
+		if hasSVG {
 			state.SVGSequence++
 			r := base
-			r.Kind, r.PromptName, r.Prompt = "svg", p.Name, p.Prompt
-			batch = append(batch, r)
-		}
-		if len(batch) == 0 {
-			continue
+			r.Kind, r.PromptName, r.Prompt = "svg", prompt.Name, prompt.Prompt
+			jobs = append(jobs, r)
 		}
 		if payload.Group == "" {
 			state.LastAutoAt = now
 		}
-		if err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-			if err := tx.Create(&batch).Error; err != nil {
-				return err
-			}
-			return tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "group_name"}}, DoUpdates: clause.AssignmentColumns([]string{"last_auto_at", "svg_sequence"})}).Create(&state).Error
-		}); err != nil {
+		states = append(states, state)
+	}
+	if len(jobs) == 0 {
+		return nil
+	}
+	// Commit the whole draw together so a retry cannot split a slot into
+	// independently shuffled batches after a partial write.
+	if err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.CreateInBatches(&jobs, 20).Error; err != nil {
 			return err
 		}
-		jobs = append(jobs, batch...)
+		return tx.Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "group_name"}},
+			DoUpdates: clause.AssignmentColumns([]string{"last_auto_at", "svg_sequence"}),
+		}).Create(&states).Error
+	}); err != nil {
+		return err
 	}
 	// Four bounded workers avoid head-of-line blocking across groups while
 	// keeping platform probe traffic predictable (no retries on a bad answer).

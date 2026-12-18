@@ -950,9 +950,7 @@ it('queues an administrator regeneration once, opens the new record and preserve
     name: 'Regenerate this result?',
   })
   expect(
-    within(confirm).getByText(
-      /Automatic detection times and prompt rotation stay unchanged/
-    )
+    within(confirm).getByText(/Scheduled checks run as usual/)
   ).toBeVisible()
   await user.click(
     within(confirm).getByRole('button', { name: 'Regenerate result' })

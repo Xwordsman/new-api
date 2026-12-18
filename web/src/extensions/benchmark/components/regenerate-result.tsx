@@ -90,7 +90,7 @@ export function RegenerateResult(props: {
             }}
             title={t('Regenerate this result?')}
             desc={t(
-              'Reuse the saved group, model and prompt. The original result is retained. Automatic detection times and prompt rotation stay unchanged.'
+              'Reuse the saved group, model and prompt. The original result is retained. Scheduled checks run as usual.'
             )}
             confirmText={t('Regenerate result')}
             isLoading={regenerate.isPending}

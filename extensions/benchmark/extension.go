@@ -3,16 +3,17 @@ package benchmark
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -125,6 +126,19 @@ func respond(c *gin.Context, data any, err error) {
 	common.ApiErrorT(c, "Unable to load benchmark data")
 }
 
+// Apply the pricing order to display data independently of the probe queue.
+func orderGroups(groups []GroupSettings) []GroupSettings {
+	byName := make(map[string]GroupSettings, len(groups))
+	for _, g := range groups {
+		byName[g.Group] = g
+	}
+	ordered := make([]GroupSettings, 0, len(groups))
+	for _, name := range setting.OrderGroupNames(slices.Collect(maps.Keys(byName))) {
+		ordered = append(ordered, byName[name])
+	}
+	return ordered
+}
+
 func adminSettings(c *gin.Context) {
 	db := model.DB.WithContext(c.Request.Context())
 	s, _, err := getSettings(db)
@@ -136,8 +150,9 @@ func adminSettings(c *gin.Context) {
 		Group  string   `json:"group"`
 		Models []string `json:"models"`
 	}
-	groups := make([]availableGroup, 0)
-	for group := range ratio_setting.GetGroupRatioCopy() {
+	names := slices.Collect(maps.Keys(ratio_setting.GetGroupRatioCopy()))
+	groups := make([]availableGroup, 0, len(names))
+	for _, group := range setting.OrderGroupNames(names) {
 		if group == "" || group == "auto" {
 			continue
 		}
@@ -148,7 +163,7 @@ func adminSettings(c *gin.Context) {
 		}
 		groups = append(groups, availableGroup{Group: group, Models: models})
 	}
-	slices.SortFunc(groups, func(a, b availableGroup) int { return strings.Compare(a.Group, b.Group) })
+	s.Groups = orderGroups(s.Groups)
 	respond(c, gin.H{"settings": s, "available_groups": groups}, nil)
 }
 
@@ -160,6 +175,7 @@ func updateSettings(c *gin.Context) {
 		return
 	}
 	saved, err := saveSettings(model.DB.WithContext(c.Request.Context()), s)
+	saved.Groups = orderGroups(saved.Groups)
 	respond(c, saved, err)
 }
 
@@ -226,7 +242,7 @@ func getSnapshot(c *gin.Context) {
 
 func buildSnapshot(db *gorm.DB, s Settings, userGroup string, now int64) (snapshot, error) {
 	data := snapshot{Enabled: s.Enabled, UpdatedAt: now, RefreshSeconds: 15, HistoryHours: s.HistoryHours, Groups: []publicGroup{}}
-	for _, config := range visibleGroups(s, userGroup) {
+	for _, config := range orderGroups(visibleGroups(s, userGroup)) {
 		g := publicGroup{GroupSettings: config, IntervalSeconds: config.interval(s), Runs: []RunSummary{}}
 		var latest GroupState
 		err := db.Where("group_name = ?", config.Group).Take(&latest).Error

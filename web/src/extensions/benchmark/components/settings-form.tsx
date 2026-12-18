@@ -46,6 +46,7 @@ import { Input } from '@/components/ui/input'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
+import { orderGroupNames } from '@/lib/group-order'
 import { STATUS_QUERY_KEY } from '@/lib/status-query'
 
 import { saveBenchmarkSettings } from '../api'
@@ -77,12 +78,13 @@ export function BenchmarkSettingsForm(props: { data: SettingsResponse }) {
       toast.success(t('Benchmark settings saved'))
     },
   })
-  const options = [
+  const groupOrder = [
     ...new Set([
       ...props.data.available_groups.map((g) => g.group),
       ...groups.map((g) => g.group),
     ]),
-  ].map((group) => ({ label: group, value: group }))
+  ]
+  const options = groupOrder.map((group) => ({ label: group, value: group }))
   return (
     <Form {...form}>
       <form
@@ -230,7 +232,7 @@ export function BenchmarkSettingsForm(props: { data: SettingsResponse }) {
                       placeholder={t('Select groups')}
                       onChange={(selected) =>
                         field.onChange(
-                          selected.map(
+                          orderGroupNames(selected, groupOrder).map(
                             (group) =>
                               groups.find((g) => g.group === group) ?? {
                                 group,
@@ -252,7 +254,7 @@ export function BenchmarkSettingsForm(props: { data: SettingsResponse }) {
                   </FormControl>
                   <FormDescription>
                     {t(
-                      'Select groups, then choose the GPT model to sample in each group. Group access permissions still apply.'
+                      'Choose a GPT model for each group. Users see only groups they can access, in the order set in Group pricing.'
                     )}
                   </FormDescription>
                   <FormMessage />
@@ -415,7 +417,7 @@ export function BenchmarkSettingsForm(props: { data: SettingsResponse }) {
             </div>
             <p className='text-muted-foreground text-sm'>
               {t(
-                'Enabled prompts rotate in order for each group. SVG success checks structure, not artistic quality.'
+                'Each batch assigns enabled prompts at random. All distinct prompts are used before any repeat. SVG checks validate structure only.'
               )}
             </p>
             {prompts.fields.map((prompt, index) => (

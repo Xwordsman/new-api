@@ -104,6 +104,32 @@ it('saves the history display range independently from global and group detectio
   client.clear()
 })
 
+it('inserts a newly selected group in pricing order and keeps the existing model', async () => {
+  const user = userEvent.setup()
+  const client = renderSettings({
+    ...fixture,
+    available_groups: [...fixture.available_groups].reverse(),
+  })
+  await user.click(await screen.findByRole('button', { name: 'gpt-public' }))
+  const model = screen.getByRole('textbox', { name: 'Model' })
+  await user.clear(model)
+  await user.type(model, 'gpt-custom')
+  await user.click(screen.getByRole('combobox', { name: 'Benchmark groups' }))
+  await user.click(await screen.findByRole('option', { name: 'gpt-fast' }))
+  await user.keyboard('{Escape}')
+  const groups = screen.getAllByRole('button', { name: /^gpt-(fast|public)$/ })
+  expect(groups[0]).toHaveAccessibleName('gpt-fast')
+  expect(groups[1]).toHaveAccessibleName('gpt-public')
+  expect(screen.getByRole('textbox', { name: 'Model' })).toHaveValue(
+    'gpt-custom'
+  )
+  await user.click(groups[0])
+  expect(screen.getAllByRole('textbox', { name: 'Model' })[0]).toHaveValue(
+    'gpt-5'
+  )
+  client.clear()
+})
+
 it('rejects unsupported history ranges without accepting arbitrary hours', () => {
   expect(
     benchmarkSettingsSchema.safeParse({

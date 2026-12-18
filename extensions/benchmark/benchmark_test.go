@@ -245,15 +245,18 @@ func TestBenchmarkHistoryMatrix(t *testing.T) {
 func benchmarkTestSettings(t *testing.T) Settings {
 	t.Helper()
 	groups := ratio_setting.GroupRatio2JSONString()
+	order := setting.GroupDisplayOrderJSONString()
 	usable := setting.UserUsableGroups2JSONString()
 	special := ratio_setting.GetGroupRatioSetting().GroupSpecialUsableGroup.MarshalJSONString()
 	t.Cleanup(func() {
 		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(groups))
+		require.NoError(t, setting.UpdateGroupDisplayOrder(order))
 		require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(usable))
 		require.NoError(t, ratio_setting.GetGroupRatioSetting().GroupSpecialUsableGroup.UnmarshalJSON([]byte(special)))
 	})
 	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"public":1,"fast":1,"private":1}`))
 	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"public":"Public","fast":"Fast"}`))
+	require.NoError(t, setting.UpdateGroupDisplayOrder(`["public","fast"]`))
 	require.NoError(t, ratio_setting.GetGroupRatioSetting().GroupSpecialUsableGroup.UnmarshalJSON([]byte(`{}`)))
 	s := defaultSettings()
 	s.Enabled = true
@@ -387,8 +390,10 @@ func TestBenchmarkSettingsAndScheduleMatrix(t *testing.T) {
 			require.Len(t, runs, 4)
 			assert.True(t, runs[0].Manual)
 			assert.False(t, runs[2].Manual)
-			assert.Equal(t, "First", runs[1].PromptName)
-			assert.Equal(t, "Second", runs[3].PromptName)
+			for _, svg := range []Run{runs[1], runs[3]} {
+				assert.Equal(t, "svg", svg.Kind)
+				assert.Contains(t, []SVGPrompt{s.SVGPrompts[0], s.SVGPrompts[2]}, SVGPrompt{Name: svg.PromptName, Prompt: svg.Prompt, Enabled: true})
+			}
 			assert.Equal(t, artwork, string(runs[3].Output))
 			for _, r := range runs {
 				assert.Equal(t, "passed", r.Status)
@@ -450,11 +455,70 @@ func TestBenchmarkSettingsAndScheduleMatrix(t *testing.T) {
 			require.NoError(t, db.Model(&Run{}).Where("id = ?", old.ID).Count(&count).Error)
 			assert.Zero(t, count)
 			require.NoError(t, db.Where("group_name = ?", "public").Take(&state).Error)
-			assert.Equal(t, int64(3), state.SVGSequence, "retention must not reset rotation")
+			assert.Equal(t, int64(3), state.SVGSequence, "retention must not reset the SVG check count")
 			data, err = buildSnapshot(db, s, "member", now)
 			require.NoError(t, err)
 			for _, group := range data.Groups {
 				assert.Zero(t, group.NextAt, "disabled checks have no next detection time")
+			}
+		})
+	}
+}
+
+func TestBenchmarkSVGPromptBatch(t *testing.T) {
+	dialects := []string{"sqlite"}
+	if os.Getenv("BENCHMARK_TEST_EXTERNAL") == "1" {
+		dialects = append(dialects, "mysql", "postgres")
+	}
+	for _, dialect := range dialects {
+		t.Run(dialect, func(t *testing.T) {
+			db := benchmarkTestDB(t, dialect)
+			s := benchmarkTestSettings(t)
+			require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"public":1,"fast":1,"private":1,"plus":1,"pro":1,"vip":1,"team":1,"later":1}`))
+			s.Groups[2].SVGEnabled = true // Disabled group.
+			for _, name := range []string{"plus", "pro", "vip", "team", "later"} {
+				s.Groups = append(s.Groups, GroupSettings{Group: name, Model: "gpt-5", Enabled: true, SVGEnabled: true})
+			}
+			s.SVGPrompts = append(s.SVGPrompts, SVGPrompt{Name: "Duplicate", Prompt: " Draw first ", Enabled: true})
+			for _, name := range []string{"third", "fourth", "fifth", "sixth"} {
+				s.SVGPrompts = append(s.SVGPrompts, SVGPrompt{Name: name, Prompt: "Draw " + name, Enabled: true})
+			}
+			s, err := saveSettings(db, s)
+			require.NoError(t, err)
+			now := time.Date(2026, time.November, 16, 12, 0, 15, 0, time.Local).Unix()
+			require.NoError(t, db.Create(&GroupState{GroupName: "later", LastAutoAt: now - 10}).Error)
+			h := taskHandler{execute: func(_ context.Context, _, _, prompt string, _ int) (ProbeResult, error) {
+				if prompt == s.CandyPrompt {
+					return ProbeResult{Output: s.CandyAnswer}, nil
+				}
+				return ProbeResult{Output: "<svg><text>" + prompt + "</text></svg>"}, nil
+			}}
+			require.NoError(t, h.run(t.Context(), db, &model.SystemTask{TaskID: "five-groups"}, now))
+			var runs []Run
+			require.NoError(t, db.Where("kind = ?", "svg").Find(&runs).Error)
+			var groups []string
+			seen := make(map[string]bool)
+			for _, r := range runs {
+				groups = append(groups, r.GroupName)
+				assert.Equal(t, "passed", r.Status)
+				assert.Equal(t, "<svg><text>"+r.Prompt+"</text></svg>", string(r.Output))
+				assert.NotEqual(t, "Disabled", r.PromptName)
+				assert.NotEqual(t, "Duplicate", r.PromptName)
+				assert.NotContains(t, seen, r.Prompt)
+				seen[r.Prompt] = true
+			}
+			assert.ElementsMatch(t, []string{"public", "plus", "pro", "vip", "team"}, groups)
+
+			// The next slot has six SVG groups but only two distinct prompts.
+			s.SVGPrompts = s.SVGPrompts[:4]
+			_, err = saveSettings(db, s)
+			require.NoError(t, err)
+			require.NoError(t, h.run(t.Context(), db, &model.SystemTask{TaskID: "short-pool"}, now+3600))
+			var draws []string
+			require.NoError(t, db.Model(&Run{}).Where("task_id = ? AND kind = ?", "short-pool", "svg").Order("id").Pluck("prompt", &draws).Error)
+			require.Len(t, draws, 6)
+			for i := 0; i < len(draws); i += 2 {
+				assert.ElementsMatch(t, []string{"Draw first", "Draw second"}, draws[i:i+2])
 			}
 		})
 	}
@@ -571,6 +635,13 @@ func TestBenchmarkSnapshotAndDetailRespectVisibilityAndKeepFullTotals(t *testing
 	assert.Equal(t, int64(601), data.Summary.CandyPassed)
 	assert.Equal(t, int64(1), data.Summary.Anomalies)
 	assert.Zero(t, data.Summary.SVGTotal)
+	require.NoError(t, setting.UpdateGroupDisplayOrder(`["private","fast","unknown"]`))
+	data, err = buildSnapshot(db, s, "member", now)
+	require.NoError(t, err)
+	require.Len(t, data.Groups, 2)
+	assert.Equal(t, "fast", data.Groups[0].Group)
+	assert.Equal(t, "public", data.Groups[1].Group)
+	assert.Len(t, data.Groups[1].Runs, 600)
 	previousDB := model.DB
 	model.DB = db
 	t.Cleanup(func() { model.DB = previousDB })
@@ -749,7 +820,7 @@ func TestBenchmarkRegenerationMatrix(t *testing.T) {
 					assert.Equal(t, source, unchanged)
 					var cursor GroupState
 					require.NoError(t, db.First(&cursor).Error)
-					assert.Equal(t, state, cursor, "regeneration must not advance the automatic schedule or SVG rotation")
+					assert.Equal(t, state, cursor, "regeneration must not advance the automatic schedule or SVG check count")
 					after, err := buildSnapshot(db, s, "member", now)
 					require.NoError(t, err)
 					assert.Equal(t, before.Groups[0].NextAt, after.Groups[0].NextAt)
