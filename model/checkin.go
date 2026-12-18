@@ -57,7 +57,10 @@ func ReadCheckinActivity(db *gorm.DB, userID int, start, end int64, minRequestQu
 		if kind == LogTypeRefund {
 			entry.refunded += min(quota, common.MaxWalletQuota-entry.refunded)
 		} else {
-			entry.paid = max(entry.paid, checkinWalletCharge(quota, other.String))
+			var info walletChargeInfo
+			if other.String == "" || common.UnmarshalJsonStr(other.String, &info) == nil {
+				entry.paid = max(entry.paid, info.walletCharge(quota))
+			}
 		}
 		charges[id] = entry
 	}
@@ -92,19 +95,17 @@ func ReadCheckinActivity(db *gorm.DB, userID int, start, end int64, minRequestQu
 	return progress, nil
 }
 
-func checkinWalletCharge(quota int, other string) int {
-	var info struct {
-		Task         bool `json:"is_task"`
-		EmptyFailure bool `json:"empty_failure"`
-		Stream       struct {
-			Status string `json:"status"`
-		} `json:"stream_status"`
-		Source string `json:"billing_source"`
-		Wallet int    `json:"wallet_quota_deducted"`
-	}
-	if other != "" && common.UnmarshalJsonStr(other, &info) != nil {
-		return 0
-	}
+type walletChargeInfo struct {
+	Task         bool `json:"is_task"`
+	EmptyFailure bool `json:"empty_failure"`
+	Stream       struct {
+		Status string `json:"status"`
+	} `json:"stream_status"`
+	Source string `json:"billing_source"`
+	Wallet int    `json:"wallet_quota_deducted"`
+}
+
+func (info walletChargeInfo) walletCharge(quota int) int {
 	if info.Task || info.EmptyFailure || (info.Stream.Status != "" && info.Stream.Status != "ok") {
 		return 0
 	}

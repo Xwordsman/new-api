@@ -51,6 +51,23 @@ export function DrawSummary({
     maximumFractionDigits: 6,
   })
   const threshold = Number(rules.threshold_amount)
+  const spend = rules.recharge_mode === 'spend'
+  const remaining = Number(data.remaining_amount)
+  const principal = Number(data.available_principal ?? 0)
+  const amount = payment.format(remaining)
+  let nextChance: string
+  if (!spend) {
+    nextChance = t('Recharge {{amount}} more to earn 1 draw chance.', {
+      amount,
+    })
+  } else if (principal < remaining) {
+    nextChance = t(
+      'Recharge at least {{topup}}, then spend {{amount}} to earn 1 draw chance.',
+      { topup: payment.format(remaining - principal), amount }
+    )
+  } else {
+    nextChance = t('Spend {{amount}} more to earn 1 draw chance.', { amount })
+  }
   const current = Number(data.qualified_amount)
   const progress = threshold > 0 ? (current / threshold) * 100 : 0
   const stats = [
@@ -135,17 +152,20 @@ export function DrawSummary({
       )}
       <div className='space-y-3'>
         <RechargeProgress
-          label={t('Recharge this round')}
+          label={spend ? t('Progress this round') : t('Recharge this round')}
           value={progress}
           current={payment.format(current)}
           threshold={payment.format(threshold)}
         />
-        {rules.enabled && account.state === 'active' && (
-          <p className='text-muted-foreground text-sm'>
-            {t('Recharge {{amount}} more to earn 1 draw chance.', {
-              amount: payment.format(Number(data.remaining_amount)),
+        {spend && (
+          <p className='text-sm'>
+            {t('Eligible principal left: {{amount}}', {
+              amount: payment.format(principal),
             })}
           </p>
+        )}
+        {rules.enabled && account.state === 'active' && (
+          <p className='text-muted-foreground text-sm'>{nextChance}</p>
         )}
       </div>
     </RewardSummary>

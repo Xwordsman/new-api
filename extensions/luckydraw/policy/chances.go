@@ -52,17 +52,22 @@ func RecordChancePayment(tx *gorm.DB, p payments.PaymentRecord) error {
 	if err != nil {
 		return err
 	}
+	return recordPayment(tx, s, p)
+}
+
+func recordPayment(tx *gorm.DB, s Settings, p payments.PaymentRecord) error {
 	var entry ChancePayment
-	err = tx.First(&entry, "payment_id = ?", p.ID).Error
+	err := tx.First(&entry, "payment_id = ?", p.ID).Error
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return err
 	}
 	if entry.PaymentID == 0 {
-		if p.ID <= s.CutoverPaymentID || p.PaidAt < s.CutoverAt || p.Historical {
+		if p.Historical || (s.RechargeMode == "spend" && p.PaidAt < SpendStartsAt) || (s.RechargeMode == "lifetime" && (p.ID <= s.CutoverPaymentID || p.PaidAt < s.CutoverAt)) {
 			return nil
 		}
 		included := s.Enabled && p.PaidAt >= s.StartsAt && (s.EndsAt == 0 || p.PaidAt < s.EndsAt) && (p.Source != payments.PaymentSourceSubscription || s.IncludeSubscriptions)
 		entry = ChancePayment{PaymentID: p.ID, UserID: p.UserID, TradeNo: p.TradeNo, Included: included, ThresholdAmount: s.ThresholdAmount, Currency: s.Currency, Units: "0", NetAmount: "0", SettingsVersion: s.Version, CreatedAt: time.Now().Unix()}
+		entry.Mode, entry.PaidAt, entry.CNYPerUSD = s.RechargeMode, p.PaidAt, p.CNYPerUSD
 	}
 	if entry.UserID != p.UserID {
 		return ErrUnavailable
@@ -74,15 +79,14 @@ func RecordChancePayment(tx *gorm.DB, p payments.PaymentRecord) error {
 			return err
 		}
 	}
-	amount, ok := new(big.Rat).SetString(net.String())
-	if !ok {
-		return ErrUnavailable
+	if entry.Mode == "spend" {
+		return recordPrincipal(tx, entry, net)
 	}
 	threshold, ok := new(big.Rat).SetString(entry.ThresholdAmount)
 	if !ok || threshold.Sign() <= 0 {
 		return ErrUnavailable
 	}
-	units := new(big.Rat).Quo(amount, threshold)
+	units := new(big.Rat).Quo(net.Rat(), threshold)
 	previous, ok := new(big.Rat).SetString(entry.Units)
 	if !ok {
 		return ErrUnavailable
@@ -92,11 +96,15 @@ func RecordChancePayment(tx *gorm.DB, p payments.PaymentRecord) error {
 	if err := tx.Save(&entry).Error; err != nil {
 		return err
 	}
+	return applyChanceDelta(tx, p.UserID, delta, entry)
+}
+
+func applyChanceDelta(tx *gorm.DB, userID int, delta *big.Rat, source ChancePayment) error {
 	if delta.Sign() == 0 {
 		return nil
 	}
-	a := Account{UserID: p.UserID, State: "active"}
-	if err := tx.First(&a, "user_id = ?", p.UserID).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+	a := Account{UserID: userID, State: "active"}
+	if err := tx.First(&a, "user_id = ?", userID).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return err
 	}
 	if a.EarnedUnits == "" {
@@ -113,11 +121,14 @@ func RecordChancePayment(tx *gorm.DB, p payments.PaymentRecord) error {
 	}
 	if delta.Sign() < 0 && balance < 0 {
 		a.State, a.Reason, a.UpdatedBy, a.UpdatedAt = "paused", "Recharge refund affected spent draw chances; administrator review required", 0, time.Now().Unix()
-		detail, err := common.Marshal(map[string]any{"payment_id": p.ID, "trade_no": p.TradeNo, "chance_debt": -balance})
+		if source.PaymentID == 0 {
+			a.Reason = "Usage refund affected spent draw chances; administrator review required"
+		}
+		detail, err := common.Marshal(map[string]any{"payment_id": source.PaymentID, "trade_no": source.TradeNo, "chance_debt": -balance})
 		if err != nil {
 			return err
 		}
-		if err := tx.Create(&Audit{UserID: p.UserID, Action: "refund_review", Detail: string(detail), CreatedAt: a.UpdatedAt}).Error; err != nil {
+		if err := tx.Create(&Audit{UserID: userID, Action: "refund_review", Detail: string(detail), CreatedAt: a.UpdatedAt}).Error; err != nil {
 			return err
 		}
 	}

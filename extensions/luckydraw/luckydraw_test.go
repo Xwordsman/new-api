@@ -67,6 +67,7 @@ func openLuckyDB(t *testing.T, migrateExtension bool) *gorm.DB {
 	oldPayment, oldSubscription, oldRefund := model.CheckinPaymentHook, model.CheckinSubscriptionPaymentHook, model.CheckinRefundHook
 	oldRedemption := model.CheckinRedemptionPaymentHook
 	oldChanged := payments.PaymentChanged
+	oldReader := policy.ReadSpend
 	payments.PaymentChanged = nil
 	common.OptionMapRWMutex.Lock()
 	oldOptions := common.OptionMap
@@ -93,6 +94,7 @@ func openLuckyDB(t *testing.T, migrateExtension bool) *gorm.DB {
 		model.CheckinPaymentHook, model.CheckinSubscriptionPaymentHook, model.CheckinRefundHook = oldPayment, oldSubscription, oldRefund
 		model.CheckinRedemptionPaymentHook = oldRedemption
 		payments.PaymentChanged = oldChanged
+		policy.ReadSpend = oldReader
 		common.OptionMapRWMutex.Lock()
 		common.OptionMap = oldOptions
 		common.OptionMapRWMutex.Unlock()
@@ -123,6 +125,7 @@ func openLuckyDB(t *testing.T, migrateExtension bool) *gorm.DB {
 	t.Logf("database: %s %s", dialect, version)
 
 	tables := []any{
+		&policy.SpendCharge{}, &policy.SpendCursor{}, &model.Task{},
 		&policy.ChancePayment{}, &policy.ChanceAdjustment{}, &policy.Settings{}, &policy.Account{}, &policy.Pool{}, &policy.Stock{}, &policy.Record{}, &policy.Audit{},
 		&payments.PaymentRefund{}, &payments.PaymentRecord{}, &payments.Audit{}, &payments.Account{}, &payments.Settings{},
 		&model.Checkin{}, &guard.Account{}, &model.UserSession{}, &model.UserAccessToken{},
@@ -134,12 +137,13 @@ func openLuckyDB(t *testing.T, migrateExtension bool) *gorm.DB {
 	}
 	hostTables := []any{&model.User{}, &model.TopUp{}, &model.SubscriptionOrder{}, &model.UserSession{}, &model.UserAccessToken{}, &model.Option{}, &model.AuditLog{}, &model.Log{}, &guard.Account{}}
 	if migrateExtension {
-		hostTables = append(hostTables, &model.Checkin{})
+		hostTables = append(hostTables, &model.Checkin{}, &model.Task{})
 	}
 	require.NoError(t, db.AutoMigrate(hostTables...))
 	require.NoError(t, payments.Migrate(db))
 	if migrateExtension {
 		require.NoError(t, policy.Migrate(db))
+		luckydraw.Initialize()
 	}
 	return db
 }
@@ -163,6 +167,7 @@ func luckySettings(t *testing.T, db *gorm.DB, edit func(*policy.Settings)) polic
 }
 
 func payable(s *policy.Settings) {
+	s.RechargeMode = "lifetime"
 	s.Enabled, s.ThresholdAmount, s.Timezone = true, "50", "UTC"
 	for i := range s.Prizes {
 		s.Prizes[i].Weight = 0
@@ -827,6 +832,182 @@ func TestLuckyMultiDrawRejectsUnpayableBatch(t *testing.T) {
 	assert.Equal(t, 5, d.RemainingAttempts)
 	assert.Zero(t, d.Account.TotalQuota)
 	assert.Zero(t, d.Account.SpentChances)
+}
+
+func TestLuckySpendUpgradePreservesReceiptsAndProgress(t *testing.T) {
+	db := openLuckyDB(t, true)
+	user := luckyUser(t, db, common.RoleCommonUser)
+	start := policy.SpendStartsAt
+	require.Equal(t, "2026-12-17 00:00", time.Unix(start, 0).In(time.FixedZone("CST", 8*3600)).Format("2006-01-02 15:04"))
+	s := luckySettings(t, db, payable)
+	require.NoError(t, db.Model(&policy.Settings{}).Where("id = 1").Updates(map[string]any{"scheme_version": 2, "cutover_at": start}).Error)
+	require.NoError(t, payments.RecordPayment(db, user.Id, "old-order", "epay", ledger.Payment{Amount: "75", Currency: "CNY", PaidAt: start}))
+	giveChances(t, db, user.Id, 5)
+	_, err := policy.Draw(db, user.Id, "before-spend-switch", s.Version, time.Unix(start+1, 0), false)
+	require.NoError(t, err)
+	payments.PaymentChanged = nil
+	require.NoError(t, payments.RecordPayment(db, user.Id, "uncredited", "epay", ledger.Payment{Amount: "50", Currency: "CNY", PaidAt: start + 10}))
+	require.NoError(t, payments.RecordPayment(db, user.Id, "pre-campaign", "epay", ledger.Payment{Amount: "3000", Currency: "CNY", PaidAt: start - 1}))
+	for _, column := range []string{"mode", "paid_at", "cny_per_usd", "matched_amount"} {
+		require.NoError(t, db.Migrator().DropColumn(&policy.ChancePayment{}, column))
+	}
+	require.NoError(t, db.Migrator().DropTable(&policy.SpendCharge{}, &policy.SpendCursor{}))
+	for range 2 {
+		require.NoError(t, luckydraw.Migrate(db))
+	}
+	updated, err := policy.GetSettings(db)
+	require.NoError(t, err)
+	assert.Equal(t, "spend", updated.RechargeMode)
+	assert.Equal(t, s.Version+1, updated.Version)
+	assert.Equal(t, s.Prizes, updated.Prizes)
+	assert.Equal(t, s.Multi, updated.Multi)
+	require.True(t, db.Migrator().HasIndex(&policy.ChancePayment{}, "idx_extension_lucky_draw_payments_user_id"))
+	var old policy.ChancePayment
+	require.NoError(t, db.First(&old, "trade_no = ?", "old-order").Error)
+	assert.Error(t, db.Create(&old).Error)
+	unit := int(common.QuotaPerUnit)
+	require.NoError(t, db.Create(&[]model.Log{
+		{UserId: user.Id, TokenId: 1, RequestId: "old-spend", CreatedAt: start + 2, Type: model.LogTypeConsume, Quota: 200 * unit},
+		{UserId: user.Id, TokenId: 1, RequestId: "new-spend", CreatedAt: start + 11, Type: model.LogTypeConsume, Quota: 25 * unit},
+	}).Error)
+	for range 2 {
+		d, err := policy.Dashboard(db, user.Id, time.Unix(start+30, 0))
+		require.NoError(t, err)
+		assert.Equal(t, 6, d.RemainingAttempts)
+		assert.EqualValues(t, 1, d.Account.SpentChances)
+		assert.EqualValues(t, 5, d.Account.ManualChances)
+		assert.Equal(t, "0", d.QualifiedAmount)
+		assert.Equal(t, "25", d.AvailablePrincipal)
+		require.NoError(t, luckydraw.Migrate(db))
+	}
+	replay, err := policy.ResultFor(db, user.Id, "before-spend-switch")
+	require.NoError(t, err)
+	require.NotNil(t, replay)
+	assert.Equal(t, 100, replay.Record.QuotaAwarded)
+	require.NoError(t, payments.Refund(db, "epay", "old-order", "25", "CNY"))
+	d, err := policy.Dashboard(db, user.Id, time.Unix(start+31, 0))
+	require.NoError(t, err)
+	assert.Equal(t, 5, d.RemainingAttempts)
+	assert.Equal(t, "25", d.QualifiedAmount)
+}
+
+func TestLuckySpendWalletMatchingAndRefunds(t *testing.T) {
+	db := openLuckyDB(t, true)
+	common.SQLitePath = filepath.ToSlash(filepath.Join(t.TempDir(), "spend-logs.db"))
+	t.Setenv("LOG_SQL_DSN", "local")
+	require.NoError(t, model.InitLogDB())
+	logs, err := model.LOG_DB.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, logs.Close()) })
+	require.NoError(t, model.LOG_DB.AutoMigrate(&model.Log{}))
+	user := luckyUser(t, db, common.RoleCommonUser)
+	s := luckySettings(t, db, func(s *policy.Settings) { s.Enabled = true; s.IncludeSubscriptions = true })
+	require.Equal(t, "spend", s.RechargeMode)
+	assert.False(t, s.IncludeSubscriptions)
+	start := policy.SpendStartsAt
+	unit := int(common.QuotaPerUnit)
+	record := func(id string, at int64, quota int, other string, kind int) {
+		t.Helper()
+		require.NoError(t, model.LOG_DB.Create(&model.Log{UserId: user.Id, TokenId: 1, RequestId: id, CreatedAt: start + at, Type: kind, Quota: quota * unit, Other: other}).Error)
+	}
+	require.NoError(t, payments.RecordPayment(db, user.Id, "past", "epay", ledger.Payment{Amount: "3000", Currency: "CNY", PaidAt: start - 1}))
+	require.NoError(t, payments.RecordSubscriptionPayment(db, user.Id, "sub", "stripe", ledger.Payment{Amount: "100", Currency: "CNY", PaidAt: start}))
+	record("past", 1, 246, "", model.LogTypeConsume)
+	d, err := policy.Dashboard(db, user.Id, time.Unix(start+1, 0))
+	require.NoError(t, err)
+	assert.Zero(t, d.RemainingAttempts)
+	assert.Equal(t, "0", d.AvailablePrincipal)
+	require.NoError(t, payments.RecordPayment(db, user.Id, "first", "epay", ledger.Payment{Amount: "20", Currency: "CNY", PaidAt: start + 2}))
+	record("early", 3, 100, "", model.LogTypeConsume)
+	require.NoError(t, payments.RecordPayment(db, user.Id, "second", "epay", ledger.Payment{Amount: "80", Currency: "CNY", PaidAt: start + 4}))
+	record("reward", 5, 200, "", model.LogTypeSystem)
+	record("failed", 5, 100, `{"stream_status":{"status":"error"}}`, model.LogTypeConsume)
+	record("sub", 5, 100, `{"billing_source":"subscription"}`, model.LogTypeConsume)
+	record("subscription-id", 5, 100, `{"subscription_id":123}`, model.LogTypeConsume)
+	record("task", 5, 100, `{"is_task":true}`, model.LogTypeConsume)
+	record("task-detail", 5, 100, `{"task_id":"task"}`, model.LogTypeConsume)
+	record("empty", 5, 100, `{"empty_failure":true}`, model.LogTypeConsume)
+	for range 2 {
+		record("valid", 6, 20, "", model.LogTypeConsume)
+	}
+	record("mixed", 6, 100, fmt.Sprintf(`{"billing_source":"promotional","wallet_quota_deducted":%d}`, 10*unit), model.LogTypeConsume)
+	task := model.Task{UserId: user.Id, TaskID: "task", Quota: 50 * unit, PrivateData: model.TaskPrivateData{TokenId: 1}}
+	require.NoError(t, db.Create(&task).Error)
+	now := time.Unix(start+10, 0)
+	var wg sync.WaitGroup
+	var results [2]policy.DashboardData
+	var errs [2]error
+	for i := range results {
+		wg.Go(func() { results[i], errs[i] = policy.Dashboard(db, user.Id, now) })
+	}
+	wg.Wait()
+	for i, d := range results {
+		require.NoError(t, errs[i])
+		assert.Equal(t, 1, d.RemainingAttempts)
+		assert.Equal(t, "50", d.AvailablePrincipal)
+		assert.Equal(t, "0", d.QualifiedAmount)
+	}
+	task.Status, task.FinishTime = model.TaskStatusSuccess, start+11
+	require.NoError(t, db.Save(&task).Error)
+	require.NoError(t, model.LOG_DB.Where("user_id = ?", user.Id).Delete(&model.Log{}).Error)
+	d, err = policy.Dashboard(db, user.Id, time.Unix(start+900, 0))
+	require.NoError(t, err)
+	assert.Equal(t, 2, d.RemainingAttempts)
+	assert.Equal(t, "0", d.AvailablePrincipal)
+	for range 2 {
+		record("valid", 901, 5, "", model.LogTypeRefund)
+	}
+	d, err = policy.Dashboard(db, user.Id, time.Unix(start+902, 0))
+	require.NoError(t, err)
+	assert.Equal(t, 1, d.RemainingAttempts)
+	assert.Equal(t, "45", d.QualifiedAmount)
+	task.FinishTime = 0
+	require.NoError(t, db.Save(&task).Error)
+	d, err = policy.Dashboard(db, user.Id, time.Unix(start+902, 0))
+	require.NoError(t, err)
+	assert.Zero(t, d.RemainingAttempts, "a reopened task no longer earns chances")
+	assert.Equal(t, "45", d.QualifiedAmount, "the replayed refund is deducted once")
+	task.FinishTime = start + 903
+	require.NoError(t, db.Save(&task).Error)
+	require.NoError(t, payments.Refund(db, "epay", "second", "50", "CNY"))
+	_, err = policy.Draw(db, user.Id, "spend-draw-request", s.Version, time.Unix(start+903, 0), false)
+	require.NoError(t, err)
+	task.Quota = 0
+	require.NoError(t, db.Save(&task).Error)
+	_, err = policy.Draw(db, user.Id, "spend-draw-denied", s.Version, time.Unix(start+904, 0), false)
+	assert.ErrorIs(t, err, policy.ErrPaused)
+	var count int64
+	require.NoError(t, db.Model(&policy.Audit{}).Where("action = ? AND user_id = ?", "refund_review", user.Id).Count(&count).Error)
+	assert.EqualValues(t, 1, count)
+}
+
+func TestLuckySpendProgressAcrossRuleChanges(t *testing.T) {
+	db := openLuckyDB(t, true)
+	user := luckyUser(t, db, common.RoleCommonUser)
+	luckySettings(t, db, func(s *policy.Settings) { s.Enabled = true })
+	start := policy.SpendStartsAt
+	unit := int(common.QuotaPerUnit)
+	require.NoError(t, payments.RecordPayment(db, user.Id, "before-change", "epay", ledger.Payment{Amount: "30", Currency: "CNY", PaidAt: start}))
+	require.NoError(t, db.Create(&model.Log{UserId: user.Id, TokenId: 1, RequestId: "part", CreatedAt: start + 1, Type: model.LogTypeConsume, Quota: 10 * unit}).Error)
+	d, err := policy.Dashboard(db, user.Id, time.Unix(start+2, 0))
+	require.NoError(t, err)
+	assert.Equal(t, "40", d.RemainingAmount)
+	assert.Equal(t, "20", d.AvailablePrincipal)
+
+	luckySettings(t, db, func(s *policy.Settings) { s.ThresholdAmount = "100" })
+	d, err = policy.Dashboard(db, user.Id, time.Unix(start+3, 0))
+	require.NoError(t, err)
+	assert.Equal(t, "20", d.QualifiedAmount, "one fifth of the new threshold")
+	assert.Equal(t, "20", d.AvailablePrincipal)
+	assert.Equal(t, "60", d.RemainingAmount, "20 at the old threshold plus 40 at the new one")
+
+	require.NoError(t, payments.RecordPayment(db, user.Id, "after-change", "epay", ledger.Payment{Amount: "40", Currency: "CNY", PaidAt: start + 4}))
+	require.NoError(t, db.Create(&model.Log{UserId: user.Id, TokenId: 1, RequestId: "rest", CreatedAt: start + 5, Type: model.LogTypeConsume, Quota: 60 * unit}).Error)
+	d, err = policy.Dashboard(db, user.Id, time.Unix(start+6, 0))
+	require.NoError(t, err)
+	assert.Equal(t, 1, d.RemainingAttempts)
+	assert.Equal(t, "0", d.AvailablePrincipal)
+	assert.Equal(t, "100", d.RemainingAmount)
 }
 
 func TestLuckyRechargeAccumulationSnapshotsAndRefunds(t *testing.T) {

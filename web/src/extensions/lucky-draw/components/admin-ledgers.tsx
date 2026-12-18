@@ -144,7 +144,7 @@ export function DrawAdminLedgers() {
         <TabsList variant='line' className='mb-4 h-auto flex-wrap'>
           <TabsTrigger value='draws'>{t('Draw records')}</TabsTrigger>
           <TabsTrigger value='accounts'>{t('Draw accounts')}</TabsTrigger>
-          <TabsTrigger value='payments'>{t('Recharge chances')}</TabsTrigger>
+          <TabsTrigger value='payments'>{t('Payment records')}</TabsTrigger>
           <TabsTrigger value='adjustments'>
             {t('Chance adjustments')}
           </TabsTrigger>
@@ -295,7 +295,7 @@ export function DrawAdminLedgers() {
                         (
                           {
                             settings: 'Settings',
-                            scheme_upgrade: 'Recharge chance migration',
+                            scheme_upgrade: 'Draw rule migration',
                             refund_review: 'Refund review',
                             account_paused: 'Pause account',
                             account_active: 'Resume account',
@@ -337,8 +337,24 @@ export function DrawAdminLedgers() {
                 cell: (r) => `${r.currency} ${r.net_amount}`,
               },
               {
+                id: 'mode',
+                header: t('How to earn chances'),
+                cell: (r) =>
+                  r.mode === 'spend'
+                    ? t('Spend new recharge funds')
+                    : t('Recharge'),
+              },
+              {
+                id: 'matched',
+                header: t('Eligible spend'),
+                cell: (r) =>
+                  r.mode === 'spend'
+                    ? `${r.currency} ${r.matched_amount || '0'}`
+                    : '—',
+              },
+              {
                 id: 'threshold',
-                header: t('Recharge amount per chance'),
+                header: t('Amount per chance'),
                 cell: (r) => `${r.currency} ${r.threshold_amount}`,
               },
               {

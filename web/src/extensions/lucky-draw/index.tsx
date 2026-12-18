@@ -178,9 +178,15 @@ function DrawPageContent(props: { userId: number }) {
       <SectionPageLayout.Title
         icon={Gift}
         eyebrow='LUCKY DRAW'
-        description={t(
-          'Recharge to earn chances. Every draw wins wallet credit, and unused chances never expire.'
-        )}
+        description={
+          data?.rules.recharge_mode === 'lifetime'
+            ? t(
+                'Recharge to earn chances. Every draw wins wallet credit, and unused chances never expire.'
+              )
+            : t(
+                'Earn chances by spending new recharge funds on API calls. Unused chances never expire.'
+              )
+        }
       >
         {t('Lucky draw')}
       </SectionPageLayout.Title>
@@ -209,9 +215,18 @@ function DrawPageContent(props: { userId: number }) {
           >
             <ul className='text-muted-foreground space-y-2 text-sm'>
               <li>
-                {t('Recharge amount per chance')}: {data.rules.currency}{' '}
-                {data.rules.threshold_amount}
+                {data.rules.recharge_mode === 'spend'
+                  ? t('Eligible spend per chance')
+                  : t('Recharge amount per chance')}
+                : {data.rules.currency} {data.rules.threshold_amount}
               </li>
+              {data.rules.recharge_mode === 'spend' && (
+                <li>
+                  {t(
+                    'Only successful API charges after a recharge count, up to the amount paid since 2026-12-17 00:00 (UTC+8). Previously credited orders are excluded.'
+                  )}
+                </li>
+              )}
               <li>
                 {t(
                   'Unused chances accumulate and never expire. There is no daily reset.'

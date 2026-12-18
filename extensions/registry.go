@@ -86,6 +86,7 @@ func Initialize(db *gorm.DB) {
 	service.InstallKeyPriceProtection()
 	referral.Initialize(db)
 	checkin.Initialize(db)
+	luckydraw.Initialize()
 	registrationrisk.Initialize(db)
 	leaderboard.Initialize(db)
 }

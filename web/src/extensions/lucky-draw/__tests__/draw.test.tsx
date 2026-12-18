@@ -334,6 +334,29 @@ test('no remaining chances blocks drawing and translates the server reason', asy
   expect(api.post).not.toHaveBeenCalled()
 })
 
+test('spend progress explains the funding limit and the cutover', async () => {
+  const user = userEvent.setup()
+  dashboard.rules.recharge_mode = 'spend'
+  dashboard.qualified_amount = '20'
+  dashboard.remaining_amount = '30'
+  dashboard.available_principal = '10'
+  await renderDraw()
+  const summary = await screen.findByRole('region', { name: 'alice' })
+  expect(
+    within(summary).getByRole('progressbar', { name: 'Progress this round' })
+  ).toHaveAttribute('aria-valuenow', '40')
+  expect(
+    within(summary).getByText('Eligible principal left: ¥10')
+  ).toBeVisible()
+  expect(
+    within(summary).getByText(
+      'Recharge at least ¥20, then spend ¥30 to earn 1 draw chance.'
+    )
+  ).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Prize pool and rules' }))
+  expect(await screen.findByText(/2026-12-17/)).toBeVisible()
+})
+
 test('the wheel and personal summary share the top row with full-width history below', async () => {
   const user = userEvent.setup()
   dashboard.account.spent_chances = 4
@@ -745,6 +768,14 @@ test('settings preserve unsaved edits when refreshed and submit a precise probab
   })
   await user.clear(threshold)
   await user.type(threshold, '200')
+  await user.selectOptions(
+    screen.getByRole('combobox', { name: 'How to earn chances' }),
+    'spend'
+  )
+  expect(screen.queryByText('Include subscription payments')).toBeNull()
+  expect(
+    screen.getByRole('textbox', { name: 'Eligible spend per chance' })
+  ).toHaveValue('200')
   const odds = screen.getAllByRole('spinbutton', {
     name: 'Bonus probability (%)',
   })
@@ -775,6 +806,7 @@ test('settings preserve unsaved edits when refreshed and submit a precise probab
   expect(vi.mocked(api.put).mock.calls[0][1]).toMatchObject({
     version: 3,
     threshold_amount: '200',
+    recharge_mode: 'spend',
     multi: {
       tiers: [{ weight: 50000 }, { weight: 72500 }, { weight: 200000 }],
     },
@@ -830,7 +862,7 @@ test('admin records switch between recharge, account and adjustment tables', asy
       <DrawAdminLedgers />
     </QueryClientProvider>
   )
-  const payments = screen.getByRole('tab', { name: 'Recharge chances' })
+  const payments = screen.getByRole('tab', { name: 'Payment records' })
   await user.click(payments)
   expect(payments).toHaveAttribute('aria-selected', 'true')
   await waitFor(() =>

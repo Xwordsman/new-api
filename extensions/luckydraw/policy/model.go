@@ -92,6 +92,10 @@ type ChancePayment struct {
 	UserID          int    `json:"user_id" gorm:"index"`
 	TradeNo         string `json:"trade_no" gorm:"type:varchar(191)"`
 	Included        bool   `json:"included"`
+	Mode            string `json:"mode" gorm:"type:varchar(16)"`
+	PaidAt          int64  `json:"paid_at"`
+	CNYPerUSD       string `json:"-" gorm:"type:varchar(48)"`
+	MatchedAmount   string `json:"matched_amount" gorm:"type:varchar(80)"`
 	ThresholdAmount string `json:"threshold_amount" gorm:"type:varchar(48)"`
 	Currency        string `json:"currency" gorm:"type:varchar(8)"`
 	Units           string `json:"-" gorm:"type:text"`
@@ -202,6 +206,7 @@ type DashboardData struct {
 	Account              Account      `json:"account"`
 	QualifiedAmount      string       `json:"qualified_amount"`
 	RemainingAmount      string       `json:"remaining_amount"`
+	AvailablePrincipal   string       `json:"available_principal"`
 	ExpiresAt            int64        `json:"expires_at"`
 	RemainingAttempts    int          `json:"remaining_attempts"`
 	Reason               string       `json:"reason"`

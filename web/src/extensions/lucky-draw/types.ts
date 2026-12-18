@@ -56,7 +56,7 @@ export type DrawSettings = {
   cutover_at: number
   threshold_amount: string
   currency: 'CNY' | 'USD'
-  recharge_mode: 'lifetime' | 'rolling'
+  recharge_mode: 'lifetime' | 'spend'
   lookback_days: number
   include_subscriptions: boolean
   eligibility_days: number
@@ -118,6 +118,7 @@ export type DrawDashboard = {
   options: DrawOption[] | null
   account: DrawAccount
   qualified_amount: string
+  available_principal?: string
   remaining_amount: string
   expires_at: number
   remaining_attempts: number
@@ -153,6 +154,8 @@ export type Winner = {
 }
 
 export type ChancePayment = {
+  mode: 'spend' | 'lifetime' | ''
+  matched_amount: string
   payment_id: number
   user_id: number
   trade_no: string

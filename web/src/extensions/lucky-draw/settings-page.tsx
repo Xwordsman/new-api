@@ -53,7 +53,7 @@ export function LuckyDrawSettingsPage() {
         icon={Gift}
         eyebrow='LUCKY DRAW SETTINGS'
         description={t(
-          'Set the recharge amount per chance and the prize pool. Review recharge credits, draws and manual adjustments.'
+          'Manage draw rules, prizes, payment records and manual adjustments.'
         )}
       >
         {t('Lucky draw')}

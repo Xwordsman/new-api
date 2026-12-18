@@ -10,7 +10,6 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	payments "github.com/QuantumNous/new-api/extensions/checkin/policy"
-	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -212,6 +211,9 @@ func Dashboard(db *gorm.DB, userID int, now time.Time) (DashboardData, error) {
 	if userID <= 0 || now.Unix() < 0 {
 		return data, ErrInvalid
 	}
+	if err := SyncSpend(db, userID, now.Unix()); err != nil {
+		return data, err
+	}
 	err := db.Transaction(func(tx *gorm.DB) error {
 		s, err := GetSettings(tx)
 		if err != nil {
@@ -233,10 +235,15 @@ func Dashboard(db *gorm.DB, userID int, now time.Time) (DashboardData, error) {
 		}
 		whole := new(big.Int).Quo(earned.Num(), earned.Denom())
 		fraction := new(big.Rat).Sub(earned, new(big.Rat).SetInt(whole))
-		progress, _ := decimal.NewFromString(fraction.FloatString(12))
-		threshold, _ := decimal.NewFromString(s.ThresholdAmount)
-		data.QualifiedAmount = threshold.Mul(progress).String()
-		data.RemainingAmount = threshold.Mul(decimal.NewFromInt(1).Sub(progress)).String()
+		threshold, _ := new(big.Rat).SetString(s.ThresholdAmount)
+		progress := new(big.Rat).Mul(fraction, threshold)
+		data.QualifiedAmount = displayAmount(progress)
+		data.RemainingAmount = displayAmount(new(big.Rat).Sub(threshold, progress))
+		if s.RechargeMode == "spend" {
+			if err := data.spendProgress(tx, userID, fraction, threshold); err != nil {
+				return err
+			}
+		}
 		data.RemainingAttempts = int(a.RemainingChances)
 		data.VerificationRequired = s.RequireTurnstile || common.TurnstileCheckEnabled
 		var limits drawLimits
@@ -287,6 +294,13 @@ func Draw(db *gorm.DB, userID int, key string, version int, now time.Time, verif
 func DrawBatch(db *gorm.DB, userID int, req DrawRequest, now time.Time, verified bool) (*Result, error) {
 	if userID <= 0 || !ValidCount(req.Count) || !requestPattern.MatchString(req.Key) || now.Unix() < 0 {
 		return nil, ErrInvalid
+	}
+	// Commit refund reviews even when the following draw is rejected.
+	if err := SyncSpend(db, userID, now.Unix()); err != nil {
+		if previous, lookupErr := ResultFor(db, userID, req.Key); lookupErr == nil && previous != nil && previous.Record.DrawCount == req.Count {
+			return previous, nil
+		}
+		return nil, err
 	}
 	var result *Result
 	err := db.Transaction(func(tx *gorm.DB) error {

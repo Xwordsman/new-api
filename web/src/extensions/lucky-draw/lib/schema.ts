@@ -61,7 +61,7 @@ export const drawSettingsSchema = z
       .refine((v) => Number(v) > 0, 'Enter a positive amount')
       .refine((v) => Number(v) <= 1e12, 'Amount is too large'),
     currency: z.enum(['CNY', 'USD']),
-    recharge_mode: z.enum(['lifetime', 'rolling']),
+    recharge_mode: z.enum(['lifetime', 'spend']),
     lookback_days: integer
       .min(1, 'Enter a valid number')
       .max(3650, 'Enter a valid number'),

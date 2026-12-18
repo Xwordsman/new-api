@@ -54,7 +54,7 @@ func IsPolicyError(err error) bool {
 }
 
 func DefaultSettings() (Settings, error) {
-	settings := Settings{ID: 1, Version: 1, SchemeVersion: 2, ThresholdAmount: "50", Currency: "CNY", RechargeMode: "lifetime", LookbackDays: 30, Timezone: "Asia/Shanghai", FollowRegistrationRisk: true}
+	settings := Settings{ID: 1, Version: 1, SchemeVersion: 3, ThresholdAmount: "50", Currency: "CNY", RechargeMode: "spend", LookbackDays: 30, Timezone: "Asia/Shanghai", FollowRegistrationRisk: true}
 	for _, item := range []struct {
 		amount string
 		weight int
@@ -86,6 +86,9 @@ func DefaultSettings() (Settings, error) {
 }
 
 func ValidateSettings(s Settings) error {
+	if s.RechargeMode != "lifetime" && s.RechargeMode != "spend" {
+		return ErrInvalid
+	}
 	threshold, err := decimal.NewFromString(s.ThresholdAmount)
 	if !amountPattern.MatchString(s.ThresholdAmount) || err != nil || threshold.GreaterThan(decimal.NewFromInt(1000000000000)) || !threshold.IsPositive() || s.Version < 1 || s.Version >= 2147483647 || (s.Currency != "CNY" && s.Currency != "USD") || s.StartsAt < 0 || s.EndsAt < 0 || s.StartsAt > 253402214400 || s.EndsAt > 253402214400 || (s.EndsAt > 0 && s.EndsAt <= s.StartsAt) || len(s.AllowedGroups) > 2000 || len(s.Timezone) > 64 || s.Timezone == "" || s.Timezone == "Local" || strings.TrimSpace(s.Timezone) != s.Timezone {
 		return ErrInvalid
@@ -135,7 +138,7 @@ func ValidateSettings(s Settings) error {
 }
 
 func Migrate(db *gorm.DB) error {
-	if err := db.AutoMigrate(&Settings{}, &Account{}, &Pool{}, &Stock{}, &Record{}, &Audit{}, &ChancePayment{}, &ChanceAdjustment{}); err != nil {
+	if err := db.AutoMigrate(&Settings{}, &Account{}, &Pool{}, &Stock{}, &Record{}, &Audit{}, &ChancePayment{}, &ChanceAdjustment{}, &SpendCursor{}, &SpendCharge{}); err != nil {
 		return err
 	}
 	defaults, err := DefaultSettings()
@@ -143,8 +146,7 @@ func Migrate(db *gorm.DB) error {
 		return err
 	}
 	err = db.Transaction(func(tx *gorm.DB) error {
-		// Serialize the cutover with successful payments/refunds. Existing facts are
-		// excluded by both their ID and paid date, even when reconciled later.
+		// Serialize the cutover with successful payments and refunds.
 		if _, err := payments.LockSettings(tx); err != nil {
 			return err
 		}
@@ -159,10 +161,11 @@ func Migrate(db *gorm.DB) error {
 				s = defaults
 			} else {
 				s.Version++
-				s.SchemeVersion, s.Enabled = 2, false
+				s.SchemeVersion, s.Enabled = defaults.SchemeVersion, false
 				s.ThresholdAmount, s.Currency, s.Prizes = defaults.ThresholdAmount, defaults.Currency, defaults.Prizes
 			}
-			s.RechargeMode, s.DailyAttempts, s.EligibilityDays, s.RenewOnRecharge = "lifetime", 0, 0, false
+			s.RechargeMode, s.DailyAttempts, s.EligibilityDays, s.RenewOnRecharge = defaults.RechargeMode, 0, 0, false
+			s.IncludeSubscriptions = false
 			var last payments.PaymentRecord
 			if err := tx.Order("id DESC").Take(&last).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 				return err
@@ -176,11 +179,15 @@ func Migrate(db *gorm.DB) error {
 			if err := tx.Save(&s).Error; err != nil {
 				return err
 			}
-			detail, err := common.Marshal(map[string]any{"scheme_version": 2, "cutover_payment_id": s.CutoverPaymentID, "cutover_at": s.CutoverAt})
+			detail, err := common.Marshal(map[string]any{"scheme_version": s.SchemeVersion, "cutover_payment_id": s.CutoverPaymentID, "cutover_at": s.CutoverAt})
 			if err != nil {
 				return err
 			}
 			if err := tx.Create(&Audit{Action: "scheme_upgrade", Detail: string(detail), CreatedAt: s.CutoverAt}).Error; err != nil {
+				return err
+			}
+		} else if s.SchemeVersion == 2 {
+			if err := upgradeToSpend(tx, s); err != nil {
 				return err
 			}
 		}
@@ -240,6 +247,12 @@ func UpdateSettings(db *gorm.DB, s Settings, actor int) (Settings, error) {
 		if s.Multi == nil {
 			s.Multi = previous.Multi
 		}
+		if s.RechargeMode == "" {
+			s.RechargeMode = previous.RechargeMode
+		}
+		if s.RechargeMode == "spend" {
+			s.IncludeSubscriptions = false
+		}
 		if err := ValidateSettings(s); err != nil {
 			return err
 		}
@@ -253,7 +266,7 @@ func UpdateSettings(db *gorm.DB, s Settings, actor int) (Settings, error) {
 		s.MultiJSON = string(multi)
 		s.ID, s.Version = 1, s.Version+1
 		s.SchemeVersion, s.CutoverAt, s.CutoverPaymentID = previous.SchemeVersion, previous.CutoverAt, previous.CutoverPaymentID
-		s.RechargeMode, s.DailyAttempts, s.EligibilityDays, s.RenewOnRecharge = "lifetime", 0, 0, false
+		s.DailyAttempts, s.EligibilityDays, s.RenewOnRecharge = 0, 0, false
 		encoded, err := common.Marshal(s.Prizes)
 		if err != nil {
 			return err

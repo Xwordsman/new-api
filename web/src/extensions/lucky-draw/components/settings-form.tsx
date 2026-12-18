@@ -115,6 +115,7 @@ export function DrawSettingsForm(props: {
       min: 0,
     },
   ] as const
+  const spend = values.recharge_mode === 'spend'
   const switches = [
     { name: 'enabled', label: 'Enable lucky draw' },
     { name: 'include_subscriptions', label: 'Include subscription payments' },
@@ -134,37 +135,63 @@ export function DrawSettingsForm(props: {
         <fieldset disabled={save.isPending} className='min-w-0 space-y-5'>
           <Card data-card-hover='false'>
             <CardHeader>
-              <CardTitle>{t('Recharge chances')}</CardTitle>
+              <CardTitle>{t('Draw chances')}</CardTitle>
             </CardHeader>
             <CardContent className='space-y-5'>
               <div className='grid gap-4 md:grid-cols-2 xl:grid-cols-3'>
-                {switches.map((s) => (
-                  <FormField
-                    key={s.name}
-                    control={form.control}
-                    name={s.name}
-                    render={({ field }) => (
-                      <FormItem className='flex items-center justify-between gap-3 rounded-md border p-3'>
-                        <FormLabel>{t(s.label)}</FormLabel>
-                        <FormControl>
-                          <Switch
-                            checked={field.value}
-                            onCheckedChange={field.onChange}
-                          />
-                        </FormControl>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-                ))}
+                {switches
+                  .filter((s) => !spend || s.name !== 'include_subscriptions')
+                  .map((s) => (
+                    <FormField
+                      key={s.name}
+                      control={form.control}
+                      name={s.name}
+                      render={({ field }) => (
+                        <FormItem className='flex items-center justify-between gap-3 rounded-md border p-3'>
+                          <FormLabel>{t(s.label)}</FormLabel>
+                          <FormControl>
+                            <Switch
+                              checked={field.value}
+                              onCheckedChange={field.onChange}
+                            />
+                          </FormControl>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                  ))}
               </div>
               <div className='grid gap-5 sm:grid-cols-2 xl:grid-cols-3'>
+                <FormField
+                  control={form.control}
+                  name='recharge_mode'
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>{t('How to earn chances')}</FormLabel>
+                      <FormControl>
+                        <NativeSelect {...field} className='w-full'>
+                          <NativeSelectOption value='spend'>
+                            {t('Spend new recharge funds')}
+                          </NativeSelectOption>
+                          <NativeSelectOption value='lifetime'>
+                            {t('Recharge')}
+                          </NativeSelectOption>
+                        </NativeSelect>
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
                 <FormField
                   control={form.control}
                   name='threshold_amount'
                   render={({ field }) => (
                     <FormItem>
-                      <FormLabel>{t('Recharge amount per chance')}</FormLabel>
+                      <FormLabel>
+                        {spend
+                          ? t('Eligible spend per chance')
+                          : t('Recharge amount per chance')}
+                      </FormLabel>
                       <FormControl>
                         <Input {...field} inputMode='decimal' />
                       </FormControl>
@@ -304,9 +331,13 @@ export function DrawSettingsForm(props: {
                 ))}
               </div>
               <p className='text-muted-foreground text-sm'>
-                {t(
-                  'Each full recharge threshold earns one chance. Partial payments accumulate, unused chances never expire, and sold codes use their sale amount. Gifts do not count.'
-                )}
+                {spend
+                  ? t(
+                      'Only successful API charges after a recharge count, up to the amount paid since 2026-12-17 00:00 (UTC+8). Previously credited orders are excluded.'
+                    )
+                  : t(
+                      'Each full recharge threshold earns one chance. Partial payments accumulate, unused chances never expire, and sold codes use their sale amount. Gifts do not count.'
+                    )}
               </p>
               <p className='text-muted-foreground text-sm'>
                 {t(
