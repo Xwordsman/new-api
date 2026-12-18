@@ -47,7 +47,7 @@ func reviewRun(c *gin.Context) {
 		return
 	}
 	request.Reason = strings.TrimSpace(request.Reason)
-	if (request.Quality != "" && request.Quality != "normal" && request.Quality != "suspected" && request.Quality != "abnormal") || len(request.Reason) > 2000 || ((request.Quality == "suspected" || request.Quality == "abnormal") && request.Reason == "") {
+	if (request.Quality != "" && request.Quality != "normal" && request.Quality != "suspected" && request.Quality != "abnormal") || len(request.Reason) > 2000 {
 		respond(c, nil, errHistoryInvalid)
 		return
 	}

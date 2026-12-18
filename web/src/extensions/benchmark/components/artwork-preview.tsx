@@ -28,9 +28,12 @@ import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
+import { Empty, EmptyDescription, EmptyTitle } from '@/components/ui/empty'
 import { cn } from '@/lib/utils'
 
 import { getBenchmarkRun } from '../api'
+import { useRunStatuses } from '../hooks/use-run-statuses'
+import type { BenchmarkRun } from '../types'
 
 // This is an opaque-origin sandbox. Do not add allow-same-origin, forms,
 // popups, downloads or navigation permissions for model-generated documents.
@@ -129,6 +132,52 @@ export function ArtworkPreview(props: {
         />
       </WebPreview>
     </div>
+  )
+}
+
+export function ArtworkResult(props: {
+  run: BenchmarkRun
+  paused: boolean
+  className: string
+}) {
+  const { t } = useTranslation()
+  const statuses = useRunStatuses()
+  const { run, paused, className } = props
+  if (run.status === 'running') {
+    return (
+      <LoadingState
+        className={cn('min-h-0', className)}
+        message={t('Checking')}
+      />
+    )
+  }
+  if (run.status === 'passed' && run.output) {
+    return (
+      <ArtworkPreview
+        output={run.output}
+        paused={paused}
+        className={className}
+      />
+    )
+  }
+  return (
+    <Empty
+      role='status'
+      className={cn(
+        'benchmark-artwork-failure gap-1 p-3 wrap-anywhere',
+        className
+      )}
+    >
+      <EmptyTitle className='text-xs'>{t('Failed')}</EmptyTitle>
+      <EmptyDescription className='text-xs'>
+        {t('No complete SVG was received for this check.')}
+      </EmptyDescription>
+      {run.status !== 'passed' && (
+        <code className='text-muted-foreground text-[11px]'>
+          {run.error_code || statuses[run.status].label}
+        </code>
+      )}
+    </Empty>
   )
 }
 

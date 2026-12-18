@@ -25,6 +25,7 @@ import { Dialog } from '@/components/dialog'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { StatusBadge } from '@/components/status-badge'
+import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
@@ -42,7 +43,7 @@ import {
 } from '../hooks/use-run-statuses'
 import type { BenchmarkRun, RunSelection } from '../types'
 import { ArtworkDetail } from './artwork-detail'
-import { ArtworkPreview, ArtworkZoom } from './artwork-preview'
+import { ArtworkResult, ArtworkZoom } from './artwork-preview'
 import { RegenerateResult } from './regenerate-result'
 import { ResultActions } from './result-actions'
 
@@ -105,10 +106,22 @@ function ResultContent(props: {
     invalid_svg: t('Invalid SVG'),
     source_ok: t('No obvious issues found in the SVG source.'),
   }
-  const statusLabel =
-    run.kind === 'svg' && run.status === 'passed'
-      ? t('SVG structure passed')
-      : statuses[run.status].label
+  let statusLabel = statuses[run.status].label
+  if (run.kind === 'svg' && run.status === 'passed') {
+    statusLabel = t('SVG structure passed')
+  } else if (run.kind === 'svg' && run.status === 'request_failed') {
+    statusLabel = t('Generation error')
+  } else if (
+    run.status === 'invalid' &&
+    run.error_code === 'output_too_large'
+  ) {
+    statusLabel = t('Response too large')
+  }
+  const candyFailed =
+    run.kind === 'candy' &&
+    run.status !== 'passed' &&
+    run.status !== 'wrong_answer' &&
+    run.status !== 'running'
   const artwork = !props.inline && run.kind === 'svg'
   const title = run.kind === 'candy' ? t('Candy logic') : t('SVG drawing')
   return (
@@ -243,7 +256,7 @@ function ResultContent(props: {
               <dd
                 className={cn(
                   'mt-1 font-mono text-xl break-all',
-                  run.status === 'passed' && 'text-success'
+                  run.expected && 'text-success'
                 )}
               >
                 {run.expected || '—'}
@@ -264,23 +277,32 @@ function ResultContent(props: {
               </dd>
             </div>
           </dl>
+          {candyFailed && (
+            <Alert role='status' className='benchmark-candy-failure'>
+              <code className='text-xs wrap-anywhere'>
+                {run.error_code || statusLabel}
+              </code>
+            </Alert>
+          )}
         </>
       )}
-      {props.inline && run.kind === 'svg' && run.output && (
+      {props.inline && run.kind === 'svg' && (
         <figure
           aria-label={run.prompt_name || t('SVG drawing')}
           className='benchmark-result-artwork space-y-1.5'
         >
           <div className='relative'>
-            <ArtworkPreview
-              output={run.output}
+            <ArtworkResult
+              run={run}
               paused={!!props.paused}
               className='benchmark-inline-preview'
             />
-            <ArtworkZoom
-              label={t('View details')}
-              onOpen={() => props.onOpen?.(run.id)}
-            />
+            {run.status !== 'running' && (
+              <ArtworkZoom
+                label={t('View details')}
+                onOpen={() => props.onOpen?.(run.id)}
+              />
+            )}
           </div>
           <figcaption className='benchmark-art-caption'>
             <div>
@@ -314,7 +336,7 @@ function ResultContent(props: {
               <dd>{formatNumber(run.output_tokens, locale)}</dd>
             </div>
           </dl>
-          {props.inline && (
+          {props.inline && run.output && (
             <Button
               size='sm'
               variant='link'

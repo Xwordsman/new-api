@@ -156,7 +156,16 @@ it('does not let a successful manual regeneration hide an automatic candy failur
   ).toBe('suspected')
 })
 
-function renderPage(data = snapshot, translations: i18n = i18next) {
+function renderPage(
+  data = snapshot,
+  {
+    translations = i18next,
+    details = [run],
+  }: {
+    translations?: i18n
+    details?: BenchmarkRun[]
+  } = {}
+) {
   const client = createAppQueryClient()
   client.setDefaultOptions({
     queries: { retry: false, gcTime: 0 },
@@ -165,7 +174,8 @@ function renderPage(data = snapshot, translations: i18n = i18next) {
   clients.push(client)
   const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
     if (url.endsWith('/snapshot')) return { data: { success: true, data } }
-    if (url.endsWith('/runs/21')) return { data: { success: true, data: run } }
+    const detail = details.find((item) => url.endsWith(`/runs/${item.id}`))
+    if (detail) return { data: { success: true, data: detail } }
     if (url.endsWith('/artworks')) {
       return {
         data: {
@@ -255,7 +265,7 @@ it('translates Chinese benchmark labels and statuses and updates them when the l
     nsSeparator: false,
     resources: { en, zh },
   })
-  renderPage(snapshot, translations)
+  renderPage(snapshot, { translations })
   expect(await screen.findByRole('heading', { name: '降智检测' })).toBeVisible()
   expect(
     await screen.findByRole('combobox', { name: '筛选检测分组' })
@@ -307,6 +317,7 @@ it('filters groups by status and selection, then opens the saved question and or
     screen.getByRole('button', { name: /Candy logic · .*Answer mismatch/ })
   )
   expect(await screen.findByText('The saved candy question')).toBeVisible()
+  expect(screen.queryByText('wrong_answer')).not.toBeInTheDocument()
   expect(screen.getByRole('button', { name: 'gpt-public' })).toHaveAttribute(
     'aria-expanded',
     'true'
@@ -441,19 +452,7 @@ it('preserves saved question line breaks and caps the expanded SVG preview at 40
     ...snapshot,
     groups: [{ ...group, svg_enabled: true, runs: [run, svg] }],
   }
-  const get = renderPage(data)
-  get.mockImplementation(async (url) => {
-    if (url.endsWith('/snapshot')) return { data: { success: true, data } }
-    if (url.endsWith('/artworks')) {
-      return { data: { success: true, data: { items: [], total: 0 } } }
-    }
-    return {
-      data: {
-        success: true,
-        data: url.endsWith('/runs/23') ? svg : { ...run, prompt: question },
-      },
-    }
-  })
+  renderPage(data, { details: [{ ...run, prompt: question }, svg] })
   const svgCell = await screen.findByRole('button', {
     name: /^SVG drawing · .*Awaiting visual review/,
   })
@@ -504,20 +503,121 @@ it('preserves saved question line breaks and caps the expanded SVG preview at 40
   expect(screen.getAllByTitle('SVG artwork preview')).toHaveLength(1)
 })
 
-it('shows an active SVG check as checking when the candy check has already passed', async () => {
-  renderPage({
+it('keeps the question, failure codes and artwork caption when both probes return no output', async () => {
+  const user = userEvent.setup()
+  const candy: BenchmarkRun = {
+    ...run,
+    status: 'request_failed',
+    error_code: 'request_failed',
+    output: '',
+    input_tokens: 0,
+    output_tokens: 0,
+  }
+  const svg: BenchmarkRun = {
+    ...candy,
+    id: 23,
+    kind: 'svg',
+    prompt_name: 'Polar bear on a bike',
+    error_code: 'group_unavailable',
+    latency_ms: 0,
+  }
+  const data = {
+    ...snapshot,
+    groups: [{ ...group, svg_enabled: true, runs: [candy, svg] }],
+  }
+  renderPage(data, { details: [candy, svg] })
+  await user.click(
+    await screen.findByRole('button', {
+      name: /^SVG drawing · .*Request failed/,
+    })
+  )
+  expect(await screen.findByText(candy.prompt)).toBeVisible()
+  expect(screen.getByText(candy.expected)).toBeVisible()
+  expect(screen.getByText(candy.error_code)).toBeVisible()
+  expect(
+    screen.queryByRole('button', { name: 'View original output' })
+  ).not.toBeInTheDocument()
+  const artwork = within(
+    await screen.findByRole('figure', { name: svg.prompt_name })
+  )
+  const placeholder = artwork.getByRole('status')
+  expect(getComputedStyle(placeholder).aspectRatio).toBe('4 / 3')
+  expect(placeholder).toHaveTextContent(
+    'No complete SVG was received for this check.'
+  )
+  expect(placeholder).toHaveTextContent(svg.error_code)
+  expect(artwork.getByText(svg.prompt_name)).toBeVisible()
+  expect(artwork.getByText(svg.group)).toBeVisible()
+  expect(artwork.getByText('0s')).toBeVisible()
+  expect(
+    artwork.getByText(formatTimestamp(svg.created_at).slice(5, 16))
+  ).toBeVisible()
+})
+
+it('shows truncated SVG as a failure and keeps the partial response readable only as text', async () => {
+  const user = userEvent.setup()
+  const svg: BenchmarkRun = {
+    ...run,
+    kind: 'svg',
+    status: 'truncated',
+    prompt_name: 'Unfinished sketch',
+    prompt: 'Draw a tree',
+    output: '<svg><path d="M0',
+    error_code: '',
+  }
+  const data = {
     ...snapshot,
     groups: [
-      {
-        ...group,
-        svg_enabled: true,
-        runs: [
-          { ...run, kind: 'svg', id: 23, status: 'running' },
-          { ...run, status: 'passed' },
-        ],
-      },
+      { ...group, candy_enabled: false, svg_enabled: true, runs: [svg] },
     ],
-  })
+  }
+  renderPage(data, { details: [svg] })
+  await user.click(await screen.findByRole('button', { name: 'gpt-public' }))
+  const artwork = within(
+    await screen.findByRole('figure', { name: svg.prompt_name })
+  )
+  expect(artwork.queryByTitle('SVG artwork preview')).not.toBeInTheDocument()
+  expect(artwork.getByRole('status')).toHaveTextContent('Output truncated')
+  await user.click(artwork.getByRole('button', { name: 'View details' }))
+  const dialog = within(
+    await screen.findByRole('dialog', { name: 'Benchmark result' })
+  )
+  expect(await dialog.findByText(svg.prompt)).toBeVisible()
+  expect(dialog.getByRole('status')).toHaveTextContent('Output truncated')
+  expect(dialog.queryByTitle('SVG artwork preview')).not.toBeInTheDocument()
+  expect(
+    dialog.queryByRole('button', { name: 'Pause previews' })
+  ).not.toBeInTheDocument()
+  await user.click(
+    dialog.getByRole('button', { name: 'Model response (archived)' })
+  )
+  expect(dialog.getByLabelText('Raw output')).toHaveTextContent(svg.output)
+})
+
+it('shows an active SVG check as checking when the candy check has already passed', async () => {
+  const user = userEvent.setup()
+  const svg: BenchmarkRun = {
+    ...run,
+    kind: 'svg',
+    id: 23,
+    status: 'running',
+    prompt_name: 'Landscape',
+    error_code: '',
+    output: '',
+  }
+  const candy: BenchmarkRun = {
+    ...run,
+    status: 'passed',
+    output: run.expected,
+    error_code: '',
+  }
+  renderPage(
+    {
+      ...snapshot,
+      groups: [{ ...group, svg_enabled: true, runs: [svg, candy] }],
+    },
+    { details: [candy, svg] }
+  )
   const toggle = await screen.findByRole('button', { name: 'gpt-public' })
   const running = screen.getByRole('button', {
     name: /^SVG drawing · .*Checking/,
@@ -528,6 +628,15 @@ it('shows an active SVG check as checking when the candy check has already passe
       toggle.closest('[data-slot="accordion-item"]') as HTMLElement
     ).getAllByText('Checking').length
   ).toBeGreaterThan(0)
+  await user.click(running)
+  const artwork = within(
+    await screen.findByRole('figure', { name: svg.prompt_name })
+  )
+  expect(artwork.getByText('Checking')).toBeVisible()
+  expect(artwork.queryByText('Failed')).not.toBeInTheDocument()
+  expect(
+    artwork.queryByRole('button', { name: 'View details' })
+  ).not.toBeInTheDocument()
 })
 
 it('opens the clicked SVG, navigates the gallery and keeps archived code collapsed for each artwork', async () => {
@@ -728,7 +837,7 @@ it('hides regeneration from ordinary users even when an original result is open'
   ).not.toBeInTheDocument()
 })
 
-it('requires a reason for an adverse visual review and displays the saved assessment without changing structural status', async () => {
+async function openVisualReview() {
   const user = userEvent.setup()
   useAuthStore
     .getState()
@@ -755,11 +864,12 @@ it('requires a reason for an adverse visual review and displays the saved assess
     }
     return { data: { success: true, data: svg } }
   })
-  const put = vi.spyOn(api, 'put').mockImplementation(async () => {
+  const put = vi.spyOn(api, 'put').mockImplementation(async (_, body) => {
+    const review = body as { quality: BenchmarkRun['quality']; reason: string }
     svg = {
       ...svg,
-      quality: 'abnormal',
-      quality_reason: 'Detached wheels',
+      quality: review.quality,
+      quality_reason: review.reason,
       reviewed_at: 1800000010,
     }
     return { data: { success: true, data: { reviewed_at: svg.reviewed_at } } }
@@ -776,21 +886,43 @@ it('requires a reason for an adverse visual review and displays the saved assess
   const dialog = await screen.findByRole('dialog', {
     name: 'Review visual quality',
   })
-  await user.selectOptions(
-    within(dialog).getByRole('combobox', { name: 'Visual quality' }),
-    'abnormal'
+  return { user, dialog: within(dialog), put }
+}
+
+it('shows four inline choices and saves an adverse visual review without a reason', async () => {
+  const { user, dialog, put } = await openVisualReview()
+  const choices = dialog.getByRole('radiogroup', { name: 'Visual quality' })
+  expect(choices).toHaveClass('grid-cols-4')
+  expect(within(choices).getAllByRole('radio')).toHaveLength(4)
+  expect(dialog.getByRole('radio', { name: 'Suspected issue' })).toBeChecked()
+  await user.click(dialog.getByText('Unrated'))
+  expect(dialog.getByRole('radio', { name: 'Unrated' })).toBeChecked()
+  await user.keyboard('{ArrowRight}')
+  expect(dialog.getByRole('radio', { name: 'Normal' })).toBeChecked()
+  await user.click(dialog.getByText('Abnormal'))
+  expect(dialog.getByRole('radio', { name: 'Abnormal' })).toBeChecked()
+  const reason = dialog.getByRole('textbox', {
+    name: 'Review reason (optional)',
+  })
+  expect(reason).toHaveValue('')
+  expect(reason).not.toBeRequired()
+  await user.click(dialog.getByRole('button', { name: 'Save review' }))
+  expect(await screen.findByText(/Administrator review/)).toBeVisible()
+  expect(screen.queryByText(/^Review reason:/)).not.toBeInTheDocument()
+  expect(put).toHaveBeenCalledExactlyOnceWith(
+    '/api/extensions/benchmark/admin/runs/21/quality',
+    { quality: 'abnormal', reason: '', reviewed_at: 0 }
   )
-  await user.click(within(dialog).getByRole('button', { name: 'Save review' }))
-  expect(await within(dialog).findByRole('alert')).toBeVisible()
-  expect(
-    within(dialog).getByRole('textbox', { name: 'Review reason' })
-  ).toHaveAttribute('aria-invalid', 'true')
-  expect(put).not.toHaveBeenCalled()
+})
+
+it('displays a supplied review reason without changing structural status', async () => {
+  const { user, dialog, put } = await openVisualReview()
+  await user.click(dialog.getByRole('radio', { name: 'Abnormal' }))
   await user.type(
-    within(dialog).getByRole('textbox', { name: 'Review reason' }),
+    dialog.getByRole('textbox', { name: 'Review reason (optional)' }),
     'Detached wheels'
   )
-  await user.click(within(dialog).getByRole('button', { name: 'Save review' }))
+  await user.click(dialog.getByRole('button', { name: 'Save review' }))
   expect(
     await screen.findByText('Review reason: Detached wheels')
   ).toBeVisible()

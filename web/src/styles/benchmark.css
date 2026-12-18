@@ -447,6 +447,11 @@ For commercial licensing, please contact support@quantumnous.com
   border-radius: calc(var(--radius) * 0.7);
   padding: 10px 12px;
 }
+.benchmark-candy-failure {
+  border-color: color-mix(in oklab, var(--warning) 55%, var(--border));
+  background: color-mix(in oklab, var(--warning) 7%, var(--card));
+  color: color-mix(in oklab, var(--warning) 65%, var(--foreground));
+}
 .benchmark-run-metrics {
   display: flex;
   flex-wrap: wrap;
@@ -475,6 +480,13 @@ For commercial licensing, please contact support@quantumnous.com
   aspect-ratio: 4 / 3;
   border: 1px solid var(--border);
   border-radius: calc(var(--radius) * 0.7);
+}
+.benchmark-artwork-failure {
+  background: repeating-linear-gradient(
+    135deg,
+    var(--card) 0 6px,
+    color-mix(in oklch, var(--foreground) 5%, var(--card)) 6px 12px
+  );
 }
 .benchmark-preview {
   position: relative;

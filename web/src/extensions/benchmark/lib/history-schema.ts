@@ -18,23 +18,10 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { z } from 'zod'
 
-export const reviewSchema = z
-  .object({
-    quality: z.enum(['', 'normal', 'suspected', 'abnormal']),
-    reason: z
-      .string()
-      .trim()
-      .max(500, 'Enter a reason (up to 500 characters).'),
-  })
-  .refine(
-    (value) =>
-      !['suspected', 'abnormal'].includes(value.quality) ||
-      value.reason.length > 0,
-    {
-      path: ['reason'],
-      message: 'Enter a reason (up to 500 characters).',
-    }
-  )
+export const reviewSchema = z.object({
+  quality: z.enum(['', 'normal', 'suspected', 'abnormal']),
+  reason: z.string().trim().max(500),
+})
 
 export type ReviewValues = z.infer<typeof reviewSchema>
 

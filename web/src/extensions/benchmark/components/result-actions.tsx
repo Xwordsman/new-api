@@ -19,15 +19,22 @@ For commercial licensing, please contact support@quantumnous.com
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
-import { useForm } from 'react-hook-form'
+import { useController, useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Dialog } from '@/components/dialog'
 import { Button } from '@/components/ui/button'
-import { Label } from '@/components/ui/label'
-import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
+import {
+  Field,
+  FieldError,
+  FieldGroup,
+  FieldLabel,
+  FieldLegend,
+  FieldSet,
+} from '@/components/ui/field'
+import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Textarea } from '@/components/ui/textarea'
 
 import { deleteBenchmarkRun, reviewBenchmarkRun } from '../api'
@@ -49,6 +56,16 @@ export function ResultActions(props: {
       reason: props.run.reviewed_at ? (props.run.quality_reason ?? '') : '',
     },
   })
+  const { field: quality } = useController({
+    control: form.control,
+    name: 'quality',
+  })
+  const choices: Record<ReviewValues['quality'], string> = {
+    '': t('Unrated'),
+    normal: t('Normal'),
+    suspected: t('Suspected issue'),
+    abnormal: t('Abnormal'),
+  }
   const review = useMutation({
     mutationFn: (value: ReviewValues) =>
       reviewBenchmarkRun(
@@ -118,55 +135,56 @@ export function ResultActions(props: {
           className='space-y-4'
           onSubmit={form.handleSubmit((value) => review.mutate(value))}
         >
-          <div className='space-y-2'>
-            <Label htmlFor={`quality-${props.run.id}`}>
-              {t('Visual quality')}
-            </Label>
-            <NativeSelect
-              id={`quality-${props.run.id}`}
-              {...form.register('quality')}
-              disabled={review.isPending}
-            >
-              <NativeSelectOption value=''>
-                {t('Awaiting visual review')}
-              </NativeSelectOption>
-              <NativeSelectOption value='normal'>
-                {t('Visual quality normal')}
-              </NativeSelectOption>
-              <NativeSelectOption value='suspected'>
-                {t('Visual quality suspected')}
-              </NativeSelectOption>
-              <NativeSelectOption value='abnormal'>
-                {t('Visual quality abnormal')}
-              </NativeSelectOption>
-            </NativeSelect>
-          </div>
-          <div className='space-y-2'>
-            <Label htmlFor={`reason-${props.run.id}`}>
-              {t('Review reason')}
-            </Label>
-            <Textarea
-              id={`reason-${props.run.id}`}
-              {...form.register('reason')}
-              maxLength={500}
-              disabled={review.isPending}
-              aria-invalid={!!form.formState.errors.reason}
-              aria-describedby={
-                form.formState.errors.reason
-                  ? `reason-error-${props.run.id}`
-                  : undefined
-              }
-            />
-            {form.formState.errors.reason && (
-              <p
-                id={`reason-error-${props.run.id}`}
-                role='alert'
-                className='text-destructive text-sm'
+          <FieldGroup className='gap-4'>
+            <FieldSet className='min-w-0' disabled={review.isPending}>
+              <FieldLegend variant='label' id={`quality-${props.run.id}`}>
+                {t('Visual quality')}
+              </FieldLegend>
+              <RadioGroup
+                aria-labelledby={`quality-${props.run.id}`}
+                className='grid-cols-4 gap-1 sm:gap-2'
+                name={quality.name}
+                value={quality.value}
+                onValueChange={quality.onChange}
+                disabled={review.isPending}
               >
-                {t('Enter a reason (up to 500 characters).')}
-              </p>
-            )}
-          </div>
+                {Object.entries(choices).map(([value, label]) => (
+                  <FieldLabel
+                    key={value}
+                    className='hover:bg-muted/50 has-data-checked:border-primary has-data-checked:text-primary w-full min-w-0 cursor-pointer flex-col justify-center gap-1 rounded-md border px-1 py-2 text-center text-xs wrap-anywhere has-data-disabled:cursor-not-allowed has-data-disabled:opacity-50 sm:flex-row sm:gap-2 sm:text-sm'
+                  >
+                    <RadioGroupItem value={value} />
+                    {label}
+                  </FieldLabel>
+                ))}
+              </RadioGroup>
+            </FieldSet>
+            <Field
+              data-invalid={!!form.formState.errors.reason}
+              data-disabled={review.isPending}
+            >
+              <FieldLabel htmlFor={`reason-${props.run.id}`}>
+                {t('Review reason (optional)')}
+              </FieldLabel>
+              <Textarea
+                id={`reason-${props.run.id}`}
+                {...form.register('reason')}
+                maxLength={500}
+                disabled={review.isPending}
+                aria-invalid={!!form.formState.errors.reason}
+                aria-describedby={
+                  form.formState.errors.reason
+                    ? `reason-error-${props.run.id}`
+                    : undefined
+                }
+              />
+              {form.formState.errors.reason && (
+                <FieldError id={`reason-error-${props.run.id}`}>
+                  {t('Review reason cannot exceed 500 characters.')}
+                </FieldError>
+              )}
+            </Field>
+          </FieldGroup>
           <Button type='submit' disabled={review.isPending}>
             {t('Save review')}
           </Button>

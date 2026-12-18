@@ -188,9 +188,24 @@ func TestBenchmarkHistoryMatrix(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, totals{SVGTotal: 1, SVGPassed: 1, AwaitingReview: 1, ManualTotal: 2}, before.Summary)
 			assert.Len(t, before.Groups[0].Runs, 1)
-			assert.Contains(t, request(http.MethodPut, path+"/quality", gin.H{"quality": "abnormal"}).Body.String(), `"success":false`)
+			assert.Contains(t, request(http.MethodPut, path+"/quality", gin.H{"quality": "invalid"}).Body.String(), `"success":false`)
 			response = request(http.MethodPut, path+"/quality", gin.H{"quality": "abnormal", "reason": "Detached wheels", "reviewed_at": 0})
 			assert.Contains(t, response.Body.String(), `"success":true`)
+			var reviewed Run
+			require.NoError(t, db.First(&reviewed, original.ID).Error)
+			assert.Equal(t, "Detached wheels", reviewed.QualityReason)
+			for _, body := range []gin.H{{"quality": "suspected", "reason": "  "}, {"quality": "abnormal"}} {
+				body["reviewed_at"] = reviewed.ReviewedAt
+				response = request(http.MethodPut, path+"/quality", body)
+				require.Contains(t, response.Body.String(), `"success":true`)
+				require.NoError(t, db.First(&reviewed, original.ID).Error)
+				assert.Equal(t, body["quality"], reviewed.Quality)
+				assert.Empty(t, reviewed.QualityReason)
+				var audit HistoryAudit
+				require.NoError(t, db.Where("run_id = ?", original.ID).Last(&audit).Error)
+				assert.Equal(t, body["quality"], audit.NewQuality)
+				assert.Empty(t, audit.Reason)
+			}
 			assert.Contains(t, request(http.MethodPut, path+"/quality", gin.H{"quality": "normal", "reviewed_at": 0}).Body.String(), `"success":false`, "stale reviewer must not overwrite a newer decision")
 			after, err := buildSnapshot(db, s, "member", now)
 			require.NoError(t, err)

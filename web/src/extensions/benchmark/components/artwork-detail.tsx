@@ -38,7 +38,7 @@ import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 
 import type { BenchmarkRun } from '../types'
-import { ArtworkPreview } from './artwork-preview'
+import { ArtworkResult } from './artwork-preview'
 
 export function ArtworkDetail(props: {
   run: BenchmarkRun
@@ -82,63 +82,59 @@ export function ArtworkDetail(props: {
   ]
   return (
     <div className='space-y-4'>
-      {(run.output || total > 1) && (
-        <div className='benchmark-stage'>
-          {run.output && (
-            <ArtworkPreview
-              output={run.output}
-              paused={paused}
-              className='benchmark-stage-artwork'
-            />
-          )}
-          {total > 1 && (
-            <>
-              <Button
-                variant='secondary'
-                size='icon-sm'
-                className='benchmark-stage-arrow left-1 sm:left-2.5'
-                aria-label={t('Previous artwork')}
-                disabled={index === 0}
-                onClick={() => props.onNavigate(index - 1)}
-              >
-                <ChevronLeft aria-hidden />
-              </Button>
-              <Button
-                variant='secondary'
-                size='icon-sm'
-                className='benchmark-stage-arrow right-1 sm:right-2.5'
-                aria-label={t('Next artwork')}
-                disabled={index === total - 1}
-                onClick={() => props.onNavigate(index + 1)}
-              >
-                <ChevronRight aria-hidden />
-              </Button>
-            </>
-          )}
-          {run.output && (
-            <>
-              <Button
-                variant='ghost'
-                size='icon-sm'
-                className='benchmark-stage-action left-2.5'
-                aria-label={paused ? t('Resume previews') : t('Pause previews')}
-                onClick={() => setPaused(!paused)}
-              >
-                {paused ? <Play aria-hidden /> : <Pause aria-hidden />}
-              </Button>
-              <Button
-                variant='ghost'
-                size='sm'
-                className='benchmark-stage-action right-2.5 text-xs'
-                onClick={() => toggleReply(true)}
-              >
-                <CodeXml aria-hidden />
-                {t('View original HTML')}
-              </Button>
-            </>
-          )}
-        </div>
-      )}
+      <div className='benchmark-stage'>
+        <ArtworkResult
+          run={run}
+          paused={paused}
+          className='benchmark-stage-artwork'
+        />
+        {total > 1 && (
+          <>
+            <Button
+              variant='secondary'
+              size='icon-sm'
+              className='benchmark-stage-arrow left-1 sm:left-2.5'
+              aria-label={t('Previous artwork')}
+              disabled={index === 0}
+              onClick={() => props.onNavigate(index - 1)}
+            >
+              <ChevronLeft aria-hidden />
+            </Button>
+            <Button
+              variant='secondary'
+              size='icon-sm'
+              className='benchmark-stage-arrow right-1 sm:right-2.5'
+              aria-label={t('Next artwork')}
+              disabled={index === total - 1}
+              onClick={() => props.onNavigate(index + 1)}
+            >
+              <ChevronRight aria-hidden />
+            </Button>
+          </>
+        )}
+        {run.status === 'passed' && run.output && (
+          <>
+            <Button
+              variant='ghost'
+              size='icon-sm'
+              className='benchmark-stage-action left-2.5'
+              aria-label={paused ? t('Resume previews') : t('Pause previews')}
+              onClick={() => setPaused(!paused)}
+            >
+              {paused ? <Play aria-hidden /> : <Pause aria-hidden />}
+            </Button>
+            <Button
+              variant='ghost'
+              size='sm'
+              className='benchmark-stage-action right-2.5 text-xs'
+              onClick={() => toggleReply(true)}
+            >
+              <CodeXml aria-hidden />
+              {t('View original HTML')}
+            </Button>
+          </>
+        )}
+      </div>
       {props.children}
       <section className='space-y-2.5'>
         <div className='flex items-center justify-between gap-2'>
