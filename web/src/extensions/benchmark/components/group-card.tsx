@@ -338,6 +338,7 @@ export const GroupCard = memo(function GroupCard(props: {
               {latestSVG ? (
                 <SavedArtwork
                   id={latestSVG.id}
+                  autoPlay
                   paused={props.paused}
                   onOpen={() => openArtwork(latestSVG.id, latestSVG.id)}
                 />

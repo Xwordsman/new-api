@@ -29,6 +29,7 @@ import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
 import { Empty, EmptyDescription, EmptyTitle } from '@/components/ui/empty'
+import { useMediaQuery } from '@/hooks/use-media-query'
 import { cn } from '@/lib/utils'
 
 import { getBenchmarkRun } from '../api'
@@ -41,7 +42,7 @@ const policy =
   "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'"
 
 // Let script-generated artwork initialize inside its existing opaque iframe.
-// A thumbnail only needs the first frames. Full previews use native timing.
+// Freeze only still previews. Animated previews use native timing.
 const freezeThumbnail = `<script>
 (() => {
   const requestFrame = window.requestAnimationFrame.bind(window)
@@ -196,6 +197,7 @@ export function ArtworkZoom(props: { label: string; onOpen: () => void }) {
 export function SavedArtwork(props: {
   id: number
   paused: boolean
+  autoPlay?: boolean
   className?: string
   label?: string
   onOpen?: () => void
@@ -204,18 +206,20 @@ export function SavedArtwork(props: {
   const [nearViewport, setNearViewport] = useState(
     () => typeof IntersectionObserver === 'undefined'
   )
-  const [playing, setPlaying] = useState(false)
+  const [hovered, setHovered] = useState(false)
+  const reduceMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
+  const playing = !reduceMotion && (props.autoPlay || hovered)
   const setContainer = useCallback((container: HTMLDivElement | null) => {
     if (!container || typeof IntersectionObserver === 'undefined') return
     const observer = new IntersectionObserver(([entry]) => {
       setNearViewport(entry?.isIntersecting ?? false)
-      if (!entry?.isIntersecting) setPlaying(false)
+      if (!entry?.isIntersecting) setHovered(false)
     })
     observer.observe(container)
     return () => {
       observer.disconnect()
       setNearViewport(false)
-      setPlaying(false)
+      setHovered(false)
     }
   }, [])
   const query = useQuery({
@@ -229,12 +233,8 @@ export function SavedArtwork(props: {
     <div
       ref={setContainer}
       className={cn('relative h-full min-h-0', props.className)}
-      onPointerEnter={() => {
-        if (!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
-          setPlaying(true)
-        }
-      }}
-      onPointerLeave={() => setPlaying(false)}
+      onPointerEnter={() => setHovered(true)}
+      onPointerLeave={() => setHovered(false)}
     >
       {props.paused && <ArtworkPreview output='' paused />}
       {visible && query.isPending && (

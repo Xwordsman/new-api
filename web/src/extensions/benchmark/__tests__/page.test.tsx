@@ -639,6 +639,44 @@ it('shows an active SVG check as checking when the candy check has already passe
   ).not.toBeInTheDocument()
 })
 
+it.each([false, true])(
+  'autoplays the group SVG before hover and after resuming unless reduced motion is enabled (reduced: %s)',
+  async (reduced) => {
+    const matchMedia = window.matchMedia
+    vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
+      ...matchMedia(query),
+      matches: reduced && query.includes('prefers-reduced-motion'),
+    }))
+    const user = userEvent.setup()
+    const svg: BenchmarkRun = {
+      ...run,
+      kind: 'svg',
+      status: 'passed',
+      output:
+        '<svg><circle><animate attributeName="r" from="1" to="5" dur="1s"/></circle></svg>',
+    }
+    renderPage(
+      { ...snapshot, groups: [{ ...group, svg_enabled: true, runs: [svg] }] },
+      { details: [svg] }
+    )
+    const frame = await screen.findByTitle('SVG artwork preview')
+    const source = frame.getAttribute('srcdoc')
+    expect(source).toContain(svg.output)
+    expect(source?.includes('pauseAnimations')).toBe(reduced)
+    const zoom = screen.getByRole('button', { name: 'View artwork' })
+    await user.hover(zoom)
+    await user.unhover(zoom)
+    expect(frame).toHaveAttribute('srcdoc', source)
+    await user.click(screen.getByRole('button', { name: 'Pause previews' }))
+    expect(screen.queryByTitle('SVG artwork preview')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Resume previews' }))
+    expect(await screen.findByTitle('SVG artwork preview')).toHaveAttribute(
+      'srcdoc',
+      source
+    )
+  }
+)
+
 it('opens the clicked SVG, navigates the gallery and keeps archived code collapsed for each artwork', async () => {
   const user = userEvent.setup()
   const items = ['Sunrise', 'Night sky'].map((name, index): BenchmarkRun => ({

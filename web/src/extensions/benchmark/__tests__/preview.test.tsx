@@ -49,7 +49,12 @@ it('renders generated code in an opaque sandbox without exposing a loading prop 
   expect(screen.getByText('Preview paused')).toBeVisible()
 })
 
-it('loads saved artwork only near the viewport and stops the iframe when it leaves or is paused', async () => {
+it('plays gallery thumbnails on hover and stops them when offscreen or paused', async () => {
+  const matchMedia = window.matchMedia
+  vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
+    ...matchMedia(query),
+    matches: false,
+  }))
   const observers: {
     callback: IntersectionObserverCallback
     target?: Element
@@ -93,7 +98,6 @@ it('loads saved artwork only near the viewport and stops the iframe when it leav
   )
   const thumb = await screen.findByTitle('SVG artwork preview')
   expect(thumb.getAttribute('srcdoc')).toContain('pauseAnimations')
-  vi.stubGlobal('matchMedia', () => ({ matches: false }))
   fireEvent.pointerEnter(observer.target, { pointerType: 'mouse' })
   expect(thumb.getAttribute('srcdoc')).not.toContain('pauseAnimations')
   fireEvent.pointerLeave(observer.target)
