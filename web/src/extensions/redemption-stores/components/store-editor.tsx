@@ -146,7 +146,7 @@ export function StoreEditor(props: {
             </div>
             <FormDescription>
               {t(
-                'Buy now opens the store in the wallet. Customers can also open a new tab if payment requires it.'
+                'The store opens automatically in the wallet. Customers can also open it in a new tab to pay.'
               )}
             </FormDescription>
             <FormMessage />

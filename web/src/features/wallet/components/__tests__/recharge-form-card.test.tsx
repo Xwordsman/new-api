@@ -98,7 +98,7 @@ it('shows the external store instead of the disabled top-up notice when only cod
   expect(code).toHaveFocus()
 })
 
-it('loads a store on demand, offers an external link and keeps the purchase session when collapsed', async () => {
+it('opens embedded stores on arrival and preserves the purchase when collapsed and reopened', async () => {
   const user = userEvent.setup()
   const { props, rerender } = renderRechargeCard()
   const store = {
@@ -113,33 +113,33 @@ it('loads a store on demand, offers an external link and keeps the purchase sess
     redemption_stores: [store, ...(props.topupInfo.redemption_stores ?? [])],
   }
   rerender(<RechargeFormCard {...props} topupInfo={topupInfo} />)
-  const buy = screen.getByRole('button', { name: 'Buy now · Embedded shop' })
-  expect(buy).toHaveAttribute('aria-expanded', 'false')
-  expect(screen.queryByTitle(store.name)).not.toBeInTheDocument()
-  expect(
-    screen.getByRole('link', { name: 'Buy now · Main store' })
-  ).toBeVisible()
-  await user.tab()
-  expect(buy).toHaveFocus()
-  await user.keyboard('{Enter}')
-  expect(buy).toHaveAttribute('aria-expanded', 'true')
-  const frame = await screen.findByTitle(store.name)
+  const frame = screen.getByTitle(store.name)
   expect(frame).toBeVisible()
   expect(frame).toHaveAttribute('src', store.url)
   expect(frame).toHaveAttribute('referrerpolicy', 'no-referrer')
   expect(frame.getAttribute('sandbox')).not.toContain('allow-top-navigation')
-  expect(frame).toHaveClass('h-[clamp(20rem,65dvh,48rem)]')
+  expect(frame).toHaveClass('h-[clamp(32rem,85dvh,64rem)]')
+  const toggle = screen.getByRole('button', {
+    name: 'Collapse · Embedded shop',
+  })
+  expect(toggle).toHaveAttribute('aria-expanded', 'true')
+  expect(
+    screen.getByRole('link', { name: 'Buy now · Main store' })
+  ).toBeVisible()
   const external = screen.getByRole('link', { name: 'Open in new tab' })
   expect(external).toHaveAttribute('href', store.url)
   expect(external).toHaveAttribute('target', '_blank')
   expect(external).toHaveAttribute('rel', 'noopener noreferrer')
-  await user.click(
-    screen.getByRole('button', { name: 'Collapse · Embedded shop' })
-  )
-  expect(buy).toHaveAttribute('aria-expanded', 'false')
+  await user.tab()
+  expect(toggle).toHaveFocus()
+  await user.keyboard('{Enter}')
+  expect(toggle).toHaveAccessibleName('Expand · Embedded shop')
+  expect(toggle).toHaveAttribute('aria-expanded', 'false')
   expect(frame).not.toBeVisible()
-  await user.click(buy)
+  await user.click(toggle)
+  expect(toggle).toHaveAttribute('aria-expanded', 'true')
   expect(screen.getByTitle(store.name)).toBe(frame)
+  expect(frame).toBeVisible()
   const code = screen.getByRole('textbox', { name: 'Redeem a code' })
   await user.click(code)
   await user.paste('sample-code')
