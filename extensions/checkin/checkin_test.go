@@ -1162,6 +1162,95 @@ func checkinHTTPRequest(router *gin.Engine, method, path, token string, headers 
 	return response
 }
 
+func TestAdminPaymentOrders(t *testing.T) {
+	db := checkinDB(t)
+	require.NoError(t, db.Migrator().DropTable(&model.Redemption{}))
+	require.NoError(t, db.AutoMigrate(&model.Redemption{}))
+	user, token := checkinHTTPUser(t, db, common.RoleCommonUser)
+	admin, adminToken := checkinHTTPUser(t, db, common.RoleAdminUser)
+	now := time.Date(2026, 12, 17, 16, 0, 0, 0, time.UTC)
+	code := model.Redemption{Key: "test-private-key", CodeType: "sale", Quota: 750000, UsedUserId: user.Id}
+	require.NoError(t, db.Create(&code).Error)
+	trade := fmt.Sprintf("redemption:%d", code.Id)
+	require.NoError(t, db.Create(&[]policy.PaymentRecord{
+		{TradeNo: trade, Source: "redemption", UserID: user.Id, Provider: "redemption", Reference: fmt.Sprint(code.Id), PaidAt: now.Unix(), Status: "priced", Amount: "50", Currency: "CNY", RefundedAmount: "0"},
+		{TradeNo: "sub", Source: "subscription", UserID: admin.Id, Provider: "stripe", Reference: "private-ref", PaidAt: now.Unix() - 1, Status: "priced", Amount: "10", Currency: "USD", CNYPerUSD: "7.1", RefundedAmount: "2"},
+		{TradeNo: "full", Source: "topup", UserID: user.Id, Provider: "epay", Reference: "full", PaidAt: now.Unix() - 2, Status: "priced", Amount: "40", Currency: "CNY", RefundedAmount: "40"},
+	}).Error)
+	require.NoError(t, db.Create(&[]model.TopUp{
+		{TradeNo: "sub", UserId: admin.Id, Status: "success"},
+		{TradeNo: "pending", UserId: user.Id, Status: "pending", PaymentMethod: "alipay", PaymentProvider: "epay", Money: 25.5, CreateTime: now.Unix() - 5},
+		{TradeNo: "manual", UserId: user.Id, Status: "success", Amount: 100, Money: 42},
+		{TradeNo: "legacy-stripe", UserId: user.Id, Status: "success", PaymentProvider: "stripe", Amount: 20, Money: 22},
+	}).Error)
+	require.NoError(t, db.Create(&[]model.SubscriptionOrder{
+		{TradeNo: "sub", UserId: admin.Id, Status: "success", ProviderPayload: "private-payload", PaymentMethod: "stripe"},
+		{TradeNo: "wallet", UserId: user.Id, PaymentProvider: "balance", Status: "success"},
+	}).Error)
+	summary, err := model.GetOrderOverview(t.Context(), "2026-12-16", "2026-12-17", now)
+	require.NoError(t, err)
+	assert.Equal(t, "50", summary.Today.Revenue.String())
+	assert.Equal(t, "56.8", summary.Yesterday.Revenue.String())
+	assert.Equal(t, "106.8", summary.Total.Revenue.String())
+	assert.Equal(t, "53.4", summary.Total.Average.String())
+	assert.Equal(t, 2, summary.Total.Users)
+	require.Len(t, summary.Daily, 2)
+	assert.Zero(t, summary.Daily[0].Count)
+	assert.Equal(t, 1, summary.Daily[1].Count)
+	page, err := model.GetOrders(t.Context(), model.OrderFilter{Page: 1, Size: 2})
+	require.NoError(t, err)
+	assert.Equal(t, 6, page.Total)
+	assert.Equal(t, "106.8", page.Revenue.String())
+	require.Len(t, page.Items, 2)
+	assert.Equal(t, user.Username, page.Items[0].Username)
+	require.NotNil(t, page.Items[0].Quota)
+	assert.Equal(t, code.Quota, *page.Items[0].Quota)
+	assert.Equal(t, "partial", page.Items[1].Status)
+	page, err = model.GetOrders(t.Context(), model.OrderFilter{Page: 1, Size: 10, Start: "2026-12-17", End: "2026-12-17", Min: "56.8", Max: "56.8", Status: "paid"})
+	require.NoError(t, err)
+	require.Len(t, page.Items, 1)
+	assert.Equal(t, "sub", page.Items[0].TradeNo)
+	assert.Equal(t, "56.8", page.Revenue.String())
+	page, err = model.GetOrders(t.Context(), model.OrderFilter{Page: 1, Size: 10, User: user.Username, Method: "alipay", Status: "pending"})
+	require.NoError(t, err)
+	require.Len(t, page.Items, 1)
+	assert.Equal(t, "25.5", page.Items[0].Amount)
+	assert.Equal(t, "CNY", page.Items[0].Currency)
+	assert.Nil(t, page.Items[0].Net)
+	assert.True(t, page.Revenue.IsZero())
+	page, err = model.GetOrders(t.Context(), model.OrderFilter{Page: 2, Size: 2})
+	require.NoError(t, err)
+	require.Len(t, page.Items, 2)
+	assert.Equal(t, "refunded", page.Items[0].Status)
+	assert.Equal(t, "pending", page.Items[1].Status)
+	assert.Equal(t, "106.8", page.Revenue.String())
+	page, err = model.GetOrders(t.Context(), model.OrderFilter{Page: 1, Size: 10, Order: "legacy-stripe", Status: "unpriced"})
+	require.NoError(t, err)
+	require.Len(t, page.Items, 1)
+	assert.Empty(t, page.Items[0].Amount)
+	assert.Nil(t, page.Items[0].Net)
+	require.NotNil(t, page.Items[0].Quota)
+	assert.Equal(t, int(22*common.QuotaPerUnit), *page.Items[0].Quota)
+	_, err = model.GetOrderOverview(t.Context(), "2026-12-17", "2026-12-16", now)
+	assert.ErrorIs(t, err, model.ErrOrderFilter)
+	router := gin.New()
+	router.GET("/api/user/orders", middleware.AdminAuth(), controller.GetOrders)
+	router.GET("/api/user/orders/overview", middleware.AdminAuth(), controller.GetOrderOverview)
+	for _, path := range []string{"/api/user/orders", "/api/user/orders/overview"} {
+		denied := checkinHTTPRequest(router, http.MethodGet, path, token, nil, nil)
+		assert.NotContains(t, denied.Body.String(), `"success":true`)
+		response := checkinHTTPRequest(router, http.MethodGet, path, adminToken, nil, nil)
+		assert.Contains(t, response.Body.String(), `"success":true`)
+		assert.NotContains(t, response.Body.String(), "private-")
+		if path == "/api/user/orders" {
+			assert.Contains(t, response.Body.String(), user.Username)
+			filtered := checkinHTTPRequest(router, http.MethodGet, path+"?order=pend&status=pending&p=1&page_size=20", adminToken, nil, nil)
+			assert.Contains(t, filtered.Body.String(), `"trade_no":"pending"`)
+			assert.NotContains(t, filtered.Body.String(), trade)
+		}
+	}
+}
+
 func TestCheckinHTTPSiteHistory(t *testing.T) {
 	db := checkinDB(t)
 	first, token := checkinHTTPUser(t, db, common.RoleCommonUser)

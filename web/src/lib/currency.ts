@@ -636,6 +636,24 @@ export function formatLocalCurrencyAmount(
   return formatCurrencyValue(amount, merged, meta)
 }
 
+/** CNY payments already include the exchange rate at payment time. */
+export function formatCNYAmount(
+  amount: number,
+  locale?: Intl.LocalesArgument
+): string {
+  if (!Number.isFinite(amount)) return '-'
+  return formatCurrencyValue(
+    amount,
+    mergeOptions({ locale, abbreviate: false, digitsSmall: 2 }),
+    {
+      kind: 'currency',
+      symbol: '¥',
+      currencyCode: 'CNY',
+      exchangeRate: 1,
+    }
+  )
+}
+
 /** Format a fixed USD amount without applying the site's display exchange rate. */
 export function formatUSDAmount(
   amount: number,
