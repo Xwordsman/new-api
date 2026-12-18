@@ -37,33 +37,85 @@ function renderOrders(day = '') {
   )
 }
 
+const paidOrder = {
+  id: 12,
+  trade_no: 'topup-12',
+  source: 'topup',
+  user_id: 7,
+  username: 'alice',
+  provider: 'epay',
+  method: 'alipay',
+  time: 1765965600,
+  status: 'success',
+  amount: '20',
+  currency: 'CNY',
+  refunded: '0',
+  net: '20',
+  quota: 10000000,
+}
+
+test.each([true, false])(
+  'order filters and rows share the log table surface and shaded header when empty is %s',
+  async (empty) => {
+    const items = empty ? [] : [paidOrder]
+    vi.spyOn(api, 'get').mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: { items, total: items.length, revenue: empty ? '0' : '20' },
+      },
+    })
+    renderOrders()
+
+    const content = await screen.findByText(
+      empty ? 'No orders found' : 'topup-12'
+    )
+    const table = screen.getByRole('table')
+    const surface = screen
+      .getByLabelText('Order number or ID')
+      .closest('[data-slot="card"]')
+    expect(surface).toHaveClass('bg-card')
+    expect(surface).toContainElement(table)
+    expect(table).toContainElement(content)
+    const header = within(table).getByRole('columnheader', { name: 'Order ID' })
+    expect(header.closest('thead')).toHaveClass(
+      'sticky',
+      '[background-color:var(--table-header)]'
+    )
+  }
+)
+
+test('paging through orders keeps the header and opens details for the selected row', async () => {
+  const user = userEvent.setup()
+  const nextOrder = { ...paidOrder, id: 13, trade_no: 'topup-13' }
+  const get = vi.spyOn(api, 'get')
+  for (const order of [paidOrder, nextOrder]) {
+    get.mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: { items: [order], total: 21, revenue: '420' },
+      },
+    })
+  }
+  renderOrders()
+  await user.click(
+    await screen.findByRole('button', { name: 'Go to next page' })
+  )
+  expect(await screen.findByText('topup-13')).toBeVisible()
+  expect(get).toHaveBeenLastCalledWith('/api/user/orders', {
+    params: expect.objectContaining({ p: 2, page_size: 20 }),
+  })
+  expect(screen.getByRole('columnheader', { name: 'Order ID' })).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Details' }))
+  const details = await screen.findByRole('dialog', { name: 'Order details' })
+  expect(within(details).getByText('topup-13')).toBeVisible()
+})
+
 test('order users use the usage-log avatar and open the user card', async () => {
   const get = vi.spyOn(api, 'get')
   get.mockResolvedValueOnce({
     data: {
       success: true,
-      data: {
-        items: [
-          {
-            id: 12,
-            trade_no: 'topup-12',
-            source: 'topup',
-            user_id: 7,
-            username: 'alice',
-            provider: 'epay',
-            method: 'alipay',
-            time: 1765965600,
-            status: 'success',
-            amount: '20',
-            currency: 'CNY',
-            refunded: '0',
-            net: '20',
-            quota: 10000000,
-          },
-        ],
-        total: 1,
-        revenue: '20',
-      },
+      data: { items: [paidOrder], total: 1, revenue: '20' },
     },
   })
   get.mockResolvedValueOnce({
@@ -100,6 +152,7 @@ test('retry keeps the day selected on the chart and shows an empty result', asyn
       data: { success: true, data: { items: [], total: 0, revenue: '0' } },
     })
   renderOrders('2026-12-17')
+  expect(await screen.findByText('Failed to load data')).toBeVisible()
   await userEvent.click(await screen.findByRole('button', { name: 'Retry' }))
   expect(await screen.findByText('No orders found')).toBeVisible()
   expect(get).toHaveBeenLastCalledWith('/api/user/orders', {

@@ -17,22 +17,16 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
+import type { ColumnDef } from '@tanstack/react-table'
 import { RotateCcw, Search } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { CopyButton } from '@/components/copy-button'
-import {
-  DataTablePagination,
-  StaticDataTable,
-  type StaticDataTableColumn,
-  useDataTable,
-} from '@/components/data-table'
+import { DataTablePage, useDataTable } from '@/components/data-table'
 import { Dialog } from '@/components/dialog'
-import { EmptyState } from '@/components/empty-state'
-import { ErrorState } from '@/components/error-state'
-import { LoadingState } from '@/components/loading-state'
 import { StatusBadge, type StatusBadgeProps } from '@/components/status-badge'
+import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
@@ -45,9 +39,11 @@ import {
 import { toIntlLocale } from '@/i18n/languages'
 import { formatCNYAmount } from '@/lib/currency'
 import { formatNumber, formatQuota } from '@/lib/format'
+import { cn } from '@/lib/utils'
 
 import { getOrders, ordersKey, type Filters, type Order } from './api'
 
+const emptyOrders: Order[] = []
 const emptyFilters: Filters = {
   start: '',
   end: '',
@@ -90,16 +86,6 @@ export function OrderList(props: { day: string; onResetDay: () => void }) {
         page_size: pagination.pageSize,
       }),
   })
-  const rows = query.data?.items ?? []
-  const { table } = useDataTable({
-    data: rows,
-    columns: [],
-    totalCount: query.data?.total ?? 0,
-    pagination,
-    onPaginationChange: setPagination,
-    manualPagination: true,
-    manualFiltering: true,
-  })
   const statuses: Record<
     string,
     { label: string; variant: StatusBadgeProps['variant'] }
@@ -139,84 +125,114 @@ export function OrderList(props: { day: string; onResetDay: () => void }) {
       copyable={false}
     />
   )
-  const columns: StaticDataTableColumn<Order>[] = [
+  const columns: ColumnDef<Order>[] = [
     {
       id: 'time',
       header: t('Time'),
-      cell: (row) => (
-        <time className='tabular-nums'>{orderTime(row.time)}</time>
+      size: 170,
+      cell: ({ row }) => (
+        <time className='tabular-nums'>{orderTime(row.original.time)}</time>
       ),
     },
     {
       id: 'id',
       header: t('Order ID'),
-      cell: (row) => <span className='font-mono'>{row.id}</span>,
+      size: 80,
+      cell: ({ row }) => <span className='font-mono'>{row.original.id}</span>,
     },
     {
       id: 'trade',
       header: t('Order number'),
-      cell: (row) => (
+      size: 220,
+      cell: ({ row }) => (
         <span className='inline-flex items-center gap-1 font-mono text-xs'>
-          <span className='max-w-44 truncate' title={row.trade_no}>
-            {row.trade_no}
+          <span className='max-w-44 truncate' title={row.original.trade_no}>
+            {row.original.trade_no}
           </span>
-          <CopyButton className='size-6' value={row.trade_no} />
+          <CopyButton className='size-6' value={row.original.trade_no} />
         </span>
       ),
     },
     {
       id: 'user',
       header: t('User'),
-      cell: (row) =>
-        row.username ? (
+      size: 140,
+      cell: ({ row }) =>
+        row.original.username ? (
           <UserInfoButton
-            username={row.username}
-            onView={() => setUserId(row.user_id)}
+            username={row.original.username}
+            onView={() => setUserId(row.original.user_id)}
           />
         ) : (
-          row.user_id
+          row.original.user_id
         ),
     },
     {
       id: 'source',
       header: t('Payment source'),
-      cell: (row) => sources[row.source],
+      size: 110,
+      cell: ({ row }) => sources[row.original.source],
     },
     {
       id: 'amount',
       header: t('Amount'),
-      cell: (row) => amount(row.amount, row.currency),
+      size: 90,
+      cell: ({ row }) => amount(row.original.amount, row.original.currency),
     },
     {
       id: 'net',
       header: t('Net revenue'),
-      cell: (row) => (
-        <span className='font-medium tabular-nums'>{net(row)}</span>
+      size: 90,
+      cell: ({ row }) => (
+        <span className='font-medium tabular-nums'>{net(row.original)}</span>
       ),
     },
     {
       id: 'status',
       header: t('Status'),
-      cell: (row) => statusBadge(row.status),
+      size: 100,
+      cell: ({ row }) => statusBadge(row.original.status),
     },
     {
       id: 'actions',
       header: t('Actions'),
-      cell: (row) => (
-        <Button variant='outline' size='sm' onClick={() => setDetails(row)}>
+      cell: ({ row }) => (
+        <Button
+          variant='outline'
+          size='sm'
+          onClick={() => setDetails(row.original)}
+        >
           {t('Details')}
         </Button>
       ),
     },
   ]
+  const { table } = useDataTable({
+    columns,
+    data: query.data?.items ?? emptyOrders,
+    getRowId: (order) => order.trade_no,
+    totalCount: query.data?.total ?? 0,
+    pagination,
+    onPaginationChange: setPagination,
+    enableRowSelection: false,
+    manualPagination: true,
+    manualFiltering: true,
+  })
+
   function applyFilters(next: Filters) {
     setFilters(next)
     setPagination({ ...pagination, pageIndex: 0 })
   }
-  return (
-    <div className='space-y-4' aria-busy={query.isFetching}>
+
+  const retry = query.isError && (
+    <Button size='sm' variant='outline' onClick={() => void query.refetch()}>
+      {t('Retry')}
+    </Button>
+  )
+  const toolbar = (
+    <div className='shrink-0 space-y-2'>
       <form
-        className='bg-card grid grid-cols-2 items-center gap-2 rounded-xl border p-3 md:grid-cols-4 xl:flex xl:flex-wrap'
+        className='grid grid-cols-2 items-center gap-2 md:grid-cols-4 xl:flex xl:flex-wrap'
         onSubmit={(event) => {
           event.preventDefault()
           applyFilters(draft)
@@ -288,7 +304,7 @@ export function OrderList(props: { day: string; onResetDay: () => void }) {
           min='0'
           max={draft.max}
           step='0.01'
-          className='xl:w-32'
+          className='xl:w-40'
           aria-label={t('Min net (CNY)')}
           placeholder={t('Min net (CNY)')}
           value={draft.min}
@@ -298,7 +314,7 @@ export function OrderList(props: { day: string; onResetDay: () => void }) {
           type='number'
           min={draft.min || '0'}
           step='0.01'
-          className='xl:w-32'
+          className='xl:w-40'
           aria-label={t('Max net (CNY)')}
           placeholder={t('Max net (CNY)')}
           value={draft.max}
@@ -321,28 +337,53 @@ export function OrderList(props: { day: string; onResetDay: () => void }) {
           {t('Reset')}
         </Button>
       </form>
-      {query.isPending && <LoadingState className='min-h-52' />}
-      {query.isError && <ErrorState onRetry={() => void query.refetch()} />}
-      {query.data && (
-        <>
-          <p className='text-muted-foreground text-sm'>
-            {t('Net revenue')}{' '}
-            <strong className='text-foreground tabular-nums'>
-              {formatCNYAmount(Number(query.data.revenue), locale)}
-            </strong>
-          </p>
-          <StaticDataTable
-            columns={columns}
-            data={rows}
-            getRowKey={(row) => row.trade_no}
-            tableClassName='min-w-[1000px]'
-            emptyContent={
-              <EmptyState className='min-h-48' title={t('No orders found')} />
-            }
-          />
-          <DataTablePagination table={table} />
-        </>
+      {query.isError && !!query.data?.items.length && (
+        <Alert variant='destructive'>
+          <AlertDescription className='flex items-center justify-between gap-2'>
+            <span>{t('Failed to load data')}</span>
+            {retry}
+          </AlertDescription>
+        </Alert>
       )}
+      {query.data && (
+        <p className='text-muted-foreground text-sm'>
+          {t('Net revenue')}{' '}
+          <strong className='text-foreground tabular-nums'>
+            {formatCNYAmount(Number(query.data.revenue), locale)}
+          </strong>
+        </p>
+      )}
+    </div>
+  )
+
+  return (
+    <div
+      className='flex h-full min-h-128 flex-col md:min-h-96'
+      aria-busy={query.isFetching}
+    >
+      <DataTablePage
+        table={table}
+        columns={columns}
+        toolbar={toolbar}
+        isLoading={query.isPending}
+        isFetching={query.isFetching}
+        emptyTitle={
+          query.isError ? t('Failed to load data') : t('No orders found')
+        }
+        emptyDescription=''
+        emptyAction={retry}
+        showPagination={!!query.data}
+        paginationInFooter={false}
+        hideMobile
+        className='h-auto flex-1'
+        applyHeaderSize
+        getColumnClassName={() => 'py-2'}
+        tableClassName={cn(
+          '[&_[data-slot=table]]:text-[13px] [&_[data-slot=table]_td]:text-[13px] [&_[data-slot=table]_td_*]:text-[13px] [&_[data-slot=table]_th]:text-[13px] [&_[data-slot=table]_th_*]:text-[13px]',
+          // Center the empty state in the visible area of the wide table.
+          '@container [&_td[colspan]]:h-32 [&_[data-slot=empty]]:sticky [&_[data-slot=empty]]:left-0 [&_[data-slot=empty]]:w-[100cqw]'
+        )}
+      />
       <UserInfoDialog
         key={userId}
         userId={userId}
