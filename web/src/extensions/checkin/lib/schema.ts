@@ -28,6 +28,7 @@ export const decimalAmount = z
 
 export const checkinSettingsSchema = z
   .object({
+    version: z.number().int().positive(),
     enabled: z.boolean(),
     threshold_amount: decimalAmount,
     currency: z.enum(['CNY', 'USD']),
@@ -48,6 +49,30 @@ export const checkinSettingsSchema = z
       .min(0, 'Enter a whole number from 0 to 3650')
       .max(3650, 'Enter a whole number from 0 to 3650'),
     renew_on_recharge: z.boolean(),
+    activity: z
+      .object({
+        enabled: z.boolean(),
+        requests: z.boolean(),
+        spend: z.boolean(),
+        require_both: z.boolean(),
+        min_requests: z
+          .number({ error: 'Enter a whole number from 1 to 1000000' })
+          .int('Enter a whole number from 1 to 1000000')
+          .min(1, 'Enter a whole number from 1 to 1000000')
+          .max(1_000_000, 'Enter a whole number from 1 to 1000000'),
+        min_request_usd: z
+          .number({ error: 'Enter an amount from 0 to 1000000 USD' })
+          .min(0, 'Enter an amount from 0 to 1000000 USD')
+          .max(1_000_000, 'Enter an amount from 0 to 1000000 USD'),
+        min_spend_usd: z
+          .number({ error: 'Enter a positive amount up to 1000000 USD' })
+          .positive('Enter a positive amount up to 1000000 USD')
+          .max(1_000_000, 'Enter a positive amount up to 1000000 USD'),
+      })
+      .refine((value) => !value.enabled || value.requests || value.spend, {
+        message: 'Select at least one daily activity requirement',
+        path: ['requests'],
+      }),
     reward_mode: z.enum(['fixed', 'random']),
     reward_min_usd: z
       .number({ error: 'Enter a reward above zero and up to 1000000 USD' })

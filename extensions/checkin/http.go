@@ -32,14 +32,14 @@ func respond(c *gin.Context, data any, err error) {
 }
 
 func dashboard(c *gin.Context) {
-	data, err := policy.Dashboard(model.DB.WithContext(c.Request.Context()), c.GetInt("id"), c.Query("month"), time.Now())
+	data, err := policy.Dashboard(model.DB.WithContext(c.Request.Context()), model.ReadCheckinActivity, c.GetInt("id"), c.Query("month"), time.Now())
 	respond(c, data, err)
 }
 
 // LegacyStatusHandler preserves upstream's response fields while exposing the
 // authoritative plugin qualification and continuing the existing history.
 func LegacyStatusHandler(c *gin.Context) {
-	data, err := policy.Dashboard(model.DB.WithContext(c.Request.Context()), c.GetInt("id"), c.Query("month"), time.Now())
+	data, err := policy.Dashboard(model.DB.WithContext(c.Request.Context()), model.ReadCheckinActivity, c.GetInt("id"), c.Query("month"), time.Now())
 	if err != nil {
 		respond(c, nil, err)
 		return
@@ -50,7 +50,7 @@ func LegacyStatusHandler(c *gin.Context) {
 			"total_quota": data.Stats.TotalQuota, "total_checkins": data.Stats.TotalCheckins,
 			"checkin_count": data.Stats.MonthCheckins, "checked_in_today": data.CheckedInToday, "records": data.Records,
 		},
-		"rules": data.Rules, "eligibility": data.Eligibility, "claimable": data.Claimable,
+		"rules": data.Rules, "eligibility": data.Eligibility, "activity": data.Activity, "claimable": data.Claimable,
 		"claim_reason": data.ClaimReason, "verification_required": data.VerificationRequired,
 		"today": data.Today, "timezone": data.Timezone, "next_reset_at": data.NextResetAt,
 	}, nil)

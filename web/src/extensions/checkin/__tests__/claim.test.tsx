@@ -119,6 +119,56 @@ async function renderCheckin(
   return router
 }
 
+test.each([CheckinPage, CheckinSummary])(
+  'daily activity progress gates the claim until refreshed in %s',
+  async (component) => {
+    const user = userEvent.setup()
+    const rules = {
+      ...checkinDashboard.rules,
+      activity: {
+        ...checkinDashboard.rules.activity,
+        enabled: true,
+        spend: true,
+      },
+    }
+    vi.mocked(api.get).mockResolvedValue({
+      data: {
+        success: true,
+        data: {
+          ...checkinDashboard,
+          rules,
+          activity: { requests: 7, spend_quota: 60000, met: false },
+          claimable: false,
+          claim_reason: 'Daily activity requirement has not been met',
+        },
+      },
+    })
+    await renderCheckin(component)
+    const claim = await screen.findByRole('button', { name: 'Check in now' })
+    expect(claim).toBeDisabled()
+    expect(screen.getByText('Meet either requirement')).toBeVisible()
+    expect(
+      screen.getByRole('progressbar', { name: 'Daily valid requests' })
+    ).toHaveAttribute('aria-valuenow', '35')
+    expect(
+      screen.getByRole('progressbar', { name: 'Daily eligible spend' })
+    ).toHaveAttribute('aria-valuenow', '24')
+    vi.mocked(api.get).mockResolvedValue({
+      data: {
+        success: true,
+        data: {
+          ...checkinDashboard,
+          rules,
+          activity: { requests: 8, spend_quota: 250000, met: true },
+        },
+      },
+    })
+    await user.click(screen.getByRole('button', { name: 'Refresh' }))
+    await waitFor(() => expect(claim).toBeEnabled())
+    expect(api.post).not.toHaveBeenCalled()
+  }
+)
+
 test('overview lets the user cancel or confirm the daily reward before submitting', async () => {
   const user = userEvent.setup()
   await renderCheckin(CheckinSummary)

@@ -28,6 +28,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
+	"github.com/glebarez/sqlite"
 	mysqldriver "github.com/go-sql-driver/mysql"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
@@ -134,12 +135,12 @@ func openCheckinDB(t *testing.T, migrateExtension bool) *gorm.DB {
 		&policy.PaymentRefund{}, &policy.PaymentRecord{}, &policy.Audit{}, &policy.Account{}, &policy.Settings{},
 		&model.Checkin{}, &guard.Account{}, &model.UserSession{}, &model.UserAccessToken{},
 		&model.UserSubscription{}, &model.SubscriptionPlan{}, &model.SubscriptionOrder{}, &model.TopUp{},
-		&model.AuditLog{}, &model.Log{}, &model.Option{}, &model.User{},
+		&model.AuditLog{}, &model.Log{}, &model.Task{}, &model.Option{}, &model.User{},
 	}
 	for _, table := range tables {
 		require.NoError(t, db.Migrator().DropTable(table))
 	}
-	hostTables := []any{&model.User{}, &model.TopUp{}, &model.SubscriptionOrder{}, &model.UserSession{}, &model.UserAccessToken{}, &model.Option{}, &model.AuditLog{}, &model.Log{}, &guard.Account{}}
+	hostTables := []any{&model.User{}, &model.TopUp{}, &model.SubscriptionOrder{}, &model.UserSession{}, &model.UserAccessToken{}, &model.Option{}, &model.AuditLog{}, &model.Log{}, &model.Task{}, &guard.Account{}}
 	if migrateExtension {
 		hostTables = append(hostTables, &model.Checkin{})
 	}
@@ -181,17 +182,17 @@ func TestCheckinFixedRewardsPreserveHistoryAndDailyUniqueness(t *testing.T) {
 	now := time.Date(2026, 1, 15, 8, 0, 0, 0, time.UTC)
 	old := model.Checkin{UserId: user.Id, CheckinDate: "2026-01-14", QuotaAwarded: 100, CreatedAt: now.Add(-24 * time.Hour).Unix()}
 	require.NoError(t, db.Create(&old).Error)
-	before, err := policy.Dashboard(db, user.Id, "", now)
+	before, err := policy.Dashboard(db, model.ReadCheckinActivity, user.Id, "", now)
 	require.NoError(t, err)
 	assert.True(t, before.Claimable)
 	assert.Equal(t, "2026-01-15", before.Today)
 	assert.EqualValues(t, 1, before.Stats.TotalCheckins)
 
-	award, err := policy.Claim(db, user.Id, now)
+	award, err := policy.Claim(db, model.ReadCheckinActivity, user.Id, now)
 	require.NoError(t, err)
 	assert.Equal(t, 200, award.QuotaAwarded)
 	assert.Equal(t, "2026-01-15", award.CheckinDate)
-	_, err = policy.Claim(db, user.Id, now.Add(time.Minute))
+	_, err = policy.Claim(db, model.ReadCheckinActivity, user.Id, now.Add(time.Minute))
 	assert.ErrorIs(t, err, policy.ErrAlreadyChecked)
 	var wallet model.User
 	require.NoError(t, db.First(&wallet, user.Id).Error)
@@ -199,7 +200,7 @@ func TestCheckinFixedRewardsPreserveHistoryAndDailyUniqueness(t *testing.T) {
 	wallet = model.User{}
 	require.NoError(t, db.First(&wallet, other.Id).Error)
 	assert.Zero(t, wallet.Quota)
-	after, err := policy.Dashboard(db, user.Id, "2026-01", now)
+	after, err := policy.Dashboard(db, model.ReadCheckinActivity, user.Id, "2026-01", now)
 	require.NoError(t, err)
 	assert.True(t, after.CheckedInToday)
 	assert.False(t, after.Claimable)
@@ -212,11 +213,11 @@ func TestCheckinFixedRewardsPreserveHistoryAndDailyUniqueness(t *testing.T) {
 	assert.Equal(t, settings.Version, audit.SettingsVersion)
 	assert.Equal(t, user.Id, audit.ActorID)
 	assert.Error(t, db.Create(&model.Checkin{UserId: user.Id, CheckinDate: award.CheckinDate, QuotaAwarded: 200}).Error)
-	_, err = policy.Claim(db, user.Id, time.Unix(after.NextResetAt, 0))
+	_, err = policy.Claim(db, model.ReadCheckinActivity, user.Id, time.Unix(after.NextResetAt, 0))
 	require.NoError(t, err, "the next reward becomes available at the configured midnight")
 	_, _, err = policy.ReadHistory(db, user.Id, "2026-1")
 	assert.ErrorIs(t, err, policy.ErrInvalid)
-	_, err = policy.Dashboard(db, 0, "", now)
+	_, err = policy.Dashboard(db, model.ReadCheckinActivity, 0, "", now)
 	assert.ErrorIs(t, err, policy.ErrInvalid)
 }
 
@@ -259,7 +260,7 @@ func TestCheckinIneligibleAccountsReceiveNoReward(t *testing.T) {
 				}
 				require.NoError(t, db.Create(&guard.Account{UserID: user.Id, State: state}).Error)
 			}
-			_, err := policy.Claim(db, user.Id, now)
+			_, err := policy.Claim(db, model.ReadCheckinActivity, user.Id, now)
 			assert.ErrorIs(t, err, tc.want)
 			var count int64
 			require.NoError(t, db.Model(&model.Checkin{}).Where("user_id = ?", user.Id).Count(&count).Error)
@@ -270,12 +271,12 @@ func TestCheckinIneligibleAccountsReceiveNoReward(t *testing.T) {
 			if tc.name == "paused" {
 				_, err := policy.UpdateAccount(db, user.Id, 1, "active", "Review completed")
 				require.NoError(t, err)
-				_, err = policy.Claim(db, user.Id, now)
+				_, err = policy.Claim(db, model.ReadCheckinActivity, user.Id, now)
 				require.NoError(t, err)
 			}
 			if tc.name == "risk review" {
 				checkinSettings(t, db, func(value *policy.Settings) { value.FollowRegistrationRisk = false })
-				_, err := policy.Claim(db, user.Id, now)
+				_, err := policy.Claim(db, model.ReadCheckinActivity, user.Id, now)
 				require.NoError(t, err, "the administrator controls registration-risk enforcement")
 			}
 		})
@@ -309,18 +310,18 @@ func TestCheckinRandomRewardsAreBoundedBeforeDrawing(t *testing.T) {
 				}
 				require.NoError(t, db.Create(&model.Checkin{UserId: owner, CheckinDate: date, QuotaAwarded: 200, CreatedAt: at}).Error)
 			}
-			award, err := policy.Claim(db, user.Id, now)
+			award, err := policy.Claim(db, model.ReadCheckinActivity, user.Id, now)
 			require.NoError(t, err)
 			assert.Equal(t, 100, award.QuotaAwarded, "only the remaining affordable range may be drawn")
 			if limit == "wallet" {
 				var wallet model.User
 				require.NoError(t, db.First(&wallet, user.Id).Error)
 				assert.Equal(t, common.MaxWalletQuota, wallet.Quota, "the database must store the complete 64-bit wallet value")
-				_, err = policy.Claim(db, user.Id, now.AddDate(0, 0, 1))
+				_, err = policy.Claim(db, model.ReadCheckinActivity, user.Id, now.AddDate(0, 0, 1))
 				assert.ErrorIs(t, err, policy.ErrWalletLimit)
 			}
 			if limit == "monthly" || limit == "lifetime" {
-				_, err = policy.Claim(db, user.Id, now.AddDate(0, 0, 1))
+				_, err = policy.Claim(db, model.ReadCheckinActivity, user.Id, now.AddDate(0, 0, 1))
 				want := policy.ErrMonthlyCap
 				if limit == "lifetime" {
 					want = policy.ErrLifetimeCap
@@ -329,7 +330,7 @@ func TestCheckinRandomRewardsAreBoundedBeforeDrawing(t *testing.T) {
 			}
 			if limit == "daily budget" {
 				other := checkinUser(t, db, common.RoleCommonUser)
-				_, err = policy.Claim(db, other.Id, now)
+				_, err = policy.Claim(db, model.ReadCheckinActivity, other.Id, now)
 				assert.ErrorIs(t, err, policy.ErrDailyBudget)
 			}
 		})
@@ -360,7 +361,7 @@ func TestCheckinConcurrentClaimsAndPlatformBudget(t *testing.T) {
 			for i, userID := range ids {
 				workers.Go(func() {
 					<-start
-					_, results[i] = policy.Claim(db, userID, now)
+					_, results[i] = policy.Claim(db, model.ReadCheckinActivity, userID, now)
 				})
 			}
 			close(start)
@@ -417,7 +418,7 @@ func TestCheckinClaimRollsBackEveryAwardWrite(t *testing.T) {
 				t.Cleanup(func() { _ = db.Callback().Create().Remove(name) })
 			}
 			now := time.Date(2026, 1, 15, 12, 0, 0, 0, time.UTC)
-			_, err := policy.Claim(db, user.Id, now)
+			_, err := policy.Claim(db, model.ReadCheckinActivity, user.Id, now)
 			require.ErrorIs(t, err, failure)
 			var wallet model.User
 			require.NoError(t, db.First(&wallet, user.Id).Error)
@@ -432,10 +433,91 @@ func TestCheckinClaimRollsBackEveryAwardWrite(t *testing.T) {
 			} else {
 				require.NoError(t, db.Callback().Create().Remove(name))
 			}
-			_, err = policy.Claim(db, user.Id, now)
+			_, err = policy.Claim(db, model.ReadCheckinActivity, user.Id, now)
 			require.NoError(t, err, "a rolled-back attempt must not consume today's reward")
 		})
 	}
+}
+
+func TestCheckinDailyActivity(t *testing.T) {
+	db := checkinDB(t)
+	user := checkinUser(t, db, common.RoleCommonUser)
+	now := time.Date(2026, 1, 14, 16, 5, 0, 0, time.UTC)
+	start := now.Add(-5 * time.Minute).Unix() // midnight in Shanghai
+	settings := checkinSettings(t, db, func(v *policy.Settings) {
+		v.Enabled, v.ThresholdAmount = true, "0"
+		v.Activity = policy.ActivitySettings{Enabled: true, Requests: true, MinRequests: 2, MinRequestQuota: 100, MinSpendQuota: 400}
+	})
+	logs := []model.Log{
+		{RequestId: "first", Quota: 100}, {RequestId: "first", Quota: 100},
+		{RequestId: "small", Quota: 99},
+		{RequestId: "mixed", Quota: 800, Other: `{"billing_source":"promotional","wallet_quota_deducted":101}`},
+		{RequestId: "refund", Quota: 500}, {RequestId: "refund", Type: model.LogTypeRefund, Quota: 500},
+		{RequestId: "free"}, {RequestId: "failure", Type: model.LogTypeError, Quota: 100},
+		{RequestId: "stream", Quota: 100, Other: `{"stream_status":{"status":"error"}}`},
+		{RequestId: "subscription", Quota: 100, Other: `{"billing_source":"subscription"}`},
+		{RequestId: "task", Quota: 100, Other: `{"is_task":true}`},
+		{RequestId: "other-user", UserId: user.Id + 1, Quota: 100},
+		{RequestId: "yesterday", CreatedAt: start - 1, Quota: 100},
+		{RequestId: "future", CreatedAt: now.Unix() + 1, Quota: 100},
+	}
+	for i := range logs {
+		entry := &logs[i]
+		entry.TokenId = 1
+		if entry.Type == 0 {
+			entry.Type = model.LogTypeConsume
+		}
+		if entry.UserId == 0 {
+			entry.UserId = user.Id
+		}
+		if entry.CreatedAt == 0 {
+			entry.CreatedAt = start
+		}
+	}
+	require.NoError(t, db.Create(&logs).Error)
+	for _, tc := range []struct{ requests, spend, both, met bool }{
+		{true, false, false, true}, {false, true, false, false}, {true, true, false, true}, {true, true, true, false},
+	} {
+		settings = checkinSettings(t, db, func(v *policy.Settings) {
+			v.Activity.Requests, v.Activity.Spend, v.Activity.RequireBoth = tc.requests, tc.spend, tc.both
+		})
+		data, err := policy.Dashboard(db, model.ReadCheckinActivity, user.Id, "", now)
+		require.NoError(t, err)
+		assert.Equal(t, policy.ActivityProgress{Requests: 2, SpendQuota: 300, Met: tc.met}, data.Activity)
+		assert.Equal(t, tc.met, data.Claimable)
+		if !tc.met {
+			assert.Equal(t, policy.ErrActivityRequired.Key, data.ClaimReason)
+			_, err = policy.Claim(db, model.ReadCheckinActivity, user.Id, now)
+			assert.ErrorIs(t, err, policy.ErrActivityRequired)
+		}
+	}
+	// A legacy settings update must preserve active rules.
+	legacy := settings
+	legacy.Activity = policy.ActivitySettings{}
+	saved, err := policy.UpdateSettings(db, legacy, 1)
+	require.NoError(t, err)
+	assert.Equal(t, settings.Activity, saved.Activity)
+	task := model.Task{TaskID: "task", UserId: user.Id, Status: model.TaskStatusSuccess, FinishTime: now.Unix(), Quota: 100, PrivateData: model.TaskPrivateData{TokenId: 1}}
+	require.NoError(t, db.Create(&task).Error)
+	data, err := policy.Dashboard(db, model.ReadCheckinActivity, user.Id, "", now)
+	require.NoError(t, err)
+	assert.Equal(t, policy.ActivityProgress{Requests: 3, SpendQuota: 400, Met: true}, data.Activity)
+	assert.True(t, data.Claimable)
+	// Switch to a separate log store between preview and claim.
+	logsDB, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "logs.db")))
+	require.NoError(t, err)
+	conn, err := logsDB.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, conn.Close()) })
+	model.LOG_DB = logsDB
+	require.NoError(t, logsDB.AutoMigrate(&model.Log{}))
+	_, err = policy.Claim(db, model.ReadCheckinActivity, user.Id, now)
+	assert.ErrorIs(t, err, policy.ErrActivityRequired)
+	require.NoError(t, logsDB.Create(&model.Log{UserId: user.Id, TokenId: 1, RequestId: "paid", Type: model.LogTypeConsume, Quota: 300, CreatedAt: start}).Error)
+	_, err = policy.Claim(db, model.ReadCheckinActivity, user.Id, now)
+	require.NoError(t, err)
+	_, err = policy.Claim(db, model.ReadCheckinActivity, user.Id, now.AddDate(0, 0, 1))
+	assert.ErrorIs(t, err, policy.ErrActivityRequired)
 }
 
 func TestCheckinSettingsCASAndMoneyBounds(t *testing.T) {
@@ -443,6 +525,9 @@ func TestCheckinSettingsCASAndMoneyBounds(t *testing.T) {
 	initial, err := policy.GetSettings(db)
 	require.NoError(t, err)
 	assert.False(t, initial.Enabled)
+	assert.False(t, initial.Activity.Enabled)
+	assert.True(t, initial.Activity.Requests)
+	assert.Equal(t, 20, initial.Activity.MinRequests)
 	assert.Equal(t, "50", initial.ThresholdAmount)
 	assert.Equal(t, "CNY", initial.Currency)
 	saved := checkinSettings(t, db, func(value *policy.Settings) { value.Enabled = true })
@@ -462,6 +547,10 @@ func TestCheckinSettingsCASAndMoneyBounds(t *testing.T) {
 		{"recharge mode", func(v *policy.Settings) { v.RechargeMode = "all" }},
 		{"lookback", func(v *policy.Settings) { v.LookbackDays = 0 }},
 		{"expiry", func(v *policy.Settings) { v.EligibilityDays = 3651 }},
+		{"no daily requirement", func(v *policy.Settings) { v.Activity.Enabled, v.Activity.Requests = true, false }},
+		{"zero requests", func(v *policy.Settings) { v.Activity.MinRequests = 0 }},
+		{"negative minimum", func(v *policy.Settings) { v.Activity.MinRequestQuota = -1 }},
+		{"zero spend", func(v *policy.Settings) { v.Activity.MinSpendQuota = 0 }},
 		{"reward zero", func(v *policy.Settings) { v.RewardMinQuota = 0 }},
 		{"reward ceiling", func(v *policy.Settings) { v.RewardMaxQuota = common.MaxWalletQuota + 1 }},
 		{"fixed reward mismatch", func(v *policy.Settings) { v.RewardMaxQuota++ }},
@@ -505,16 +594,16 @@ func TestCheckinTimezoneChangesPreserveResetAndMonthlySpending(t *testing.T) {
 		value.RewardMinQuota, value.RewardMaxQuota, value.MonthlyCapQuota = 100, 100, 100
 	})
 	now := time.Date(2026, 1, 31, 23, 30, 0, 0, time.UTC)
-	award, err := policy.Claim(db, user.Id, now)
+	award, err := policy.Claim(db, model.ReadCheckinActivity, user.Id, now)
 	require.NoError(t, err)
 	assert.Equal(t, "2026-01-31", award.CheckinDate)
 	settings := checkinSettings(t, db, func(value *policy.Settings) { value.Timezone = "Asia/Tokyo" })
 	checked, err := policy.CheckinToday(db, user.Id, settings, now.Add(15*time.Minute))
 	require.NoError(t, err)
 	assert.True(t, checked, "moving midnight cannot grant an earlier second reward")
-	_, err = policy.Claim(db, user.Id, now.Add(15*time.Minute))
+	_, err = policy.Claim(db, model.ReadCheckinActivity, user.Id, now.Add(15*time.Minute))
 	assert.ErrorIs(t, err, policy.ErrAlreadyChecked)
-	_, err = policy.Claim(db, user.Id, time.Date(2026, 2, 2, 12, 0, 0, 0, time.UTC))
+	_, err = policy.Claim(db, model.ReadCheckinActivity, user.Id, time.Date(2026, 2, 2, 12, 0, 0, 0, time.UTC))
 	assert.ErrorIs(t, err, policy.ErrMonthlyCap, "the January calendar row was actually paid in February's new timezone window")
 	var preserved model.Checkin
 	require.NoError(t, db.First(&preserved, award.ID).Error)
@@ -535,7 +624,7 @@ type releasedCheckin struct {
 func (releasedCheckin) TableName() string { return "checkins" }
 
 func TestCheckinFreshAndReleasedSchemaMigrationIsIdempotent(t *testing.T) {
-	for _, origin := range []string{"fresh", "v1.0.0-rc.48"} {
+	for _, origin := range []string{"fresh", "v1.0.0-rc.48", "previous-extension"} {
 		t.Run(origin, func(t *testing.T) {
 			db := openCheckinDB(t, false)
 			user := checkinUser(t, db, common.RoleCommonUser)
@@ -551,6 +640,13 @@ func TestCheckinFreshAndReleasedSchemaMigrationIsIdempotent(t *testing.T) {
 				legacy = releasedCheckin{UserId: user.Id, CheckinDate: "2026-01-14", QuotaAwarded: 123, CreatedAt: now.Add(-24 * time.Hour).Unix()}
 				require.NoError(t, db.Create(&legacy).Error)
 			}
+			if origin == "previous-extension" {
+				require.NoError(t, checkin.Migrate(db))
+				checkinSettings(t, db, func(v *policy.Settings) { v.Enabled, v.ThresholdAmount = true, "5" })
+				for _, col := range []string{"enabled", "requests", "spend", "require_both", "min_requests", "min_request_quota", "min_spend_quota"} {
+					require.NoError(t, db.Migrator().DropColumn(&policy.Settings{}, "activity_"+col))
+				}
+			}
 			for range 2 {
 				require.NoError(t, db.AutoMigrate(&model.Checkin{}))
 				require.NoError(t, checkin.Migrate(db))
@@ -558,7 +654,13 @@ func TestCheckinFreshAndReleasedSchemaMigrationIsIdempotent(t *testing.T) {
 			}
 			settings, err := policy.GetSettings(db)
 			require.NoError(t, err)
-			assert.False(t, settings.Enabled, "an old native switch must not silently enable the new policy")
+			assert.Equal(t, origin == "previous-extension", settings.Enabled)
+			assert.False(t, settings.Activity.Enabled)
+			assert.True(t, settings.Activity.Requests)
+			if origin == "previous-extension" {
+				assert.Equal(t, "5", settings.ThresholdAmount)
+				assert.Equal(t, 2, settings.Version)
+			}
 			assert.True(t, db.Migrator().HasIndex(&model.Checkin{}, "idx_user_checkin_date"))
 			var wallet model.User
 			require.NoError(t, db.First(&wallet, user.Id).Error)
@@ -1296,6 +1398,11 @@ func TestCheckinHTTPOriginRecipientAndLegacyPolicy(t *testing.T) {
 	for _, path := range []string{"/api/extensions/checkin/claim", "/api/user/checkin"} {
 		response = checkinHTTPRequest(router, http.MethodPost, path, otherToken, http.Header{"Origin": {"http://checkin.example"}}, nil)
 		assert.Contains(t, response.Body.String(), policy.ErrRechargeRequired.Key, path)
+	}
+	checkinSettings(t, db, func(value *policy.Settings) { value.ThresholdAmount, value.Activity.Enabled = "0", true })
+	for _, path := range []string{"/api/extensions/checkin/claim", "/api/user/checkin"} {
+		response = checkinHTTPRequest(router, http.MethodPost, path, otherToken, http.Header{"Origin": {"http://checkin.example"}}, []byte(`{"activity":{"met":true,"requests":999}}`))
+		assert.Contains(t, response.Body.String(), policy.ErrActivityRequired.Key, path)
 	}
 	require.NoError(t, db.Model(&model.Checkin{}).Count(&claims).Error)
 	assert.EqualValues(t, 1, claims, "no alternate route can bypass recipient, repeat, pause, or recharge policies")

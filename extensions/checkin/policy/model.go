@@ -5,26 +5,27 @@ package policy
 import "gorm.io/gorm"
 
 type Settings struct {
-	ID                     int    `json:"-" gorm:"primaryKey;autoIncrement:false"`
-	Enabled                bool   `json:"enabled"`
-	Version                int    `json:"version"`
-	ThresholdAmount        string `json:"threshold_amount" gorm:"type:varchar(48)"`
-	Currency               string `json:"currency" gorm:"type:varchar(8)"`
-	CNYPerUSD              string `json:"cny_per_usd" gorm:"type:varchar(48)"`
-	RechargeMode           string `json:"recharge_mode" gorm:"type:varchar(16)"`
-	LookbackDays           int    `json:"lookback_days"`
-	IncludeSubscriptions   bool   `json:"include_subscriptions"`
-	EligibilityDays        int    `json:"eligibility_days"`
-	RenewOnRecharge        bool   `json:"renew_on_recharge"`
-	RewardMode             string `json:"reward_mode" gorm:"type:varchar(16)"`
-	RewardMinQuota         int    `json:"reward_min_quota"`
-	RewardMaxQuota         int    `json:"reward_max_quota"`
-	MonthlyCapQuota        int    `json:"monthly_cap_quota"`
-	LifetimeCapQuota       int    `json:"lifetime_cap_quota"`
-	DailyBudgetQuota       int    `json:"daily_budget_quota"`
-	Timezone               string `json:"timezone" gorm:"type:varchar(64)"`
-	FollowRegistrationRisk bool   `json:"follow_registration_risk"`
-	RequireTurnstile       bool   `json:"require_turnstile"`
+	ID                     int              `json:"-" gorm:"primaryKey;autoIncrement:false"`
+	Enabled                bool             `json:"enabled"`
+	Version                int              `json:"version"`
+	ThresholdAmount        string           `json:"threshold_amount" gorm:"type:varchar(48)"`
+	Currency               string           `json:"currency" gorm:"type:varchar(8)"`
+	CNYPerUSD              string           `json:"cny_per_usd" gorm:"type:varchar(48)"`
+	RechargeMode           string           `json:"recharge_mode" gorm:"type:varchar(16)"`
+	LookbackDays           int              `json:"lookback_days"`
+	IncludeSubscriptions   bool             `json:"include_subscriptions"`
+	EligibilityDays        int              `json:"eligibility_days"`
+	RenewOnRecharge        bool             `json:"renew_on_recharge"`
+	Activity               ActivitySettings `json:"activity" gorm:"embedded;embeddedPrefix:activity_"`
+	RewardMode             string           `json:"reward_mode" gorm:"type:varchar(16)"`
+	RewardMinQuota         int              `json:"reward_min_quota"`
+	RewardMaxQuota         int              `json:"reward_max_quota"`
+	MonthlyCapQuota        int              `json:"monthly_cap_quota"`
+	LifetimeCapQuota       int              `json:"lifetime_cap_quota"`
+	DailyBudgetQuota       int              `json:"daily_budget_quota"`
+	Timezone               string           `json:"timezone" gorm:"type:varchar(64)"`
+	FollowRegistrationRisk bool             `json:"follow_registration_risk"`
+	RequireTurnstile       bool             `json:"require_turnstile"`
 }
 
 func (Settings) TableName() string { return "extension_checkin_settings" }
@@ -111,17 +112,18 @@ type Eligibility struct {
 }
 
 type DashboardData struct {
-	Enabled              bool            `json:"enabled"`
-	Today                string          `json:"today"`
-	Month                string          `json:"month"`
-	Timezone             string          `json:"timezone"`
-	NextResetAt          int64           `json:"next_reset_at"`
-	VerificationRequired bool            `json:"verification_required"`
-	Rules                Settings        `json:"rules"`
-	Eligibility          Eligibility     `json:"eligibility"`
-	CheckedInToday       bool            `json:"checked_in_today"`
-	Claimable            bool            `json:"claimable"`
-	ClaimReason          string          `json:"claim_reason"`
-	Stats                Stats           `json:"stats"`
-	Records              []CheckinRecord `json:"records"`
+	Activity             ActivityProgress `json:"activity"`
+	Enabled              bool             `json:"enabled"`
+	Today                string           `json:"today"`
+	Month                string           `json:"month"`
+	Timezone             string           `json:"timezone"`
+	NextResetAt          int64            `json:"next_reset_at"`
+	VerificationRequired bool             `json:"verification_required"`
+	Rules                Settings         `json:"rules"`
+	Eligibility          Eligibility      `json:"eligibility"`
+	CheckedInToday       bool             `json:"checked_in_today"`
+	Claimable            bool             `json:"claimable"`
+	ClaimReason          string           `json:"claim_reason"`
+	Stats                Stats            `json:"stats"`
+	Records              []CheckinRecord  `json:"records"`
 }

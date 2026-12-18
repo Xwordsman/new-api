@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { CalendarDays, Check, Gift } from 'lucide-react'
+import { CalendarDays, Check, Gift, RefreshCw } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -24,6 +24,7 @@ import { Dialog } from '@/components/dialog'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
+import { CheckinActivity } from '@/extensions/checkin/components/checkin-activity'
 import { RewardCalendar } from '@/extensions/checkin/components/reward-calendar'
 import {
   checkinCalendarDate,
@@ -165,7 +166,20 @@ export function CheckinSummary() {
           <Gift className='text-primary size-4' />
           {t('Daily Check-in')}
         </h2>
-        <CheckinCalendarDialog data={data} />
+        <div className='flex items-center gap-1'>
+          {data.rules.activity?.enabled && !data.checked_in_today && (
+            <Button
+              variant='ghost'
+              size='icon-sm'
+              aria-label={t('Refresh')}
+              disabled={dashboard.isFetching}
+              onClick={() => void dashboard.refetch()}
+            >
+              <RefreshCw aria-hidden='true' />
+            </Button>
+          )}
+          <CheckinCalendarDialog data={data} />
+        </div>
       </div>
       <div className='flex justify-between gap-2'>
         <div>
@@ -191,6 +205,7 @@ export function CheckinSummary() {
         </div>
       </div>
       <CheckinWeek data={data} />
+      <CheckinActivity data={data} />
       <div className='space-y-2.5'>
         <Button
           className='h-10 w-full rounded-xl disabled:opacity-70'

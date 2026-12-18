@@ -20,6 +20,7 @@ var (
 	ErrInactive                 = common.NewMessage("This account cannot receive check-in rewards")
 	ErrPaused                   = common.NewMessage("Check-in rewards are paused for this account")
 	ErrRechargeRequired         = common.NewMessage("Recharge requirement has not been met")
+	ErrActivityRequired         = common.NewMessage("Daily activity requirement has not been met")
 	ErrEligibilityExpired       = common.NewMessage("Check-in qualification has expired")
 	ErrRiskReview               = common.NewMessage("Check-in rewards are unavailable while the account is under review")
 	ErrMonthlyCap               = common.NewMessage("Monthly check-in reward limit reached")
@@ -35,7 +36,7 @@ var (
 func IsPolicyError(err error) bool {
 	for _, known := range []error{
 		ErrInvalid, ErrConflict, ErrDisabled, ErrAlreadyChecked, ErrInactive,
-		ErrPaused, ErrRechargeRequired, ErrEligibilityExpired, ErrRiskReview,
+		ErrPaused, ErrRechargeRequired, ErrActivityRequired, ErrEligibilityExpired, ErrRiskReview,
 		ErrMonthlyCap, ErrLifetimeCap, ErrDailyBudget, ErrWalletLimit,
 		ErrVerificationRequired, ErrVerificationUnavailable, ErrUnavailable,
 		ErrPaymentInvalid, ErrPaymentConflict, ErrPaymentNotFound, ErrPaymentReferenceRequired,
@@ -52,9 +53,19 @@ func DefaultSettings() (Settings, error) {
 	if err != nil || reward <= 0 {
 		return Settings{}, ErrInvalid
 	}
+	unit := decimal.NewFromFloat(common.QuotaPerUnit)
+	requestQuota, err := common.WalletQuotaFromDecimalStrict(decimal.RequireFromString("0.001").Mul(unit))
+	if err != nil {
+		return Settings{}, ErrInvalid
+	}
+	spendQuota, err := common.WalletQuotaFromDecimalStrict(decimal.RequireFromString("0.50").Mul(unit))
+	if err != nil {
+		return Settings{}, ErrInvalid
+	}
 	return Settings{
 		ID: 1, Version: 1, ThresholdAmount: "50", Currency: "CNY", CNYPerUSD: "1",
 		RechargeMode: "lifetime", LookbackDays: 30, RenewOnRecharge: true,
+		Activity:   ActivitySettings{Requests: true, MinRequests: 20, MinRequestQuota: max(1, requestQuota), MinSpendQuota: max(1, spendQuota)},
 		RewardMode: "fixed", RewardMinQuota: reward, RewardMaxQuota: reward,
 		Timezone: "Asia/Shanghai", FollowRegistrationRisk: true,
 	}, nil
@@ -74,6 +85,13 @@ func Migrate(db *gorm.DB) error {
 }
 
 func ValidateSettings(settings Settings) error {
+	activity := settings.Activity
+	if activity != (ActivitySettings{}) && ((activity.Enabled && !activity.Requests && !activity.Spend) ||
+		activity.MinRequests < 1 || activity.MinRequests > 1_000_000 ||
+		activity.MinRequestQuota < 0 || activity.MinRequestQuota > common.MaxWalletQuota ||
+		activity.MinSpendQuota < 1 || activity.MinSpendQuota > common.MaxWalletQuota) {
+		return ErrInvalid
+	}
 	threshold, err := paymentDecimal(settings.ThresholdAmount, true)
 	if err != nil || threshold.IsNegative() {
 		return ErrInvalid
@@ -107,6 +125,14 @@ func GetSettings(db *gorm.DB) (Settings, error) {
 	if err := db.First(&settings, 1).Error; err != nil {
 		return settings, err
 	}
+	// Existing installations have NULL in the new embedded columns.
+	if settings.Activity == (ActivitySettings{}) {
+		defaults, err := DefaultSettings()
+		if err != nil {
+			return settings, err
+		}
+		settings.Activity = defaults.Activity
+	}
 	return settings, ValidateSettings(settings)
 }
 
@@ -138,6 +164,10 @@ func UpdateSettings(db *gorm.DB, value Settings, actorID int) (Settings, error) 
 		}
 		if previous.Version != value.Version {
 			return ErrConflict
+		}
+		// Older admin clients omit the entire activity block.
+		if value.Activity == (ActivitySettings{}) {
+			value.Activity = previous.Activity
 		}
 		threshold, _ := paymentDecimal(value.ThresholdAmount, true)
 		rate, _ := paymentDecimal(value.CNYPerUSD, false)

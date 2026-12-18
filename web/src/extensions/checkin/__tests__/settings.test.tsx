@@ -116,6 +116,72 @@ test('fixed rewards save the displayed USD amount as quota and refresh the featu
   expect(client.getQueryState(['status'])?.isInvalidated).toBe(true)
 })
 
+test('daily activity can switch between requests, spend and combined requirements', async () => {
+  const user = userEvent.setup()
+  render(
+    <QueryClientProvider client={client}>
+      <CheckinSettingsPage />
+    </QueryClientProvider>
+  )
+  await user.click(
+    await screen.findByRole('switch', {
+      name: 'Require daily activity for check-in',
+    })
+  )
+  const requests = screen.getByRole('checkbox', {
+    name: 'Daily valid requests',
+  })
+  const spend = screen.getByRole('checkbox', { name: 'Daily eligible spend' })
+  const count = screen.getByRole('spinbutton', {
+    name: 'Minimum requests per day',
+  })
+  const amount = screen.getByRole('spinbutton', {
+    name: 'Minimum daily spend (USD)',
+  })
+  const save = screen.getByRole('button', { name: 'Save Changes' })
+  expect(requests).toBeChecked()
+  expect(spend).not.toBeChecked()
+  expect(amount).toBeDisabled()
+  expect(count).toHaveValue(20)
+  await user.clear(count)
+  await user.type(count, '8')
+  await user.click(requests)
+  await user.click(save)
+  expect(
+    await screen.findByText('Select at least one daily activity requirement')
+  ).toBeVisible()
+  expect(api.put).not.toHaveBeenCalled()
+  await user.click(spend)
+  expect(amount).toBeEnabled()
+  expect(count).toBeDisabled()
+  await user.clear(amount)
+  await user.type(amount, '0.25')
+  await user.click(requests)
+  expect(count).toHaveValue(8)
+  const mode = screen.getByRole('combobox', {
+    name: 'When both requirements are selected',
+  })
+  expect(mode).toHaveTextContent('Meet either requirement')
+  await user.click(mode)
+  await user.click(
+    screen.getByRole('option', { name: 'Meet both requirements' })
+  )
+  await user.click(save)
+  await waitFor(() =>
+    expect(api.put).toHaveBeenCalledWith('/api/extensions/checkin/settings', {
+      ...checkinSettings,
+      activity: {
+        ...checkinSettings.activity,
+        enabled: true,
+        spend: true,
+        require_both: true,
+        min_requests: 8,
+        min_spend_quota: 125_000,
+      },
+    })
+  )
+})
+
 test('random rewards reject an inverted range and save the corrected quota bounds', async () => {
   const user = userEvent.setup()
   render(

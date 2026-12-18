@@ -1,9 +1,12 @@
 package model
 
 import (
+	"database/sql"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/extensions/checkin/policy"
+	"gorm.io/gorm"
 )
 
 // Checkin 签到记录
@@ -23,6 +26,96 @@ type CheckinRecord struct {
 
 func (Checkin) TableName() string {
 	return "checkins"
+}
+
+// ReadCheckinActivity counts successful API requests using net wallet charges.
+// The per-request minimum applies only to the count, never to daily spend.
+func ReadCheckinActivity(db *gorm.DB, userID int, start, end int64, minRequestQuota int) (policy.ActivityProgress, error) {
+	var progress policy.ActivityProgress
+	if LOG_DB == nil {
+		return progress, policy.ErrUnavailable
+	}
+	rows, err := LOG_DB.WithContext(db.Statement.Context).Model(&Log{}).
+		Select("request_id", "type", "quota", "other").
+		Where("user_id = ? AND created_at >= ? AND created_at <= ?", userID, start, end).
+		Where("quota > 0 AND request_id <> '' AND ((type = ? AND token_id > 0) OR type = ?)", LogTypeConsume, LogTypeRefund).
+		Rows()
+	if err != nil {
+		return progress, err
+	}
+	defer rows.Close()
+	type charge struct{ paid, refunded int }
+	charges := make(map[string]charge)
+	for rows.Next() {
+		var id string
+		var kind, quota int
+		var other sql.NullString
+		if err := rows.Scan(&id, &kind, &quota, &other); err != nil {
+			return progress, err
+		}
+		entry := charges[id]
+		if kind == LogTypeRefund {
+			entry.refunded += min(quota, common.MaxWalletQuota-entry.refunded)
+		} else {
+			entry.paid = max(entry.paid, checkinWalletCharge(quota, other.String))
+		}
+		charges[id] = entry
+	}
+	if err := rows.Err(); err != nil {
+		return progress, err
+	}
+	// Task logs can contain both a provisional charge and a later adjustment
+	// under different request IDs. Count the completed task once on finish day.
+	var tasks []Task
+	if err := db.Select("task_id", "quota", "private_data").
+		Where("user_id = ? AND status = ? AND finish_time >= ? AND finish_time <= ? AND quota > 0", userID, TaskStatusSuccess, start, end).
+		Find(&tasks).Error; err != nil {
+		return progress, err
+	}
+	for _, task := range tasks {
+		if task.TaskID == "" || task.PrivateData.TokenId <= 0 || task.PrivateData.SubscriptionId > 0 ||
+			(task.PrivateData.BillingSource != "" && task.PrivateData.BillingSource != "wallet") {
+			continue
+		}
+		charges["task:"+task.TaskID] = charge{paid: task.Quota}
+	}
+	for _, entry := range charges {
+		net := entry.paid - entry.refunded
+		if net <= 0 {
+			continue
+		}
+		progress.SpendQuota += min(net, common.MaxWalletQuota-progress.SpendQuota)
+		if net >= minRequestQuota {
+			progress.Requests++
+		}
+	}
+	return progress, nil
+}
+
+func checkinWalletCharge(quota int, other string) int {
+	var info struct {
+		Task         bool `json:"is_task"`
+		EmptyFailure bool `json:"empty_failure"`
+		Stream       struct {
+			Status string `json:"status"`
+		} `json:"stream_status"`
+		Source string `json:"billing_source"`
+		Wallet int    `json:"wallet_quota_deducted"`
+	}
+	if other != "" && common.UnmarshalJsonStr(other, &info) != nil {
+		return 0
+	}
+	if info.Task || info.EmptyFailure || (info.Stream.Status != "" && info.Stream.Status != "ok") {
+		return 0
+	}
+	switch info.Source {
+	case "", "wallet":
+		return quota
+	case "promotional":
+		return min(quota, info.Wallet)
+	default:
+		return 0
+	}
 }
 
 // GetUserCheckinRecords 获取用户在指定日期范围内的签到记录
@@ -47,7 +140,7 @@ func HasCheckedInToday(userId int) (bool, error) {
 // UserCheckin uses one atomic qualification, history, reward, and wallet
 // transaction in every database. CAPTCHA proof is supplied by the handler.
 func UserCheckin(userId int, verificationPassed ...bool) (*Checkin, error) {
-	value, err := policy.Claim(DB, userId, time.Now(), verificationPassed...)
+	value, err := policy.Claim(DB, ReadCheckinActivity, userId, time.Now(), verificationPassed...)
 	if err != nil {
 		return nil, err
 	}

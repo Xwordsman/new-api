@@ -184,7 +184,7 @@ func rewardRange(tx *gorm.DB, userID int, settings Settings, now time.Time, stat
 	return minimum, maximum, nil
 }
 
-func Dashboard(db *gorm.DB, userID int, month string, now time.Time) (DashboardData, error) {
+func Dashboard(db *gorm.DB, read ActivityReader, userID int, month string, now time.Time) (DashboardData, error) {
 	var data DashboardData
 	if userID <= 0 || now.Unix() < 0 {
 		return data, ErrInvalid
@@ -251,26 +251,49 @@ func Dashboard(db *gorm.DB, userID int, month string, now time.Time) (DashboardD
 				}
 			}
 		}
-		data.Claimable = data.ClaimReason == ""
 		return nil
 	})
+	if err != nil || data.CheckedInToday {
+		return data, err
+	}
+	data.Activity, err = data.Rules.dailyActivity(db, read, userID, now)
+	if err != nil {
+		return data, err
+	}
+	if data.ClaimReason == "" && !data.Activity.Met {
+		data.ClaimReason = ErrActivityRequired.Key
+	}
+	data.Claimable = data.ClaimReason == ""
 	return data, err
 }
 
 // Claim is the only reward transaction, including requests through upstream's
 // legacy endpoint. Verification is supplied only after server-side validation.
-func Claim(db *gorm.DB, userID int, now time.Time, verificationPassed ...bool) (*Checkin, error) {
+func Claim(db *gorm.DB, read ActivityReader, userID int, now time.Time, verificationPassed ...bool) (*Checkin, error) {
 	if userID <= 0 || now.Unix() < 0 {
 		return nil, ErrInvalid
 	}
+	// Read the user's usage before locking the shared award budget. Reject a
+	// concurrent rule change so progress always uses the locked thresholds.
+	snapshot, err := GetSettings(db)
+	if err != nil {
+		return nil, err
+	}
+	activity, err := snapshot.dailyActivity(db, read, userID, now)
+	if err != nil {
+		return nil, err
+	}
 	var checkin Checkin
-	err := db.Transaction(func(tx *gorm.DB) error {
+	err = db.Transaction(func(tx *gorm.DB) error {
 		settings, err := LockSettings(tx)
 		if err != nil {
 			return err
 		}
 		if !settings.Enabled {
 			return ErrDisabled
+		}
+		if snapshot.Version != settings.Version {
+			return ErrUnavailable
 		}
 		if settings.RequireTurnstile || common.TurnstileCheckEnabled {
 			if !common.TurnstileCheckEnabled || common.TurnstileSecretKey == "" || common.TurnstileSiteKey == "" {
@@ -310,6 +333,9 @@ func Claim(db *gorm.DB, userID int, now time.Time, verificationPassed ...bool) (
 		}
 		if checked {
 			return ErrAlreadyChecked
+		}
+		if !activity.Met {
+			return ErrActivityRequired
 		}
 		location, err := time.LoadLocation(settings.Timezone)
 		if err != nil {

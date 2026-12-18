@@ -31,6 +31,7 @@ export function CheckinRules(props: { data: CheckinDashboard }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const rules = props.data.rules
+  const activity = rules.activity
   const requiresRecharge = Number(rules.threshold_amount) > 0
   const amount = (quota: number) => formatCheckinReward(quota, locale)
   const ruleRows = [
@@ -64,6 +65,32 @@ export function CheckinRules(props: { data: CheckinDashboard }) {
                 : t('{{days}} days', {
                     days: formatNumber(rules.eligibility_days, locale),
                   }),
+          },
+        ]
+      : []),
+    ...(activity?.enabled && activity.requests && activity.spend
+      ? [
+          {
+            label: t('Daily activity requirements'),
+            value: activity.require_both
+              ? t('Meet both requirements')
+              : t('Meet either requirement'),
+          },
+        ]
+      : []),
+    ...(activity?.enabled && activity.requests
+      ? [
+          {
+            label: t('Daily valid requests'),
+            value: formatNumber(activity.min_requests, locale),
+          },
+        ]
+      : []),
+    ...(activity?.enabled && activity.spend
+      ? [
+          {
+            label: t('Daily eligible spend'),
+            value: amount(activity.min_spend_quota),
           },
         ]
       : []),
@@ -116,6 +143,21 @@ export function CheckinRules(props: { data: CheckinDashboard }) {
         ))}
       </dl>
       <div className='text-muted-foreground space-y-2 text-xs leading-6'>
+        {activity?.enabled && (
+          <p>
+            {t(
+              'Only successful API requests with a net wallet charge count. The per-request minimum only applies to the request count.'
+            )}
+            {activity.requests && activity.min_request_quota > 0 && (
+              <>
+                {' '}
+                {t('Each counted request must cost at least {{amount}}.', {
+                  amount: amount(activity.min_request_quota),
+                })}
+              </>
+            )}
+          </p>
+        )}
         <p>
           {t(
             'Checked dates show the reward credited to your wallet. Missed days cannot be claimed later.'

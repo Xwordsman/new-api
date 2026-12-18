@@ -431,7 +431,7 @@ func TestRedemptionRechargeQualifiesBothPluginsAndRefunds(t *testing.T) {
 	}
 	// Check-in totals track all sales. Draw progress excludes earned chances.
 	now := time.Now()
-	checkin, err := payments.Dashboard(db, user.Id, "", now)
+	checkin, err := payments.Dashboard(db, ReadCheckinActivity, user.Id, "", now)
 	require.NoError(t, err)
 	assert.False(t, checkin.Enabled)
 	assert.Equal(t, "109", checkin.Eligibility.QualifiedAmount)
@@ -445,7 +445,7 @@ func TestRedemptionRechargeQualifiesBothPluginsAndRefunds(t *testing.T) {
 	s.Enabled, s.ThresholdAmount = true, "100"
 	_, err = payments.UpdateSettings(db, s, 1)
 	require.NoError(t, err)
-	checkin, err = payments.Dashboard(db, user.Id, "", now)
+	checkin, err = payments.Dashboard(db, ReadCheckinActivity, user.Id, "", now)
 	require.NoError(t, err)
 	assert.True(t, checkin.Claimable)
 	draw, err = lucky.Dashboard(db, user.Id, now)
@@ -460,7 +460,7 @@ func TestRedemptionRechargeQualifiesBothPluginsAndRefunds(t *testing.T) {
 			return RecordPaymentRefund(tx, "redemption", fmt.Sprint(sale.Id), "100", "CNY")
 		}))
 	}
-	checkin, err = payments.Dashboard(db, user.Id, "", now)
+	checkin, err = payments.Dashboard(db, ReadCheckinActivity, user.Id, "", now)
 	require.NoError(t, err)
 	assert.Equal(t, "9", checkin.Eligibility.QualifiedAmount)
 	assert.False(t, checkin.Claimable)

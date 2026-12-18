@@ -27,6 +27,15 @@ export type CheckinSettings = {
   include_subscriptions: boolean
   eligibility_days: number
   renew_on_recharge: boolean
+  activity: {
+    enabled: boolean
+    requests: boolean
+    spend: boolean
+    require_both: boolean
+    min_requests: number
+    min_request_quota: number
+    min_spend_quota: number
+  }
   reward_mode: 'fixed' | 'random'
   reward_min_quota: number
   reward_max_quota: number
@@ -51,6 +60,7 @@ export type CheckinDashboard = {
   next_reset_at: number
   verification_required: boolean
   rules: CheckinSettings
+  activity: { requests: number; spend_quota: number; met: boolean }
   eligibility: {
     eligible: boolean
     reason: string

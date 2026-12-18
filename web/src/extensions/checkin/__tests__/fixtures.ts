@@ -33,6 +33,15 @@ export const checkinSettings: CheckinSettings = {
   include_subscriptions: false,
   eligibility_days: 0,
   renew_on_recharge: true,
+  activity: {
+    enabled: false,
+    requests: true,
+    spend: false,
+    require_both: false,
+    min_requests: 20,
+    min_request_quota: 500,
+    min_spend_quota: 250_000,
+  },
   reward_mode: 'fixed',
   reward_min_quota: 5_000,
   reward_max_quota: 5_000,
@@ -52,6 +61,7 @@ export const checkinDashboard: CheckinDashboard = {
   next_reset_at: 1_794_499_200,
   verification_required: false,
   rules: checkinSettings,
+  activity: { requests: 0, spend_quota: 0, met: true },
   eligibility: {
     eligible: true,
     reason: '',

@@ -35,6 +35,7 @@ import { formatNumber } from '@/lib/format'
 
 import { formatCheckinPayment, formatCheckinReward } from '../lib/format'
 import type { CheckinDashboard } from '../types'
+import { CheckinActivity } from './checkin-activity'
 
 export function CheckinEligibility({
   data,
@@ -155,6 +156,7 @@ export function CheckinEligibility({
         ) : (
           <p className='font-medium'>{t('No recharge required')}</p>
         )}
+        <CheckinActivity data={data} />
         <div className='text-muted-foreground flex flex-wrap items-center justify-between gap-2 text-xs'>
           {blockedReason ? (
             <p role='status'>{t(blockedReason)}</p>

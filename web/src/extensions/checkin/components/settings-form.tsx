@@ -60,6 +60,7 @@ import {
   type CheckinSettingsValues,
 } from '../lib/schema'
 import type { CheckinSettings } from '../types'
+import { ActivitySettings } from './activity-settings'
 
 function checkinSettingsValues(
   settings: CheckinSettings,
@@ -67,6 +68,11 @@ function checkinSettingsValues(
 ): CheckinSettingsValues {
   return {
     ...settings,
+    activity: {
+      ...settings.activity,
+      min_request_usd: settings.activity.min_request_quota / quotaPerUnit,
+      min_spend_usd: settings.activity.min_spend_quota / quotaPerUnit,
+    },
     reward_min_usd: settings.reward_min_quota / quotaPerUnit,
     reward_max_usd: settings.reward_max_quota / quotaPerUnit,
     monthly_cap_usd: settings.monthly_cap_quota / quotaPerUnit,
@@ -80,13 +86,13 @@ export function CheckinSettingsForm(props: { settings: CheckinSettings }) {
   const { currency } = useSystemConfig()
   const quotaPerUnit = currency.quotaPerUnit
   const queryClient = useQueryClient()
-  const [version, setVersion] = useState(props.settings.version)
   const [discardOpen, setDiscardOpen] = useState(false)
   const form = useForm<CheckinSettingsValues>({
     resolver: zodResolver(checkinSettingsSchema),
     defaultValues: checkinSettingsValues(props.settings, quotaPerUnit),
   })
   const isDirty = form.formState.isDirty
+  const version = useWatch({ control: form.control, name: 'version' })
   const rewardMode = useWatch({ control: form.control, name: 'reward_mode' })
   const rechargeMode = useWatch({
     control: form.control,
@@ -104,14 +110,13 @@ export function CheckinSettingsForm(props: { settings: CheckinSettings }) {
   useEffect(() => {
     if (!isDirty) {
       form.reset(checkinSettingsValues(props.settings, quotaPerUnit))
-      setVersion(props.settings.version)
     }
   }, [props.settings, quotaPerUnit, form, isDirty])
   const save = useMutation({
     mutationFn: (values: CheckinSettingsValues) =>
       saveCheckinSettings({
         enabled: values.enabled,
-        version,
+        version: values.version,
         threshold_amount: values.threshold_amount,
         currency: values.currency,
         cny_per_usd: values.cny_per_usd,
@@ -120,6 +125,19 @@ export function CheckinSettingsForm(props: { settings: CheckinSettings }) {
         include_subscriptions: values.include_subscriptions,
         eligibility_days: values.eligibility_days,
         renew_on_recharge: values.renew_on_recharge,
+        activity: {
+          enabled: values.activity.enabled,
+          requests: values.activity.requests,
+          spend: values.activity.spend,
+          require_both: values.activity.require_both,
+          min_requests: values.activity.min_requests,
+          min_request_quota: Math.round(
+            values.activity.min_request_usd * quotaPerUnit
+          ),
+          min_spend_quota: Math.round(
+            values.activity.min_spend_usd * quotaPerUnit
+          ),
+        },
         reward_mode: values.reward_mode,
         reward_min_quota: Math.round(values.reward_min_usd * quotaPerUnit),
         reward_max_quota: Math.round(
@@ -135,7 +153,6 @@ export function CheckinSettingsForm(props: { settings: CheckinSettings }) {
         require_turnstile: values.require_turnstile,
       }),
     onSuccess: async (settings) => {
-      setVersion(settings.version)
       queryClient.setQueryData([...CHECKIN_QUERY_KEY, 'settings'], settings)
       form.reset(checkinSettingsValues(settings, quotaPerUnit))
       await Promise.all([
@@ -448,6 +465,7 @@ export function CheckinSettingsForm(props: { settings: CheckinSettings }) {
             </div>
           </CardContent>
         </Card>
+        <ActivitySettings saving={save.isPending} quotaPerUnit={quotaPerUnit} />
         <Card data-card-hover='false'>
           <CardHeader>
             <CardTitle>{t('Qualification and abuse protection')}</CardTitle>
@@ -492,7 +510,6 @@ export function CheckinSettingsForm(props: { settings: CheckinSettings }) {
         confirmText={t('Reload')}
         handleConfirm={() => {
           form.reset(checkinSettingsValues(props.settings, quotaPerUnit))
-          setVersion(props.settings.version)
           setDiscardOpen(false)
         }}
       />
