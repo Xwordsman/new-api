@@ -39,6 +39,7 @@ type Settings struct {
 	Revision        int64           `json:"revision"`
 	Enabled         bool            `json:"enabled"`
 	AdminOnly       bool            `json:"admin_only"`
+	StartAt         int64           `json:"start_at"`
 	IntervalMinutes int             `json:"interval_minutes"`
 	HistoryHours    int             `json:"history_hours"`
 	TimeoutSeconds  int             `json:"timeout_seconds"`
@@ -85,7 +86,8 @@ func saveSettings(db *gorm.DB, settings Settings) (Settings, error) {
 	if settings.HistoryHours == 0 {
 		settings.HistoryHours = 48 // Clients predating the display setting omit this field.
 	}
-	if settings.Revision < 0 || settings.Revision == math.MaxInt64 || settings.IntervalMinutes < 5 || settings.IntervalMinutes > 10080 ||
+	if settings.Revision < 0 || settings.Revision == math.MaxInt64 || settings.StartAt < 0 || settings.StartAt > 253402300799 ||
+		settings.IntervalMinutes < 5 || settings.IntervalMinutes > 10080 ||
 		(settings.HistoryHours != 24 && settings.HistoryHours != 48 && settings.HistoryHours != 72) ||
 		settings.TimeoutSeconds < 10 || settings.TimeoutSeconds > 600 || settings.RetentionDays < 1 || settings.RetentionDays > 90 ||
 		settings.CandyMaxTokens < 16 || settings.CandyMaxTokens > 32768 || settings.SVGMaxTokens < 128 || settings.SVGMaxTokens > 32768 ||

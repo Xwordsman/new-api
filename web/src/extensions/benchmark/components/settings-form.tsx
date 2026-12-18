@@ -24,6 +24,7 @@ import { useFieldArray, useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { DateTimePicker } from '@/components/datetime-picker'
 import { MultiSelect } from '@/components/multi-select'
 import {
   Accordion,
@@ -143,6 +144,34 @@ export function BenchmarkSettingsForm(props: { data: SettingsResponse }) {
               ))}
             </div>
             <div className='grid gap-5 sm:grid-cols-2 lg:grid-cols-3'>
+              <FormField
+                control={form.control}
+                name='start_at'
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>{t('First automatic check')}</FormLabel>
+                    <FormControl>
+                      <DateTimePicker
+                        aria-label={t('First automatic check')}
+                        value={
+                          field.value ? new Date(field.value * 1000) : undefined
+                        }
+                        onChange={(date) =>
+                          field.onChange(
+                            date ? Math.floor(date.getTime() / 1000) : 0
+                          )
+                        }
+                      />
+                    </FormControl>
+                    <FormDescription>
+                      {t(
+                        'Each group repeats from this local time at its own interval. Clear to use the server clock.'
+                      )}
+                    </FormDescription>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
               <FormField
                 control={form.control}
                 name='history_hours'

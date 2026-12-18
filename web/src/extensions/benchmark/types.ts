@@ -29,6 +29,7 @@ export type BenchmarkSettings = {
   revision: number
   enabled: boolean
   admin_only: boolean
+  start_at: number
   interval_minutes: number
   timeout_seconds: number
   history_hours: number
@@ -112,6 +113,11 @@ export type Snapshot = {
   history_hours: number
   groups: BenchmarkGroup[]
   summary: Totals
+}
+
+export type RunSelection = {
+  id: number
+  artworkIds?: number[]
 }
 
 export type Artworks = {

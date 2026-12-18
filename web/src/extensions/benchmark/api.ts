@@ -131,7 +131,7 @@ export async function getBenchmarkArtworks(
   return requireServerSuccess(
     (
       await api.get<Envelope<Artworks>>(`${base}/artworks`, {
-        params: { page, group },
+        params: { page, group, page_size: 18 },
       })
     ).data
   ).data

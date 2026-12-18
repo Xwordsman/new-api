@@ -17,14 +17,19 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
+import { ChevronDown } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
-import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from '@/components/ui/collapsible'
 import {
   Pagination,
   PaginationContent,
@@ -34,123 +39,139 @@ import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber, formatTimestamp } from '@/lib/format'
 
 import { getBenchmarkArtworks } from '../api'
-import { runDisplayStatus, useRunStatuses } from '../hooks/use-run-statuses'
+import type { RunSelection } from '../types'
 import { SavedArtwork } from './artwork-preview'
 
 export function ArtworkGallery(props: {
   group: string
   paused: boolean
   automatic: boolean
-  onOpen: (id: number) => void
+  onOpen: (selection: RunSelection) => void
 }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
-  const statuses = useRunStatuses()
+  const [open, setOpen] = useState(true)
   const [page, setPage] = useState(1)
   const query = useQuery({
     queryKey: ['benchmark', 'artworks', props.group, page],
     queryFn: () => getBenchmarkArtworks(page, props.group),
-    refetchInterval: props.automatic ? 15000 : false,
+    enabled: open,
+    refetchInterval: open && props.automatic ? 15000 : false,
   })
   const data = query.data
-  const pages = Math.max(1, Math.ceil((data?.total ?? 0) / 15))
+  const pages = Math.max(
+    1,
+    Math.ceil((data?.total ?? 0) / (data?.page_size || 18))
+  )
   if (data && page > pages) setPage(pages)
   return (
-    <section className='mt-5 space-y-4' aria-label={t('SVG artwork gallery')}>
-      <div className='flex items-center justify-between gap-3'>
-        <h2 className='text-base font-semibold'>{t('SVG artwork gallery')}</h2>
-        <span className='text-muted-foreground text-xs'>
-          {t('{{count}} artworks', { count: data?.total ?? 0 })}
-        </span>
-      </div>
-      <p className='text-muted-foreground text-xs'>
-        {t(
-          'The gallery shows the latest completed version of each result. Earlier versions remain in result details.'
-        )}
-      </p>
-      {query.isPending && <LoadingState />}
-      {query.isError && <ErrorState onRetry={() => void query.refetch()} />}
-      {data?.items.length === 0 && (
-        <EmptyState
-          title={t('No SVG artwork yet')}
-          description={t('Completed SVG checks will appear here.')}
-        />
-      )}
-      {data && (
-        <>
-          <div className='grid gap-4 sm:grid-cols-2 xl:grid-cols-3'>
-            {data.items.map((item) => (
-              <article
-                key={item.id}
-                data-console-tone='chart-4'
-                className='console-surface bg-card min-w-0 overflow-hidden rounded-xl border'
-              >
-                <SavedArtwork
-                  id={item.id}
-                  paused={props.paused}
-                  className='pointer-events-none h-52 rounded-none border-0'
-                />
-                <div className='space-y-2 border-t p-3'>
-                  <StatusBadge
-                    copyable={false}
-                    variant={statuses[runDisplayStatus(item)].variant}
-                    label={
-                      item.quality === 'normal'
-                        ? t('Visual quality normal')
-                        : statuses[runDisplayStatus(item)].label
-                    }
-                  />
-                  <Button
-                    variant='link'
-                    className='h-auto w-full justify-start px-0 text-sm'
-                    onClick={() => props.onOpen(item.id)}
-                  >
-                    <span className='truncate'>
-                      {item.prompt_name || t('View artwork')}
-                    </span>
-                  </Button>
-                  <p className='text-muted-foreground truncate font-mono text-xs'>
-                    {item.group} · {item.model}
-                  </p>
-                  <div className='text-muted-foreground flex justify-between text-xs'>
-                    <span>{formatTimestamp(item.created_at)}</span>
-                    <span>
-                      {formatNumber(item.latency_ms / 1000, locale)} s
-                    </span>
-                  </div>
-                </div>
-              </article>
-            ))}
-          </div>
-          <Pagination aria-label={t('Artwork pages')}>
-            <PaginationContent>
-              <PaginationItem>
-                <Button
-                  variant='outline'
-                  size='sm'
-                  disabled={page <= 1 || query.isFetching}
-                  onClick={() => setPage(page - 1)}
-                >
-                  {t('Previous')}
-                </Button>
-              </PaginationItem>
-              <PaginationItem className='px-3 text-xs tabular-nums'>
-                {formatNumber(page, locale)} / {formatNumber(pages, locale)}
-              </PaginationItem>
-              <PaginationItem>
-                <Button
-                  variant='outline'
-                  size='sm'
-                  disabled={page >= pages || query.isFetching}
-                  onClick={() => setPage(page + 1)}
-                >
-                  {t('Next')}
-                </Button>
-              </PaginationItem>
-            </PaginationContent>
-          </Pagination>
-        </>
-      )}
+    <section
+      className='benchmark-frame p-3'
+      aria-label={t('SVG artwork gallery')}
+    >
+      <Collapsible open={open} onOpenChange={setOpen}>
+        <CollapsibleTrigger className='group bg-muted/60 hover:bg-muted focus-visible:outline-ring flex w-full items-center gap-3 rounded-lg border px-2.5 py-1.5 text-left text-[13px] font-semibold'>
+          {t('View past artworks')}
+          <ChevronDown
+            aria-hidden
+            className='ml-auto size-4 transition-transform group-data-[panel-open]:rotate-180'
+          />
+        </CollapsibleTrigger>
+        <CollapsibleContent>
+          {query.isPending && <LoadingState />}
+          {query.isError && <ErrorState onRetry={() => void query.refetch()} />}
+          {data?.items.length === 0 && (
+            <EmptyState
+              title={t('No SVG artwork yet')}
+              description={t('Completed SVG checks will appear here.')}
+            />
+          )}
+          {data && (
+            <>
+              <div className='benchmark-gallery-grid'>
+                {data.items.map((item) => (
+                  <article key={item.id} className='min-w-0'>
+                    <div className='benchmark-thumb'>
+                      <SavedArtwork
+                        id={item.id}
+                        paused={props.paused}
+                        label={item.prompt_name}
+                        onOpen={() =>
+                          props.onOpen({
+                            id: item.id,
+                            artworkIds: data.items.map((artwork) => artwork.id),
+                          })
+                        }
+                      />
+                    </div>
+                    <div className='benchmark-art-caption'>
+                      <div>
+                        <strong title={item.prompt_name}>
+                          {item.prompt_name || t('SVG drawing')}
+                        </strong>
+                        <span className='shrink-0 font-mono'>
+                          {formatNumber(item.latency_ms / 1000, locale)}s
+                        </span>
+                      </div>
+                      <div>
+                        <time
+                          className='shrink-0 tabular-nums'
+                          dateTime={new Date(
+                            item.created_at * 1000
+                          ).toISOString()}
+                        >
+                          {formatTimestamp(item.created_at)
+                            .slice(5, 16)
+                            .replace('-', '/')}
+                        </time>
+                        <span
+                          className='truncate font-mono text-[11px]'
+                          title={`${item.group} · ${item.model}`}
+                        >
+                          {item.model}
+                        </span>
+                      </div>
+                    </div>
+                  </article>
+                ))}
+              </div>
+              {data.total > 0 && (
+                <Pagination className='mt-4' aria-label={t('Artwork pages')}>
+                  <PaginationContent>
+                    <PaginationItem className='text-muted-foreground mr-2 text-xs'>
+                      {t('{{count}} artworks', { count: data.total })}
+                    </PaginationItem>
+                    <PaginationItem>
+                      <Button
+                        variant='outline'
+                        size='sm'
+                        disabled={page <= 1 || query.isFetching}
+                        onClick={() => setPage(page - 1)}
+                      >
+                        {t('Previous')}
+                      </Button>
+                    </PaginationItem>
+                    <PaginationItem className='px-3 text-xs tabular-nums'>
+                      {formatNumber(page, locale)} /{' '}
+                      {formatNumber(pages, locale)}
+                    </PaginationItem>
+                    <PaginationItem>
+                      <Button
+                        variant='outline'
+                        size='sm'
+                        disabled={page >= pages || query.isFetching}
+                        onClick={() => setPage(page + 1)}
+                      >
+                        {t('Next')}
+                      </Button>
+                    </PaginationItem>
+                  </PaginationContent>
+                </Pagination>
+              )}
+            </>
+          )}
+        </CollapsibleContent>
+      </Collapsible>
     </section>
   )
 }

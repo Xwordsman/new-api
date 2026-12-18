@@ -43,13 +43,14 @@ export function HistoryCleanup(props: { groups: string[] }) {
     selection: HistorySelection
     ids: number[]
   } | null>(null)
+  const [defaultValues] = useState(() => ({
+    group: '',
+    after: new Date(Date.now() - 86400000),
+    before: new Date(),
+  }))
   const form = useForm<CleanupValues>({
     resolver: zodResolver(cleanupSchema),
-    defaultValues: {
-      group: '',
-      after: new Date(Date.now() - 86400000),
-      before: new Date(),
-    },
+    defaultValues,
   })
   const inspect = useMutation({
     mutationFn: async (value: CleanupValues) => {

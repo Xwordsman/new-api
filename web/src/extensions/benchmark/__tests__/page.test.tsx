@@ -454,12 +454,33 @@ it('preserves saved question line breaks and caps the expanded SVG preview at 40
       },
     }
   })
-  await user.click(await screen.findByRole('button', { name: 'gpt-public' }))
+  const svgCell = await screen.findByRole('button', {
+    name: /^SVG drawing · .*Awaiting visual review/,
+  })
+  const candyCell = screen.getByRole('button', {
+    name: /^Candy logic · (?!.*No checks)/,
+  })
+  await user.click(svgCell)
   const prompt = await screen.findByLabelText('Saved prompt')
+  expect(candyCell).toHaveAttribute('aria-pressed', 'true')
+  expect(svgCell).toHaveAttribute('aria-pressed', 'true')
   expect(prompt.textContent).toBe(question)
   expect(getComputedStyle(prompt).whiteSpace).toBe('pre-wrap')
   expect(screen.getByText('Model final answer')).toBeVisible()
   expect(screen.getByText(/final answer must exactly match 21/)).toBeVisible()
+  const firstArtwork = await screen.findByRole('figure', {
+    name: 'Giraffe on a skateboard',
+  })
+  expect(
+    prompt.compareDocumentPosition(firstArtwork) &
+      Node.DOCUMENT_POSITION_FOLLOWING
+  ).toBeTruthy()
+  await user.click(svgCell)
+  await waitFor(() =>
+    expect(screen.queryByLabelText('Saved prompt')).not.toBeInTheDocument()
+  )
+  expect(candyCell).toHaveAttribute('aria-pressed', 'false')
+  await user.click(candyCell)
   const artwork = await screen.findByRole('figure', {
     name: 'Giraffe on a skateboard',
   })
@@ -471,15 +492,16 @@ it('preserves saved question line breaks and caps the expanded SVG preview at 40
   expect(getComputedStyle(preview as Element).aspectRatio).toBe('4 / 3')
   expect(within(artwork).getByText('gpt-public')).toBeVisible()
   expect(within(artwork).getByText('1.2s')).toBeVisible()
-  await user.click(
-    within(artwork).getByRole('button', { name: 'View details' })
-  )
+  const zoom = within(artwork).getByRole('button', { name: 'View details' })
+  expect(getComputedStyle(zoom).cursor).toBe('zoom-in')
+  await user.click(zoom)
   const dialog = await screen.findByRole('dialog', { name: 'Benchmark result' })
   const enlarged = within(dialog)
     .getByTitle('SVG artwork preview')
     .closest('.benchmark-preview')
   expect(enlarged).not.toBeNull()
   expect(getComputedStyle(enlarged as Element).maxWidth).not.toBe('400px')
+  expect(screen.getAllByTitle('SVG artwork preview')).toHaveLength(1)
 })
 
 it('shows an active SVG check as checking when the candy check has already passed', async () => {
@@ -497,11 +519,95 @@ it('shows an active SVG check as checking when the candy check has already passe
     ],
   })
   const toggle = await screen.findByRole('button', { name: 'gpt-public' })
+  const running = screen.getByRole('button', {
+    name: /^SVG drawing · .*Checking/,
+  })
+  expect(getComputedStyle(running).animation).toContain('benchmark-breathe')
   expect(
     within(
       toggle.closest('[data-slot="accordion-item"]') as HTMLElement
     ).getAllByText('Checking').length
   ).toBeGreaterThan(0)
+})
+
+it('opens the clicked SVG, navigates the gallery and keeps archived code collapsed for each artwork', async () => {
+  const user = userEvent.setup()
+  const items = ['Sunrise', 'Night sky'].map((name, index): BenchmarkRun => ({
+    ...run,
+    id: 45 - index,
+    kind: 'svg',
+    status: 'passed',
+    prompt_name: name,
+    prompt: `Draw ${name}`,
+    output: `<svg><text>${name}</text></svg>`,
+  }))
+  const data = {
+    ...snapshot,
+    groups: [{ ...group, svg_enabled: true, runs: [items[0], run] }],
+  }
+  const get = renderPage(data)
+  get.mockImplementation(async (url) => {
+    if (url.endsWith('/snapshot')) return { data: { success: true, data } }
+    if (url.endsWith('/artworks')) {
+      return {
+        data: { success: true, data: { items, total: 2, page_size: 18 } },
+      }
+    }
+    return {
+      data: {
+        success: true,
+        data: items.find((item) => url.endsWith(`/${item.id}`)),
+      },
+    }
+  })
+  const gallery = within(
+    await screen.findByRole('region', { name: 'SVG artwork gallery' })
+  )
+  const toggle = gallery.getByRole('button', { name: 'View past artworks' })
+  expect(toggle).toHaveAttribute('aria-expanded', 'true')
+  await user.click(toggle)
+  expect(gallery.queryByRole('button', { name: 'Sunrise' })).toBeNull()
+  await user.click(toggle)
+  const thumb = await gallery.findByRole('button', { name: 'Sunrise' })
+  expect(getComputedStyle(thumb).cursor).toBe('zoom-in')
+  await user.click(thumb)
+  const dialog = within(
+    await screen.findByRole('dialog', { name: 'Benchmark result' })
+  )
+  expect(await dialog.findByText('Draw Sunrise')).toBeVisible()
+  expect(dialog.getByText('1 / 2')).toBeVisible()
+  expect(
+    dialog.getByRole('button', { name: 'Previous artwork' })
+  ).toBeDisabled()
+  expect(dialog.getByRole('button', { name: 'Copy output' })).toBeEnabled()
+  const reply = dialog.getByRole('button', {
+    name: 'Model response (archived)',
+  })
+  expect(reply).toHaveAttribute('aria-expanded', 'false')
+  expect(dialog.queryByText(items[0].output)).toBeNull()
+  await user.click(reply)
+  expect(dialog.getByText(items[0].output)).toBeVisible()
+  await user.click(reply)
+  expect(reply).toHaveAttribute('aria-expanded', 'false')
+  await user.click(dialog.getByRole('button', { name: 'View original HTML' }))
+  expect(dialog.getByText(items[0].output)).toBeVisible()
+  await user.click(dialog.getByRole('button', { name: 'Next artwork' }))
+  expect(await dialog.findByText('Draw Night sky')).toBeVisible()
+  expect(dialog.getByText('2 / 2')).toBeVisible()
+  expect(dialog.getByRole('button', { name: 'Next artwork' })).toBeDisabled()
+  expect(
+    dialog.getByRole('button', { name: 'Model response (archived)' })
+  ).toHaveAttribute('aria-expanded', 'false')
+  await user.keyboard('{Escape}')
+  const groupZoom = await screen.findByRole('button', { name: 'View artwork' })
+  expect(getComputedStyle(groupZoom).cursor).toBe('zoom-in')
+  await user.click(groupZoom)
+  const groupDialog = within(
+    await screen.findByRole('dialog', { name: 'Benchmark result' })
+  )
+  expect(await groupDialog.findByText('Draw Sunrise')).toBeVisible()
+  expect(groupDialog.getByText('1 / 1')).toBeVisible()
+  expect(groupDialog.queryByText(items[0].output)).toBeNull()
 })
 
 it('paginates the artwork gallery and resets to the first page when the group filter changes', async () => {
@@ -566,7 +672,7 @@ it('paginates the artwork gallery and resets to the first page when the group fi
   ).toBeVisible()
   await waitFor(() =>
     expect(get).toHaveBeenCalledWith('/api/extensions/benchmark/artworks', {
-      params: { page: 1, group: 'gpt-fast' },
+      params: { page: 1, group: 'gpt-fast', page_size: 18 },
     })
   )
 })
@@ -632,7 +738,8 @@ it('requires a reason for an adverse visual review and displays the saved assess
     kind: 'svg',
     status: 'passed',
     output: '<svg><circle/></svg>',
-    quality: '',
+    quality: 'suspected',
+    quality_reason: 'missing_motion',
   }
   const data = {
     ...snapshot,
@@ -658,6 +765,11 @@ it('requires a reason for an adverse visual review and displays the saved assess
     return { data: { success: true, data: { reviewed_at: svg.reviewed_at } } }
   })
   await user.click(await screen.findByRole('button', { name: 'gpt-public' }))
+  expect(
+    await screen.findByText(
+      'The prompt asks for motion, but no animation was detected.'
+    )
+  ).toBeVisible()
   await user.click(
     await screen.findByRole('button', { name: 'Review visual quality' })
   )

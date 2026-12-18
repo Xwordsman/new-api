@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { BrainCircuit, Candy, Expand, PenTool, X } from 'lucide-react'
+import { BrainCircuit, Candy, PenTool, X } from 'lucide-react'
 import { memo, useState, type CSSProperties } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -45,14 +45,14 @@ import {
   type DisplayStatus,
 } from '../hooks/use-run-statuses'
 import { buildTimeline } from '../lib/timeline'
-import type { BenchmarkGroup, RunSummary } from '../types'
+import type { BenchmarkGroup, RunSelection, RunSummary } from '../types'
 import { SavedArtwork } from './artwork-preview'
 import { RunResult } from './run-detail'
 
 const severity: Record<DisplayStatus, number> = {
   passed: 0,
   pending: 1,
-  running: 1,
+  running: 6,
   interrupted: 2,
   invalid: 3,
   truncated: 3,
@@ -68,23 +68,29 @@ export const GroupCard = memo(function GroupCard(props: {
   now: number
   historyHours: number
   paused: boolean
-  onOpen: (id: number) => void
+  onOpen: (selection: RunSelection) => void
 }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const statuses = useRunStatuses()
   const g = props.group
-  const [open, setOpen] = useState(false)
-  const [selected, setSelected] = useState<RunSummary[]>([])
+  const [selectedStart, setSelectedStart] = useState<number | null>(null)
   const runs = g.runs
     .filter((run) => !run.manual)
     .sort((a, b) => b.created_at - a.created_at || b.id - a.id)
-  const latestSVG = g.svg_enabled
-    ? runs.find((r) => r.kind === 'svg' && r.status === 'passed')
-    : undefined
-  const latestCandy = g.candy_enabled
-    ? runs.find((r) => r.kind === 'candy')
-    : undefined
+  const artworks = g.svg_enabled
+    ? runs.filter((r) => r.kind === 'svg' && r.status === 'passed')
+    : []
+  const latestSVG = artworks[0]
+  function openArtwork(id: number, sourceId: number) {
+    const artworkIds = artworks.map((item) =>
+      item.id === sourceId ? id : item.id
+    )
+    props.onOpen({
+      id,
+      artworkIds: artworkIds.includes(id) ? artworkIds : [id],
+    })
+  }
   const status = groupStatus(g)
   const checking =
     (g.candy_enabled &&
@@ -126,19 +132,24 @@ export const GroupCard = memo(function GroupCard(props: {
     props.now,
     props.historyHours
   )
-  const selectedRuns = selected.flatMap((item) =>
-    runs.filter((run) => run.id === item.id)
-  )
-  const displayed = selectedRuns.length
-    ? selectedRuns
-    : [
-        latestCandy,
-        g.svg_enabled ? runs.find((r) => r.kind === 'svg') : undefined,
-      ].filter((r): r is RunSummary => Boolean(r))
+  const selected = timeline.find((slot) => slot.start === selectedStart)
+  const columns = (['candy', 'svg'] as const)
+    .map((kind) => ({
+      kind,
+      runs: selected?.runs.filter((run) => run.kind === kind) ?? [],
+    }))
+    .filter((column) => column.runs.length > 0)
   return (
     <Accordion
-      value={open ? [g.group] : []}
-      onValueChange={(value) => setOpen(value.length > 0)}
+      value={selected ? [g.group] : []}
+      onValueChange={(value) => {
+        const latest = [...timeline].reverse().find((slot) => slot.runs.length)
+        setSelectedStart(
+          value.length
+            ? (latest?.start ?? timeline.at(-1)?.start ?? null)
+            : null
+        )
+      }}
     >
       <AccordionItem value={g.group} className='benchmark-target'>
         <div className='benchmark-target-grid'>
@@ -265,6 +276,10 @@ export const GroupCard = memo(function GroupCard(props: {
                             statuses[runDisplayStatus(representative)].label
                         }
                         const time = representative?.created_at ?? slot.start
+                        const active =
+                          enabled &&
+                          !!representative &&
+                          selectedStart === slot.start
                         return (
                           <Tooltip key={slot.start}>
                             <TooltipTrigger
@@ -276,16 +291,11 @@ export const GroupCard = memo(function GroupCard(props: {
                                   data-status={state}
                                   disabled={!enabled || !representative}
                                   aria-label={`${label} · ${formatTimestamp(time)} · ${description}`}
-                                  aria-pressed={Boolean(
-                                    open &&
-                                    selectedRuns.some((run) =>
-                                      slot.runs.some((r) => r.id === run.id)
-                                    )
-                                  )}
-                                  onClick={() => {
-                                    setSelected(slot.runs)
-                                    setOpen(true)
-                                  }}
+                                  aria-pressed={active}
+                                  aria-expanded={active}
+                                  onClick={() =>
+                                    setSelectedStart(active ? null : slot.start)
+                                  }
                                 />
                               }
                             />
@@ -326,22 +336,11 @@ export const GroupCard = memo(function GroupCard(props: {
           <article className='benchmark-art'>
             <div className='benchmark-thumb'>
               {latestSVG ? (
-                <>
-                  <SavedArtwork
-                    id={latestSVG.id}
-                    paused={props.paused}
-                    className='h-full min-h-0'
-                  />
-                  <Button
-                    size='icon-sm'
-                    variant='secondary'
-                    className='benchmark-enlarge'
-                    aria-label={t('View artwork')}
-                    onClick={() => props.onOpen(latestSVG.id)}
-                  >
-                    <Expand aria-hidden />
-                  </Button>
-                </>
+                <SavedArtwork
+                  id={latestSVG.id}
+                  paused={props.paused}
+                  onOpen={() => openArtwork(latestSVG.id, latestSVG.id)}
+                />
               ) : (
                 <div className='benchmark-art-empty'>
                   {g.svg_enabled ? t('No SVG artwork yet') : t('Disabled')}
@@ -377,21 +376,27 @@ export const GroupCard = memo(function GroupCard(props: {
               variant='ghost'
               className='benchmark-results-close'
               aria-label={t('Close')}
-              onClick={() => setOpen(false)}
+              onClick={() => setSelectedStart(null)}
             >
               <X aria-hidden />
             </Button>
-            {displayed.map((run) => (
-              <RunResult
-                key={run.id}
-                id={run.id}
-                inline
-                paused={props.paused}
-                onOpen={props.onOpen}
-                onDeleted={() => setSelected([])}
-              />
+            {columns.map((column) => (
+              <div className='benchmark-result-column' key={column.kind}>
+                {column.runs.map((run) => (
+                  <RunResult
+                    key={run.id}
+                    id={run.id}
+                    paused={props.paused}
+                    onOpen={(id) => {
+                      if (run.kind === 'svg') openArtwork(id, run.id)
+                      else props.onOpen({ id })
+                    }}
+                    onDeleted={() => setSelectedStart(null)}
+                  />
+                ))}
+              </div>
             ))}
-            {displayed.length === 0 && (
+            {columns.length === 0 && (
               <p className='text-muted-foreground text-sm'>
                 {t('No checks yet')}
               </p>

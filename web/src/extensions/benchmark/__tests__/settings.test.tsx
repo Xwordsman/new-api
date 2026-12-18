@@ -33,6 +33,7 @@ const fixture: SettingsResponse = {
     revision: 2,
     enabled: false,
     admin_only: false,
+    start_at: 0,
     interval_minutes: 60,
     history_hours: 48,
     timeout_seconds: 300,
@@ -75,6 +76,29 @@ function renderSettings(data = fixture) {
   )
   return client
 }
+
+it('allows clearing a scheduled start without changing the intervals', async () => {
+  const user = userEvent.setup()
+  const client = renderSettings({
+    ...fixture,
+    settings: { ...fixture.settings, start_at: 1800000000 },
+  })
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true, data: fixture.settings } })
+  expect(
+    await screen.findByLabelText('First automatic check · Time')
+  ).toHaveValue(new Date(1800000000000).toTimeString().slice(0, 8))
+  await user.click(screen.getByRole('button', { name: 'Clear' }))
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  await waitFor(() =>
+    expect(put).toHaveBeenCalledWith(
+      '/api/extensions/benchmark/admin/settings',
+      fixture.settings
+    )
+  )
+  client.clear()
+})
 
 it('saves the history display range independently from global and group detection intervals', async () => {
   const user = userEvent.setup()

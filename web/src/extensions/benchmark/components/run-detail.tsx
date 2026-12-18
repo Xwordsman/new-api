@@ -17,7 +17,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
-import { Expand } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -36,52 +35,98 @@ import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { getBenchmarkRun } from '../api'
-import { runDisplayStatus, useRunStatuses } from '../hooks/use-run-statuses'
-import { ArtworkPreview } from './artwork-preview'
+import {
+  runDisplayStatus,
+  svgQualityLabel,
+  useRunStatuses,
+} from '../hooks/use-run-statuses'
+import type { BenchmarkRun, RunSelection } from '../types'
+import { ArtworkDetail } from './artwork-detail'
+import { ArtworkPreview, ArtworkZoom } from './artwork-preview'
 import { RegenerateResult } from './regenerate-result'
 import { ResultActions } from './result-actions'
 
-// Inline results and the enlarged dialog share the same saved data and controls.
+function useBenchmarkRun(id: number, version: number | null) {
+  const runId = version ?? id
+  return useQuery({
+    queryKey: [
+      'benchmark',
+      'run',
+      runId,
+      version === null ? 'latest' : 'exact',
+    ],
+    queryFn: () => getBenchmarkRun(runId, version === null),
+    refetchInterval: (q) => (q.state.data?.status === 'running' ? 5000 : false),
+  })
+}
+
 export function RunResult(props: {
   id: number
-  inline?: boolean
   paused: boolean
+  onOpen: (id: number) => void
+  onDeleted: () => void
+}) {
+  const [version, setVersion] = useState<number | null>(null)
+  const query = useBenchmarkRun(props.id, version)
+  if (query.isPending) return <LoadingState className='min-h-32' />
+  if (query.isError) return <ErrorState onRetry={() => void query.refetch()} />
+  return (
+    <ResultContent
+      {...props}
+      inline
+      run={query.data}
+      version={version}
+      onVersion={setVersion}
+    />
+  )
+}
+
+function ResultContent(props: {
+  id: number
+  run: BenchmarkRun
+  version: number | null
+  onVersion: (id: number | null) => void
+  inline?: boolean
+  paused?: boolean
   onOpen?: (id: number) => void
-  onDeleted?: () => void
+  onDeleted: () => void
 }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const statuses = useRunStatuses()
   const role = useAuthStore((state) => state.auth.user?.role ?? ROLE.GUEST)
-  const [version, setVersion] = useState<number | null>(null)
-  const id = version ?? props.id
-  const query = useQuery({
-    queryKey: ['benchmark', 'run', id, version === null ? 'latest' : 'exact'],
-    queryFn: () => getBenchmarkRun(id, version === null),
-    refetchInterval: (q) => (q.state.data?.status === 'running' ? 5000 : false),
-  })
-  if (query.isPending) return <LoadingState className='min-h-32' />
-  if (query.isError) return <ErrorState onRetry={() => void query.refetch()} />
-  const run = query.data
+  const { run, version, onVersion: setVersion } = props
+  const automaticReason: Record<string, string> = {
+    no_graphics: t('No visible SVG shapes were found.'),
+    missing_motion: t(
+      'The prompt asks for motion, but no animation was detected.'
+    ),
+    sparse_graphics: t('The animation contains very few shapes.'),
+    invalid_svg: t('Invalid SVG'),
+    source_ok: t('No obvious issues found in the SVG source.'),
+  }
   const statusLabel =
     run.kind === 'svg' && run.status === 'passed'
       ? t('SVG structure passed')
       : statuses[run.status].label
+  const artwork = !props.inline && run.kind === 'svg'
+  const title = run.kind === 'candy' ? t('Candy logic') : t('SVG drawing')
   return (
     <article
       className={cn(
         'benchmark-result min-w-0 space-y-3',
+        artwork && 'benchmark-artwork-summary',
         props.inline && 'benchmark-result-inline'
       )}
     >
       <div className='benchmark-result-heading flex flex-wrap items-center justify-between gap-2'>
-        <h3 className='flex items-center gap-2 text-xs font-semibold'>
+        <h3 className='flex min-w-0 items-center gap-2 text-xs font-semibold wrap-anywhere'>
           {props.inline && (
             <span className='text-primary font-mono text-[10px]' aria-hidden>
               {run.kind === 'candy' ? 'A' : 'B'}
             </span>
           )}
-          {run.kind === 'candy' ? t('Candy logic') : t('SVG drawing')}
+          {artwork && run.prompt_name ? run.prompt_name : title}
         </h3>
         <div className='flex flex-wrap items-center gap-1.5'>
           {props.inline && run.kind === 'candy' && (
@@ -144,20 +189,22 @@ export function RunResult(props: {
         onVersion={setVersion}
       />
       {run.kind === 'svg' && run.status === 'passed' && (
-        <div className='space-y-1'>
+        <div className='flex flex-wrap items-center gap-2'>
           <StatusBadge
             variant={statuses[runDisplayStatus(run)].variant}
-            label={
-              run.quality === 'normal'
-                ? t('Visual quality normal')
-                : statuses[runDisplayStatus(run)].label
-            }
+            label={svgQualityLabel(run, statuses, t)}
             copyable={false}
           />
-          {run.quality_reason && (
+          {!!run.reviewed_at && run.quality_reason && (
             <p className='text-muted-foreground text-xs break-words'>
               {t('Review reason')}: {run.quality_reason}
             </p>
+          )}
+          {!run.reviewed_at && run.quality && (
+            <div className='text-muted-foreground flex flex-wrap gap-x-2 text-xs'>
+              <p>{t('Automatic SVG check')}</p>
+              <p>{automaticReason[run.quality_reason ?? '']}</p>
+            </div>
           )}
           {!!run.reviewed_at && (
             <p className='text-muted-foreground text-xs'>
@@ -172,11 +219,11 @@ export function RunResult(props: {
           run={run}
           onDeleted={(next) => {
             if (next) setVersion(next)
-            else props.onDeleted?.()
+            else props.onDeleted()
           }}
         />
       )}
-      {!props.inline && (
+      {!props.inline && run.kind === 'candy' && (
         <p className='text-muted-foreground font-mono text-[11px] break-all'>
           {run.group} · {run.model} · {formatTimestamp(run.created_at)}
         </p>
@@ -219,35 +266,21 @@ export function RunResult(props: {
           </dl>
         </>
       )}
-      {run.kind === 'svg' && run.output && (
+      {props.inline && run.kind === 'svg' && run.output && (
         <figure
           aria-label={run.prompt_name || t('SVG drawing')}
-          className={cn(
-            'space-y-1.5',
-            props.inline && 'benchmark-result-artwork'
-          )}
+          className='benchmark-result-artwork space-y-1.5'
         >
           <div className='relative'>
             <ArtworkPreview
               output={run.output}
-              paused={props.paused}
-              className={
-                props.inline
-                  ? 'benchmark-inline-preview'
-                  : 'h-[min(60vh,560px)]'
-              }
+              paused={!!props.paused}
+              className='benchmark-inline-preview'
             />
-            {props.inline && (
-              <Button
-                size='icon-sm'
-                variant='secondary'
-                className='benchmark-enlarge'
-                aria-label={t('View details')}
-                onClick={() => props.onOpen?.(run.id)}
-              >
-                <Expand aria-hidden />
-              </Button>
-            )}
+            <ArtworkZoom
+              label={t('View details')}
+              onOpen={() => props.onOpen?.(run.id)}
+            />
           </div>
           <figcaption className='benchmark-art-caption'>
             <div>
@@ -265,7 +298,7 @@ export function RunResult(props: {
           </figcaption>
         </figure>
       )}
-      {(run.kind === 'candy' || !props.inline) && (
+      {run.kind === 'candy' && (
         <div className='flex flex-wrap items-center gap-x-4 gap-y-2'>
           <dl className='benchmark-run-metrics'>
             <div>
@@ -293,7 +326,7 @@ export function RunResult(props: {
           )}
         </div>
       )}
-      {!props.inline && (
+      {!props.inline && run.kind === 'candy' && (
         <>
           <section className='space-y-2'>
             <div className='flex items-center justify-between'>
@@ -315,16 +348,12 @@ export function RunResult(props: {
           </section>
         </>
       )}
-      {(run.kind === 'candy' || !props.inline) && (
+      {run.kind === 'candy' && (
         <p className='text-muted-foreground text-[11px] leading-5'>
-          {run.kind === 'candy' && (
-            <>
-              {t(
-                'Passing rule: the final answer must exactly match {{answer}} after trimming whitespace; answers embedded in reasoning are not accepted.',
-                { answer: run.expected || '—' }
-              )}{' '}
-            </>
-          )}
+          {t(
+            'Passing rule: the final answer must exactly match {{answer}} after trimming whitespace; answers embedded in reasoning are not accepted.',
+            { answer: run.expected || '—' }
+          )}{' '}
           {t(
             'A group probe samples one routed channel. A passed check does not prove model identity or overall intelligence.'
           )}
@@ -334,29 +363,102 @@ export function RunResult(props: {
   )
 }
 
-export function RunDetail(props: { id: number; onClose: () => void }) {
-  const { t } = useTranslation()
-  const [paused, setPaused] = useState(false)
-  const [selected, setSelected] = useState({ source: props.id, id: props.id })
-  const id = selected.source === props.id ? selected.id : props.id
+export function RunDetail(props: {
+  selection: RunSelection
+  onClose: () => void
+}) {
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const { id, artworkIds = [id] } = props.selection
+  const [index, setIndex] = useState(() => artworkIds.indexOf(id))
+  // Open the actual thumbnail, even when a newer manual version exists.
+  const [version, setVersion] = useState<number | null>(id)
+  const query = useBenchmarkRun(artworkIds[index], version)
+  const run = query.data
+  const artwork = run?.kind === 'svg'
+  const content = run && (
+    <ResultContent
+      id={artworkIds[index]}
+      run={run}
+      version={version}
+      onVersion={setVersion}
+      onDeleted={props.onClose}
+    />
+  )
   return (
     <Dialog
       open
       onOpenChange={(open) => !open && props.onClose()}
-      title={t('Benchmark result')}
-      contentClassName='sm:max-w-5xl'
-      bodyClassName='space-y-5'
+      title={
+        artwork ? (
+          <>
+            <span className='sr-only'>{t('Benchmark result')}</span>
+            <span
+              aria-hidden
+              className='flex flex-wrap items-center gap-x-3 gap-y-1 pr-6 leading-5 wrap-anywhere'
+            >
+              <strong className='text-info'>{run.group}</strong>
+              <span className='font-mono text-[13px]'>{run.model}</span>
+              <span className='text-muted-foreground text-[13px]'>
+                · {t('SVG drawing')}
+              </span>
+            </span>
+          </>
+        ) : (
+          t('Benchmark result')
+        )
+      }
+      description={
+        artwork && (
+          <span className='flex flex-wrap items-center gap-x-4 gap-y-1 text-xs'>
+            <span className='sr-only'>
+              {run.group} · {run.model} · {t('SVG drawing')}
+            </span>
+            <span>
+              {t('Checked at')}{' '}
+              <time className='text-foreground font-mono'>
+                {formatTimestamp(run.created_at).replaceAll('-', '/')}
+              </time>
+            </span>
+            <span>
+              {t('Latency')}{' '}
+              <span className='text-foreground font-mono'>
+                {formatNumber(run.latency_ms / 1000, locale)}s
+              </span>
+            </span>
+            <span>
+              {t('Record')}{' '}
+              <span className='text-foreground font-mono'>#{run.id}</span>
+            </span>
+            <span className='font-mono'>
+              {formatNumber(index + 1, locale)} /{' '}
+              {formatNumber(artworkIds.length, locale)}
+            </span>
+          </span>
+        )
+      }
+      contentClassName='gap-0 overflow-hidden px-1 py-0 sm:max-w-[min(1080px,calc(100%-2rem))] sm:px-1 sm:py-0'
+      headerClassName='-mx-1 gap-3 border-b px-4 py-4 sm:gap-4 sm:px-5 sm:pt-5'
+      bodyClassName='px-3 py-4 sm:p-5'
     >
-      <Button variant='outline' size='sm' onClick={() => setPaused(!paused)}>
-        {paused ? t('Resume previews') : t('Pause previews')}
-      </Button>
-      <RunResult
-        key={id}
-        id={id}
-        paused={paused}
-        onOpen={(next) => setSelected({ source: props.id, id: next })}
-        onDeleted={props.onClose}
-      />
+      {query.isPending && <LoadingState className='min-h-32' />}
+      {query.isError && <ErrorState onRetry={() => void query.refetch()} />}
+      {artwork ? (
+        <ArtworkDetail
+          key={run.id}
+          run={run}
+          index={index}
+          total={artworkIds.length}
+          onNavigate={(next) => {
+            setIndex(next)
+            setVersion(artworkIds[next])
+          }}
+        >
+          {content}
+        </ArtworkDetail>
+      ) : (
+        content
+      )}
     </Dialog>
   )
 }

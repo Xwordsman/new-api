@@ -46,7 +46,7 @@ export function ResultActions(props: {
     resolver: zodResolver(reviewSchema),
     defaultValues: {
       quality: props.run.quality ?? '',
-      reason: props.run.quality_reason ?? '',
+      reason: props.run.reviewed_at ? (props.run.quality_reason ?? '') : '',
     },
   })
   const review = useMutation({

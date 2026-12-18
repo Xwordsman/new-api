@@ -38,6 +38,7 @@ export const benchmarkSettingsSchema = z
     revision: integer(0, Number.MAX_SAFE_INTEGER),
     enabled: z.boolean(),
     admin_only: z.boolean(),
+    start_at: integer(0, 253402300799),
     interval_minutes: integer(5, 10080),
     history_hours: integer(24, 72).refine(
       (hours) => [24, 48, 72].includes(hours),

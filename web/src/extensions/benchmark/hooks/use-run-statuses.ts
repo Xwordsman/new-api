@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 
 import type { StatusVariant } from '@/components/status-badge'
@@ -49,6 +50,17 @@ export function useRunStatuses(): Record<
     suspected: { label: t('Visual quality suspected'), variant: 'warning' },
     abnormal: { label: t('Visual quality abnormal'), variant: 'danger' },
   }
+}
+
+export function svgQualityLabel(
+  run: RunSummary,
+  statuses: ReturnType<typeof useRunStatuses>,
+  t: TFunction
+) {
+  if (run.quality !== 'normal') return statuses[runDisplayStatus(run)].label
+  return run.reviewed_at
+    ? t('Visual quality normal')
+    : t('Automatic check passed')
 }
 
 export function groupStatus(

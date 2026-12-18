@@ -55,9 +55,28 @@ import { GroupCard } from './components/group-card'
 import { HistoryCleanup } from './components/history-cleanup'
 import { RunDetail } from './components/run-detail'
 import { groupStatus, useRunStatuses } from './hooks/use-run-statuses'
+import type { RunSelection } from './types'
 
 import '@/styles/channel-monitor.css'
 import '@/styles/benchmark.css'
+
+function NextCheckCountdown({ nextAt }: { nextAt: number }) {
+  const [now, setNow] = useState(() => Math.floor(Date.now() / 1000))
+  useEffect(() => {
+    const timer = window.setInterval(
+      () => setNow(Math.floor(Date.now() / 1000)),
+      1000
+    )
+    return () => window.clearInterval(timer)
+  }, [])
+  const remaining = Math.max(0, nextAt - now)
+  const value = Number.isFinite(remaining)
+    ? `${Math.floor(remaining / 60)
+        .toString()
+        .padStart(2, '0')}:${(remaining % 60).toString().padStart(2, '0')}`
+    : '—'
+  return <StatCardValue value={value} />
+}
 
 export function BenchmarkPage() {
   const { t, i18n } = useTranslation()
@@ -67,8 +86,7 @@ export function BenchmarkPage() {
   const [paused, setPaused] = useState(false)
   const [filter, setFilter] = useState('all')
   const [group, setGroup] = useState('')
-  const [detail, setDetail] = useState<number | null>(null)
-  const [now, setNow] = useState(() => Math.floor(Date.now() / 1000))
+  const [detail, setDetail] = useState<RunSelection | null>(null)
   const statuses = useRunStatuses()
   const queryClient = useQueryClient()
   const query = useQuery({
@@ -76,13 +94,6 @@ export function BenchmarkPage() {
     queryFn: getBenchmarkSnapshot,
     refetchInterval: automatic ? 15000 : false,
   })
-  useEffect(() => {
-    const timer = window.setInterval(
-      () => setNow(Math.floor(Date.now() / 1000)),
-      1000
-    )
-    return () => window.clearInterval(timer)
-  }, [])
   const forbidden = getServerErrorStatus(query.error) === 403
   useEffect(() => {
     // The administrator may have restricted access since this tab loaded.
@@ -98,7 +109,6 @@ export function BenchmarkPage() {
   const nextAt = Math.min(
     ...groups.filter((g) => g.next_at > 0).map((g) => g.next_at)
   )
-  const remaining = Math.max(0, nextAt - now)
   const summary = data?.summary
   const cards = [
     {
@@ -106,11 +116,7 @@ export function BenchmarkPage() {
       code: 'NEXT RUN',
       icon: Clock3,
       tone: 'latency',
-      value: Number.isFinite(remaining)
-        ? `${Math.floor(remaining / 60)
-            .toString()
-            .padStart(2, '0')}:${(remaining % 60).toString().padStart(2, '0')}`
-        : '—',
+      value: null,
       suffix: '',
       description: t(
         'Each group follows its configured interval. Busy routing may delay a check.'
@@ -142,9 +148,13 @@ export function BenchmarkPage() {
         ? formatNumber((summary.svg_passed / summary.svg_total) * 100, locale)
         : '—',
       suffix: '%',
-      description: t('{{count}} automatic SVG results await visual review.', {
-        count: summary?.awaiting_review ?? 0,
-      }),
+      description: summary?.awaiting_review
+        ? t('{{count}} automatic SVG results await visual review.', {
+            count: summary.awaiting_review,
+          })
+        : t(
+            'Automatic checks inspect SVG code. Subject accuracy and motion quality need visual review.'
+          ),
     },
     {
       title: t('Anomalies'),
@@ -269,7 +279,11 @@ export function BenchmarkPage() {
                     </span>
                   </div>
                   <div className='mt-4 flex flex-wrap items-baseline gap-1.5'>
-                    <StatCardValue value={card.value} />
+                    {card.value === null ? (
+                      <NextCheckCountdown nextAt={nextAt} />
+                    ) : (
+                      <StatCardValue value={card.value} />
+                    )}
                     <span className='monitor-metric-unit font-mono text-xs leading-none'>
                       {card.suffix}
                     </span>
@@ -389,7 +403,7 @@ export function BenchmarkPage() {
                     group={g}
                     now={data.updated_at}
                     historyHours={data.history_hours}
-                    paused={paused}
+                    paused={paused || detail !== null}
                     onOpen={setDetail}
                   />
                 ))}
@@ -398,7 +412,7 @@ export function BenchmarkPage() {
             <ArtworkGallery
               key={group}
               group={group}
-              paused={paused}
+              paused={paused || detail !== null}
               automatic={automatic}
               onOpen={setDetail}
             />
@@ -406,7 +420,7 @@ export function BenchmarkPage() {
         )}
       </div>
       {detail !== null && (
-        <RunDetail key={detail} id={detail} onClose={() => setDetail(null)} />
+        <RunDetail selection={detail} onClose={() => setDetail(null)} />
       )}
     </Main>
   )

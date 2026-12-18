@@ -238,6 +238,34 @@ func TestBenchmarkHistoryMatrix(t *testing.T) {
 			assert.Equal(t, state, cursor)
 			require.NoError(t, Migrate(db))
 			require.NoError(t, Migrate(db))
+
+			artworks := make([]Run, 19)
+			for i := range artworks {
+				artworks[i] = Run{GroupName: "public", Kind: "svg", Status: "passed", CreatedAt: now}
+			}
+			require.NoError(t, db.Create(&artworks).Error)
+			for _, page := range []struct {
+				path    string
+				size    int
+				count   int
+				firstID int64
+			}{
+				{"/artworks", 15, 15, artworks[18].ID},
+				{"/artworks?page_size=18", 18, 18, artworks[18].ID},
+				{"/artworks?page_size=18&page=2", 18, 1, artworks[0].ID},
+			} {
+				var gallery struct {
+					Data struct {
+						Items    []RunSummary `json:"items"`
+						PageSize int          `json:"page_size"`
+					} `json:"data"`
+				}
+				response = request(http.MethodGet, page.path, nil)
+				require.NoError(t, common.Unmarshal(response.Body.Bytes(), &gallery))
+				assert.Equal(t, page.size, gallery.Data.PageSize)
+				require.Len(t, gallery.Data.Items, page.count)
+				assert.Equal(t, page.firstID, gallery.Data.Items[0].ID)
+			}
 		})
 	}
 }
@@ -324,7 +352,7 @@ func TestBenchmarkAutomaticScheduleFollowsWallClock(t *testing.T) {
 						require.NoError(t, err)
 						last = previous.Unix()
 					}
-					assert.Equal(t, next.Unix(), nextAutomaticAt(last, tc.minutes*60, now.Unix()))
+					assert.Equal(t, next.Unix(), nextAutomaticAt(last, tc.minutes*60, now.Unix(), 0))
 				})
 			}
 		})
@@ -392,6 +420,9 @@ func TestBenchmarkSettingsAndScheduleMatrix(t *testing.T) {
 			assert.False(t, runs[2].Manual)
 			for _, svg := range []Run{runs[1], runs[3]} {
 				assert.Equal(t, "svg", svg.Kind)
+				assert.Equal(t, "abnormal", svg.Quality)
+				assert.Equal(t, "no_graphics", svg.QualityReason)
+				assert.Zero(t, svg.ReviewedAt)
 				assert.Contains(t, []SVGPrompt{s.SVGPrompts[0], s.SVGPrompts[2]}, SVGPrompt{Name: svg.PromptName, Prompt: svg.Prompt, Enabled: true})
 			}
 			assert.Equal(t, artwork, string(runs[3].Output))
@@ -440,6 +471,39 @@ func TestBenchmarkSettingsAndScheduleMatrix(t *testing.T) {
 			var duplicates int64
 			require.NoError(t, db.Model(&Run{}).Where("task_id = ?", "same-slot").Count(&duplicates).Error)
 			assert.Zero(t, duplicates)
+
+			s.StartAt = now - 15 + 2*3600 + 15*60
+			s, err = saveSettings(db, s)
+			require.NoError(t, err)
+			stored, _, err = getSettings(db)
+			require.NoError(t, err)
+			require.Equal(t, s.StartAt, stored.StartAt)
+			due, err = scheduledGroups(db, stored, s.StartAt-1, "")
+			require.NoError(t, err)
+			assert.Empty(t, due)
+			due, err = scheduledGroups(db, stored, s.StartAt+14, "")
+			require.NoError(t, err)
+			assert.Len(t, due, 2)
+			data, err = buildSnapshot(db, stored, "member", s.StartAt+60)
+			require.NoError(t, err)
+			assert.Equal(t, s.StartAt+3600, data.Groups[0].NextAt)
+			assert.Equal(t, s.StartAt+7200, data.Groups[1].NextAt)
+			assert.Equal(t, s.StartAt+1800, nextAutomaticAt(s.StartAt+12, 1800, s.StartAt+45, s.StartAt))
+
+			legacy := Run{Kind: "svg", Status: "passed", CreatedAt: now, Prompt: "Draw an animation", Output: "<svg><circle r='8'/></svg>"}
+			rows := []Run{legacy, legacy, legacy, legacy, legacy}
+			rows[1].Quality, rows[1].ReviewedAt = "normal", now
+			rows[2].ReviewedAt = now // an explicit reset to unreviewed
+			rows[3].Origin = "remote"
+			rows[4].Status = "timeout"
+			require.NoError(t, db.Create(&rows).Error)
+			require.NoError(t, h.run(context.Background(), db, &model.SystemTask{TaskID: "idle"}, nextStart+12))
+			var graded []Run
+			require.NoError(t, db.Where("id >= ?", rows[0].ID).Order("id").Find(&graded).Error)
+			require.Len(t, graded, len(rows))
+			assert.Equal(t, "suspected", graded[0].Quality)
+			assert.Equal(t, "missing_motion", graded[0].QualityReason)
+			assert.Equal(t, rows[1:], graded[1:])
 
 			old := Run{GroupName: "public", Kind: "candy", Status: "passed", CreatedAt: now - 31*86400}
 			require.NoError(t, db.Create(&old).Error)
@@ -532,6 +596,7 @@ func TestBenchmarkRejectsInvalidConfiguration(t *testing.T) {
 		edit func(*Settings)
 	}{
 		{"too frequent", func(s *Settings) { s.IntervalMinutes = 1 }},
+		{"negative start time", func(s *Settings) { s.StartAt = -1 }},
 		{"unsupported history range", func(s *Settings) { s.HistoryHours = 36 }},
 		{"unbounded timeout", func(s *Settings) { s.TimeoutSeconds = 601 }},
 		{"unbounded output", func(s *Settings) { s.SVGMaxTokens = 32769 }},
@@ -574,9 +639,32 @@ func TestBenchmarkEvaluationSeparatesIncorrectIncompleteAndFailedChecks(t *testi
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			status, code := evaluate(Run{Kind: tc.kind, Expected: tc.expected}, ProbeResult{Output: tc.output, Truncated: tc.truncated}, tc.err)
-			assert.Equal(t, tc.status, status)
-			assert.Equal(t, tc.code, code)
+			grade := evaluate(Run{Kind: tc.kind, Expected: tc.expected}, ProbeResult{Output: tc.output, Truncated: tc.truncated}, tc.err)
+			assert.Equal(t, tc.status, grade.status)
+			assert.Equal(t, tc.code, grade.code)
+			if tc.status != "passed" || tc.kind == "candy" {
+				assert.Empty(t, grade.quality)
+			}
+		})
+	}
+}
+
+func TestSVGQuality(t *testing.T) {
+	const scene = "<svg><circle r='5'/><path d='M1 2L3 4'/><rect width='4' height='8'/></svg>"
+	for _, tc := range []struct{ name, prompt, output, quality, reason string }{
+		{"static drawing", "Draw a circle", "<svg><circle r='2'/></svg>", "normal", "source_ok"},
+		{"only hidden elements", "动画", "<svg><defs><circle r='5'/></defs><g style='display:none'><path d='M0 0'/></g><text>pending</text></svg>", "abnormal", "no_graphics"},
+		{"comments and unused keyframes", "循环动画", scene + "<style>@keyframes turn{}</style><script>/* requestAnimationFrame(draw) */</script>", "suspected", "missing_motion"},
+		{"single shape", "动画", "<svg><circle r='3'><animate attributeName='r' values='3;6' dur='1s'/></circle></svg>", "suspected", "sparse_graphics"},
+		{"SMIL", "animate the scene", strings.Replace(scene, "<circle r='5'/>", "<circle r='5'><animateTransform attributeName='transform' type='rotate' to='180' dur='3s'/></circle>", 1), "normal", "source_ok"},
+		{"CSS", "动画", "<style>@keyframes hide{to{opacity:0}}circle{animation: hide 2s infinite}</style>" + scene, "normal", "source_ok"},
+		{"script", "动画", scene + "<script>requestAnimationFrame(() => document.querySelector('circle').setAttribute('r','4'))</script>", "normal", "source_ok"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			grade := evaluateSVG(tc.prompt, tc.output)
+			require.Equal(t, "passed", grade.status)
+			assert.Equal(t, tc.quality, grade.quality)
+			assert.Equal(t, tc.reason, grade.reason)
 		})
 	}
 }
@@ -765,7 +853,9 @@ func TestBenchmarkRegenerationMatrix(t *testing.T) {
 						source.PromptName = "saved artwork"
 						source.Output = "<svg><circle/></svg>"
 						source.Status = "passed"
+						source.Quality, source.ReviewedAt = "normal", now-10
 						if kind == "request_failed" {
+							source.Quality, source.ReviewedAt = "", 0
 							source.Status = "request_failed"
 							source.Output = ""
 						}
@@ -811,6 +901,10 @@ func TestBenchmarkRegenerationMatrix(t *testing.T) {
 					saved = Run{}
 					require.NoError(t, db.First(&saved, regenerated.ID).Error)
 					assert.Equal(t, "passed", saved.Status)
+					if source.Kind == "svg" {
+						assert.Equal(t, "abnormal", saved.Quality)
+						assert.Zero(t, saved.ReviewedAt)
+					}
 					encoded, err := common.Marshal(saved)
 					require.NoError(t, err)
 					assert.NotContains(t, string(encoded), "requested_by")

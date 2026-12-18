@@ -42,7 +42,7 @@ export function RegenerateResult(props: {
   const regenerate = useMutation({
     mutationFn: () => regenerateBenchmarkRun(props.run.id),
     onSuccess: (run) => {
-      client.setQueryData(['benchmark', 'run', run.id], run)
+      client.setQueryData(['benchmark', 'run', run.id, 'exact'], run)
       setConfirm(false)
       props.onOpen?.(run.id)
       void client.invalidateQueries({ queryKey: ['benchmark'] })

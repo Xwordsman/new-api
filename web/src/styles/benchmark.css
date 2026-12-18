@@ -234,6 +234,17 @@ For commercial licensing, please contact support@quantumnous.com
 }
 .benchmark-lane-cell[data-status='running'] {
   background: var(--info);
+  animation: benchmark-breathe 1.6s ease-in-out infinite;
+}
+@keyframes benchmark-breathe {
+  50% {
+    opacity: 0.42;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .benchmark-lane-cell[data-status='running'] {
+    animation: none;
+  }
 }
 .benchmark-lane-cell[data-status='pending'] {
   background: color-mix(in oklch, var(--muted-foreground) 65%, var(--card));
@@ -308,9 +319,29 @@ For commercial licensing, please contact support@quantumnous.com
 }
 .benchmark-enlarge {
   position: absolute;
-  right: 6px;
-  bottom: 6px;
-  z-index: 1;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border-radius: inherit;
+  cursor: zoom-in;
+}
+.benchmark-enlarge:focus-visible {
+  outline: 3px solid var(--primary);
+  outline-offset: -3px;
+}
+.benchmark-gallery-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  padding-top: 12px;
+}
+.benchmark-gallery-grid .benchmark-thumb {
+  width: 100%;
+}
+.benchmark-gallery-grid .benchmark-art-caption > div {
+  font-size: 12px;
+  line-height: 20px;
 }
 .benchmark-art-empty {
   display: flex;
@@ -370,12 +401,15 @@ For commercial licensing, please contact support@quantumnous.com
   padding: 16px 18px;
 }
 .benchmark-result-inline + .benchmark-result-inline {
+  border-top: 1px solid var(--border);
+}
+.benchmark-result-column + .benchmark-result-column {
   border-left: 1px solid var(--border);
 }
-.benchmark-result-inline:only-of-type {
+.benchmark-result-column:only-of-type {
   grid-column: 1 / -1;
 }
-.benchmark-result-inline:last-child .benchmark-result-heading {
+.benchmark-result-column:last-child .benchmark-result-heading {
   padding-right: 28px;
 }
 .benchmark-result-time {
@@ -455,8 +489,76 @@ For commercial licensing, please contact support@quantumnous.com
   top: 0;
   left: 0;
 }
+.benchmark-stage {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border-radius: 12px;
+  background: #0c0f19;
+}
+.benchmark-artwork-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+.benchmark-artwork-summary > * {
+  margin: 0;
+}
+.benchmark-artwork-summary .benchmark-result-heading {
+  flex-direction: row-reverse;
+  justify-content: flex-end;
+}
+.benchmark-stage-artwork {
+  width: 67.5%;
+  aspect-ratio: 4 / 3;
+  height: auto;
+  border-radius: 12px;
+}
+.benchmark-stage .benchmark-stage-arrow {
+  position: absolute;
+  top: 50%;
+  translate: 0 -50%;
+  border-radius: 50%;
+  background: var(--card);
+  color: var(--foreground);
+}
+.benchmark-stage .benchmark-stage-action {
+  position: absolute;
+  bottom: 10px;
+  border-radius: 999px;
+  border-color: rgb(255 255 255 / 20%);
+  background: rgb(255 255 255 / 9%);
+  color: white;
+}
+.benchmark-stage .benchmark-stage-action:hover {
+  background: rgb(255 255 255 / 20%);
+}
+@media (max-width: 48rem) {
+  .benchmark-stage {
+    padding-block: 12px 46px;
+    aspect-ratio: auto;
+  }
+  .benchmark-stage-artwork {
+    width: calc(100% - 72px);
+  }
+  .benchmark-stage .benchmark-stage-arrow {
+    top: calc(50% - 17px);
+  }
+}
 
+@container monitor (min-width: 36rem) {
+  .benchmark-gallery-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
 @container monitor (min-width: 56rem) {
+  .benchmark-gallery-grid {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
   .benchmark-metrics {
     grid-template-columns: repeat(4, minmax(0, 1fr));
   }
@@ -513,7 +615,7 @@ For commercial licensing, please contact support@quantumnous.com
   .benchmark-results {
     grid-template-columns: minmax(0, 1fr);
   }
-  .benchmark-result-inline + .benchmark-result-inline {
+  .benchmark-result-column + .benchmark-result-column {
     border-left: 0;
     border-top: 1px solid var(--border);
   }
@@ -525,6 +627,18 @@ For commercial licensing, please contact support@quantumnous.com
   }
 }
 @container monitor (max-width: 28rem) {
+  .benchmark-gallery-grid {
+    gap: 12px;
+  }
+  .benchmark-gallery-grid .benchmark-art-caption > div {
+    font-size: 11px;
+    gap: 4px;
+  }
+  .benchmark-gallery-grid .benchmark-art-caption > div:last-child {
+    flex-direction: column;
+    gap: 0;
+    align-items: stretch;
+  }
   .benchmark-metrics > section {
     padding: 14px;
   }

@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import {
@@ -27,6 +27,7 @@ import {
 import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
+import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 
 import { getBenchmarkRun } from '../api'
@@ -36,18 +37,54 @@ import { getBenchmarkRun } from '../api'
 const policy =
   "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'"
 
+// Let script-generated artwork initialize inside its existing opaque iframe.
+// A thumbnail only needs the first frames. Full previews use native timing.
+const freezeThumbnail = `<script>
+(() => {
+  const requestFrame = window.requestAnimationFrame.bind(window)
+  const timers = new Set()
+  let frozen = false
+  window.requestAnimationFrame = callback => frozen ? 0 : requestFrame(callback)
+  for (const key of ['setInterval', 'setTimeout']) {
+    const schedule = window[key].bind(window)
+    window[key] = (...args) => {
+      if (frozen) return 0
+      const id = schedule(...args)
+      timers.add(id)
+      return id
+    }
+  }
+  document.addEventListener('DOMContentLoaded', () => {
+    requestFrame(() => requestFrame(() => {
+      frozen = true
+      timers.forEach(id => clearTimeout(id))
+      timers.clear()
+      document.querySelectorAll('svg').forEach(svg => svg.pauseAnimations?.())
+      document.getAnimations().forEach(animation => animation.pause())
+    }))
+  }, { once: true })
+})()
+</script>`
+
 export function ArtworkPreview(props: {
   output: string
+  still?: boolean
   paused: boolean
   className?: string
 }) {
   const { t } = useTranslation()
   const [host, setHost] = useState<HTMLDivElement | null>(null)
-  const [scale, setScale] = useState(0)
+  const [transform, setTransform] = useState('scale(0)')
   useEffect(() => {
     if (!host || props.paused) return
-    const resize = () =>
-      setScale(Math.min(host.clientWidth / 1200, host.clientHeight / 900))
+    const resize = () => {
+      const width = host.clientWidth
+      const height = host.clientHeight
+      const scale = Math.min(width / 1200, height / 900)
+      setTransform(
+        `translate(${(width - 1200 * scale) / 2}px, ${(height - 900 * scale) / 2}px) scale(${scale})`
+      )
+    }
     resize()
     if (typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver(resize)
@@ -56,8 +93,8 @@ export function ArtworkPreview(props: {
   }, [host, props.paused])
   const document = useMemo(
     () =>
-      `<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="${policy}"><meta name="referrer" content="no-referrer"><style>html,body{margin:0;width:100%;height:100%;overflow:hidden}svg{max-width:100%;max-height:100%}</style></head><body>${props.output}</body></html>`,
-    [props.output]
+      `<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="${policy}"><meta name="referrer" content="no-referrer"><style>html,body{margin:0;width:100%;height:100%;overflow:hidden}svg{max-width:100%;max-height:100%}</style>${props.still ? freezeThumbnail : ''}</head><body>${props.output}</body></html>`,
+    [props.output, props.still]
   )
   if (props.paused) {
     // Unmounting stops JavaScript as well as CSS/SMIL animations.
@@ -87,7 +124,7 @@ export function ArtworkPreview(props: {
             width: 1200,
             height: 900,
             transformOrigin: 'top left',
-            transform: `translate(${Math.max(0, ((host?.clientWidth ?? 0) - 1200 * scale) / 2)}px, ${Math.max(0, ((host?.clientHeight ?? 0) - 900 * scale) / 2)}px) scale(${scale})`,
+            transform,
           }}
         />
       </WebPreview>
@@ -95,81 +132,89 @@ export function ArtworkPreview(props: {
   )
 }
 
+export function ArtworkZoom(props: { label: string; onOpen: () => void }) {
+  return (
+    <Button
+      variant='link'
+      className='benchmark-enlarge'
+      aria-label={props.label}
+      aria-haspopup='dialog'
+      onClick={props.onOpen}
+    />
+  )
+}
+
 export function SavedArtwork(props: {
   id: number
   paused: boolean
   className?: string
+  label?: string
+  onOpen?: () => void
 }) {
   const { t } = useTranslation()
-  const [container, setContainer] = useState<HTMLDivElement | null>(null)
-  const [nearViewport, setNearViewport] = useState(false)
-  useEffect(() => {
-    if (props.paused || container == null) {
-      setNearViewport(false)
-      return
-    }
-    if (typeof IntersectionObserver === 'undefined') {
-      setNearViewport(true)
-      return
-    }
-    const observer = new IntersectionObserver(
-      ([entry]) => {
-        setNearViewport(entry?.isIntersecting ?? false)
-      },
-      { rootMargin: '200px' }
-    )
+  const [nearViewport, setNearViewport] = useState(
+    () => typeof IntersectionObserver === 'undefined'
+  )
+  const [playing, setPlaying] = useState(false)
+  const setContainer = useCallback((container: HTMLDivElement | null) => {
+    if (!container || typeof IntersectionObserver === 'undefined') return
+    const observer = new IntersectionObserver(([entry]) => {
+      setNearViewport(entry?.isIntersecting ?? false)
+      if (!entry?.isIntersecting) setPlaying(false)
+    })
     observer.observe(container)
-    return () => observer.disconnect()
-  }, [container, props.paused])
+    return () => {
+      observer.disconnect()
+      setNearViewport(false)
+      setPlaying(false)
+    }
+  }, [])
   const query = useQuery({
-    queryKey: ['benchmark', 'run', props.id],
+    queryKey: ['benchmark', 'run', props.id, 'exact'],
     queryFn: () => getBenchmarkRun(props.id),
     enabled: nearViewport && !props.paused,
     staleTime: Infinity,
   })
-  if (props.paused) {
-    return <ArtworkPreview output='' paused className={props.className} />
-  }
-  if (!nearViewport) {
-    return (
-      <div
-        ref={setContainer}
-        className={cn('h-full min-h-0', props.className)}
-        aria-label={t('SVG artwork preview')}
-      />
-    )
-  }
-  if (query.isPending) {
-    return (
-      <div ref={setContainer} className={cn('h-full min-h-0', props.className)}>
+  const visible = nearViewport && !props.paused
+  return (
+    <div
+      ref={setContainer}
+      className={cn('relative h-full min-h-0', props.className)}
+      onPointerEnter={() => {
+        if (!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+          setPlaying(true)
+        }
+      }}
+      onPointerLeave={() => setPlaying(false)}
+    >
+      {props.paused && <ArtworkPreview output='' paused />}
+      {visible && query.isPending && (
         <LoadingState className='h-full min-h-0' />
-      </div>
-    )
-  }
-  if (query.isError) {
-    return (
-      <div ref={setContainer} className={props.className}>
+      )}
+      {visible && query.isError && (
         <ErrorState
           className='h-full min-h-0'
           onRetry={() => void query.refetch()}
         />
-      </div>
-    )
-  }
-  if (!query.data.output) {
-    return (
-      <div ref={setContainer} className={props.className}>
-        <EmptyState className='h-full min-h-0' />
-      </div>
-    )
-  }
-  return (
-    <div ref={setContainer} className={props.className}>
-      <ArtworkPreview
-        output={query.data.output}
-        paused={false}
-        className='h-full min-h-0'
-      />
+      )}
+      {visible &&
+        query.isSuccess &&
+        (query.data.output ? (
+          <ArtworkPreview
+            still={!playing}
+            output={query.data.output}
+            paused={false}
+            className='h-full min-h-0'
+          />
+        ) : (
+          <EmptyState className='h-full min-h-0' />
+        ))}
+      {props.onOpen && !(visible && query.isError) && (
+        <ArtworkZoom
+          label={props.label || t('View artwork')}
+          onOpen={props.onOpen}
+        />
+      )}
     </div>
   )
 }

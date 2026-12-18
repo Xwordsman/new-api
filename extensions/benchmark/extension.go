@@ -168,13 +168,29 @@ func adminSettings(c *gin.Context) {
 }
 
 func updateSettings(c *gin.Context) {
-	var s Settings
+	var request struct {
+		Settings
+		StartAt *int64 `json:"start_at"`
+	}
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
-	if common.DecodeJson(c.Request.Body, &s) != nil {
+	if common.DecodeJson(c.Request.Body, &request) != nil {
 		respond(c, nil, errInvalid)
 		return
 	}
-	saved, err := saveSettings(model.DB.WithContext(c.Request.Context()), s)
+	db := model.DB.WithContext(c.Request.Context())
+	s := request.Settings
+	if request.StartAt != nil {
+		s.StartAt = *request.StartAt
+	} else {
+		// Older clients omit the start time. An explicit zero clears it.
+		current, _, err := getSettings(db)
+		if err != nil {
+			respond(c, nil, err)
+			return
+		}
+		s.StartAt = current.StartAt
+	}
+	saved, err := saveSettings(db, s)
 	saved.Groups = orderGroups(saved.Groups)
 	respond(c, saved, err)
 }
@@ -250,7 +266,7 @@ func buildSnapshot(db *gorm.DB, s Settings, userGroup string, now int64) (snapsh
 			return data, err
 		}
 		if s.Enabled && config.Enabled {
-			g.NextAt = nextAutomaticAt(latest.LastAutoAt, g.IntervalSeconds, now)
+			g.NextAt = nextAutomaticAt(latest.LastAutoAt, g.IntervalSeconds, now, s.StartAt)
 		}
 		var runs []Run
 		err = db.Scopes(currentRuns(config)).Select(summaryColumns).Where("created_at >= ? AND (manual = ? OR manual IS NULL)", now-int64(s.HistoryHours)*3600, false).Order("created_at DESC, id DESC").Limit(600 * s.HistoryHours / 24).Find(&runs).Error
@@ -362,6 +378,11 @@ func getArtworks(c *gin.Context) {
 		respond(c, nil, errInvalid)
 		return
 	}
+	pageSize, err := strconv.Atoi(c.DefaultQuery("page_size", "15"))
+	if err != nil || pageSize < 1 || pageSize > 18 {
+		respond(c, nil, errInvalid)
+		return
+	}
 	db := model.DB.WithContext(c.Request.Context())
 	s, ok := viewerSettings(c, db)
 	if !ok {
@@ -386,6 +407,6 @@ func getArtworks(c *gin.Context) {
 	// Artwork HTML is fetched only when opened. Listing stays bounded even
 	// when a model produces hundreds of kilobytes of animation code.
 	items := []Run{}
-	err = query.Select(summaryColumns + ", group_name").Order("created_at DESC, id DESC").Offset((page - 1) * 15).Limit(15).Find(&items).Error
-	respond(c, gin.H{"items": items, "total": total, "page": page, "page_size": 15}, err)
+	err = query.Select(summaryColumns + ", group_name").Order("created_at DESC, id DESC").Offset((page - 1) * pageSize).Limit(pageSize).Find(&items).Error
+	respond(c, gin.H{"items": items, "total": total, "page": page, "page_size": pageSize}, err)
 }

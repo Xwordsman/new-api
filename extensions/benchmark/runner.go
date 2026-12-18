@@ -3,7 +3,6 @@ package benchmark
 import (
 	"context"
 	"errors"
-	"io"
 	"math/rand/v2"
 	"strings"
 	"sync"
@@ -12,7 +11,6 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
-	"golang.org/x/net/html"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -67,19 +65,30 @@ func (taskHandler) Enabled() bool {
 	if err != nil {
 		common.SysError("benchmark scheduler: " + err.Error())
 	}
-	return err == nil && pending > 0
+	if err != nil || pending > 0 || !s.Enabled {
+		return err == nil && pending > 0
+	}
+	var candidate Run
+	result := ungradedSVGs(db).Select("id").Limit(1).Find(&candidate)
+	if result.Error != nil {
+		common.SysError("benchmark scheduler: " + result.Error.Error())
+	}
+	return result.RowsAffected > 0
 }
 func (taskHandler) Interval() time.Duration { return 15 * time.Second }
 func (taskHandler) NewPayload() any         { return taskPayload{} }
 
-// nextAutomaticAt aligns intervals to the server's local wall clock, so hourly
-// checks run at :00 and half-hourly checks at :00/:30. A one-minute dispatch
-// window accommodates the system task poll; missed slots are skipped rather
-// than replayed on restart. LastAutoAt prevents duplicate runs within a slot
-// without allowing a delayed start to shift subsequent checks.
-func nextAutomaticAt(lastAutoAt, interval, now int64) int64 {
-	_, offset := time.Unix(now, 0).In(time.Local).Zone()
-	slot := now - (now+int64(offset))%interval
+// Schedule from the configured instant, falling back to the local wall clock.
+// Allow one minute for the task poll. Skip missed slots without accumulating drift.
+func nextAutomaticAt(lastAutoAt, interval, now, startAt int64) int64 {
+	if startAt == 0 {
+		_, offset := time.Unix(now, 0).In(time.Local).Zone()
+		startAt = -int64(offset)
+	}
+	if now < startAt {
+		return startAt
+	}
+	slot := now - (now-startAt)%interval
 	if lastAutoAt >= slot {
 		return slot + (1+(lastAutoAt-slot)/interval)*interval
 	}
@@ -114,7 +123,7 @@ func scheduledGroups(db *gorm.DB, s Settings, now int64, manualGroup string) ([]
 	}
 	due := make([]GroupSettings, 0, len(groups))
 	for _, g := range groups {
-		if nextAutomaticAt(lastRun[g.Group], g.interval(s), now) <= now {
+		if nextAutomaticAt(lastRun[g.Group], g.interval(s), now, s.StartAt) <= now {
 			due = append(due, g)
 		}
 	}
@@ -192,6 +201,9 @@ func (h taskHandler) run(ctx context.Context, db *gorm.DB, task *model.SystemTas
 	groups, err := scheduledGroups(db.WithContext(ctx), s, now, payload.Group)
 	if err != nil {
 		return err
+	}
+	if len(groups) == 0 && payload.Group == "" {
+		return gradeSavedSVGs(db.WithContext(ctx))
 	}
 	svgPrompts := assignSVGPrompts(groups, s.SVGPrompts)
 	jobs := make([]Run, 0, len(groups)+len(svgPrompts))
@@ -344,12 +356,12 @@ func (h taskHandler) probe(ctx context.Context, db *gorm.DB, s Settings, run Run
 	defer cancel()
 	start := time.Now()
 	result, err := h.execute(probeCtx, run.GroupName, run.Model, run.Prompt, maxTokens)
-	status, code := evaluate(run, result, err)
+	grade := evaluate(run, result, err)
 	if errors.Is(probeCtx.Err(), context.DeadlineExceeded) {
-		status, code = "timeout", "timeout"
+		grade = evaluation{status: "timeout", code: "timeout"}
 	}
 	if ctx.Err() != nil {
-		status, code = "interrupted", "interrupted"
+		grade = evaluation{status: "interrupted", code: "interrupted"}
 	}
 	if len(result.Output) > maxOutputBytes {
 		result.Output = ""
@@ -359,78 +371,57 @@ func (h taskHandler) probe(ctx context.Context, db *gorm.DB, s Settings, run Run
 	writeCtx, writeCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer writeCancel()
 	return db.WithContext(writeCtx).Model(&Run{}).Where("id = ? AND status = ? AND task_id = ?", run.ID, "running", run.TaskID).Updates(map[string]any{
-		"status": status, "error_code": code, "output": result.Output, "channel_id": result.ChannelID,
+		"status": grade.status, "error_code": grade.code, "output": result.Output, "channel_id": result.ChannelID,
+		"quality": grade.quality, "quality_reason": grade.reason,
 		"input_tokens": result.InputTokens, "output_tokens": result.OutputTokens,
 		"latency_ms": time.Since(start).Milliseconds(), "finished_at": time.Now().Unix(),
 	}).Error
 }
 
-func evaluate(run Run, result ProbeResult, err error) (string, string) {
-	if err != nil {
-		return "request_failed", "request_failed"
-	}
-	if len(result.Output) > maxOutputBytes {
-		return "invalid", "output_too_large"
-	}
-	if result.Truncated {
-		return "truncated", "truncated"
-	}
-	if run.Kind == "candy" {
+type evaluation struct {
+	status, code    string
+	quality, reason string
+}
+
+func evaluate(run Run, result ProbeResult, err error) evaluation {
+	switch {
+	case err != nil:
+		return evaluation{status: "request_failed", code: "request_failed"}
+	case len(result.Output) > maxOutputBytes:
+		return evaluation{status: "invalid", code: "output_too_large"}
+	case result.Truncated:
+		return evaluation{status: "truncated", code: "truncated"}
+	case run.Kind == "candy":
 		if strings.TrimSpace(result.Output) == strings.TrimSpace(run.Expected) {
-			return "passed", ""
+			return evaluation{status: "passed"}
 		}
-		return "wrong_answer", "wrong_answer"
+		return evaluation{status: "wrong_answer", code: "wrong_answer"}
+	default:
+		return evaluateSVG(run.Prompt, result.Output)
 	}
-	// Validate a complete SVG subtree, not a substring in explanatory text.
-	// Scripts are executed only inside the browser's isolated preview sandbox.
-	tokenizer := html.NewTokenizer(strings.NewReader(result.Output))
-	var stack []string
-	elements, completed := 0, false
-	for {
-		token := tokenizer.Next()
-		if token == html.ErrorToken {
-			if tokenizer.Err() != io.EOF {
-				return "invalid", "invalid_svg"
-			}
-			break
+}
+
+func ungradedSVGs(db *gorm.DB) *gorm.DB {
+	return localRuns(db).Model(&Run{}).Where("kind = ? AND status = ? AND COALESCE(quality, '') = '' AND COALESCE(reviewed_at, 0) = 0 AND COALESCE(reviewed_by, 0) = 0", "svg", "passed")
+}
+
+// Backfill only during idle polls. Recheck eligibility on write so that a
+// concurrent administrator review (including a reset) always wins.
+func gradeSavedSVGs(db *gorm.DB) error {
+	var rows []Run
+	if err := ungradedSVGs(db).Select("id", "prompt", "output").Order("id DESC").Limit(10).Find(&rows).Error; err != nil {
+		return err
+	}
+	for _, row := range rows {
+		grade := evaluateSVG(row.Prompt, string(row.Output))
+		if grade.status != "passed" {
+			grade.quality, grade.reason = "abnormal", "invalid_svg"
 		}
-		if token != html.StartTagToken && token != html.EndTagToken && token != html.SelfClosingTagToken {
-			continue
-		}
-		name, _ := tokenizer.TagName()
-		tag := string(name)
-		if len(stack) == 0 {
-			if tag != "svg" {
-				continue
-			}
-			if token != html.StartTagToken {
-				return "invalid", "invalid_svg"
-			}
-			stack = append(stack, tag)
-			elements = 0
-			continue
-		}
-		switch token {
-		case html.StartTagToken:
-			stack = append(stack, tag)
-			elements++
-		case html.SelfClosingTagToken:
-			elements++
-		case html.EndTagToken:
-			if tag != stack[len(stack)-1] {
-				return "invalid", "invalid_svg"
-			}
-			stack = stack[:len(stack)-1]
-			if len(stack) == 0 {
-				if elements == 0 {
-					return "invalid", "invalid_svg"
-				}
-				completed = true
-			}
+		if err := ungradedSVGs(db).Where("id = ?", row.ID).Updates(map[string]any{
+			"quality": grade.quality, "quality_reason": grade.reason,
+		}).Error; err != nil {
+			return err
 		}
 	}
-	if !completed || len(stack) != 0 {
-		return "invalid", "invalid_svg"
-	}
-	return "passed", ""
+	return nil
 }

@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClientProvider } from '@tanstack/react-query'
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
@@ -82,7 +82,7 @@ it('loads saved artwork only near the viewport and stops the iframe when it leav
   )
   expect(get).not.toHaveBeenCalled()
   const observer = observers[0]
-  expect(observer.target).toBeDefined()
+  if (!observer.target) throw new Error('Expected an observed thumbnail')
   act(() =>
     observer.callback(
       [
@@ -91,7 +91,13 @@ it('loads saved artwork only near the viewport and stops the iframe when it leav
       {} as IntersectionObserver
     )
   )
-  expect(await screen.findByTitle('SVG artwork preview')).toBeInTheDocument()
+  const thumb = await screen.findByTitle('SVG artwork preview')
+  expect(thumb.getAttribute('srcdoc')).toContain('pauseAnimations')
+  vi.stubGlobal('matchMedia', () => ({ matches: false }))
+  fireEvent.pointerEnter(observer.target, { pointerType: 'mouse' })
+  expect(thumb.getAttribute('srcdoc')).not.toContain('pauseAnimations')
+  fireEvent.pointerLeave(observer.target)
+  expect(thumb.getAttribute('srcdoc')).toContain('pauseAnimations')
   act(() =>
     observer.callback(
       [
