@@ -46,10 +46,6 @@ type Snapshot struct {
 	Promotions Promotions        `json:"promotions"`
 	UserNames  map[int]string    `json:"user_names,omitempty"`
 }
-type adminSettings struct {
-	Snapshot
-	GPTModels map[string]map[string]string `json:"gpt_models"`
-}
 type Update struct {
 	Snapshot
 	Baseline       map[string]string     `json:"baseline"`
@@ -501,27 +497,6 @@ func KeyCounts(db *gorm.DB) (map[string]KeyCount, error) {
 	return counts, nil
 }
 
-// GPTModels includes temporarily disabled channels so an outage does not hide
-// settings. Only deviations from these defaults are saved with the pricing rules.
-func GPTModels(db *gorm.DB) (map[string]map[string]string, error) {
-	var abilities []model.Ability
-	if err := db.Distinct("group", "model").Where("model LIKE ?", "gpt-%").Find(&abilities).Error; err != nil {
-		return nil, err
-	}
-	models := make(map[string]map[string]string)
-	for _, ability := range abilities {
-		family := groupdiscount.GPTServiceTierModel(ability.Model)
-		if family == "" {
-			continue
-		}
-		if models[ability.Group] == nil {
-			models[ability.Group] = make(map[string]string)
-		}
-		models[ability.Group][family] = groupdiscount.DefaultGPTServiceTier(family)
-	}
-	return models, nil
-}
-
 func RegisterRoutes(api *gin.RouterGroup) {
 	admin := api.Group("/extensions/group-pricing/admin", middleware.RootAuth(), middleware.DisableCache())
 	admin.GET("/key-counts", func(c *gin.Context) {
@@ -530,14 +505,9 @@ func RegisterRoutes(api *gin.RouterGroup) {
 	})
 	admin.GET("/settings", func(c *gin.Context) {
 		db := model.DB.WithContext(c.Request.Context())
-		var data adminSettings
-		var err error
-		data.Snapshot, err = Read(db)
+		data, err := Read(db)
 		if err == nil {
 			data.UserNames, err = userNames(db, data.Promotions.UserRatios)
-		}
-		if err == nil {
-			data.GPTModels, err = GPTModels(db)
 		}
 		respond(c, data, err)
 	})
@@ -549,13 +519,8 @@ func RegisterRoutes(api *gin.RouterGroup) {
 			return
 		}
 		db := model.DB.WithContext(c.Request.Context())
-		models, err := GPTModels(db)
-		if err != nil {
-			respond(c, nil, err)
-			return
-		}
 		data, err := Save(db, update)
-		respond(c, adminSettings{Snapshot: data, GPTModels: models}, err)
+		respond(c, data, err)
 	})
 }
 func respond(c *gin.Context, data any, err error) {

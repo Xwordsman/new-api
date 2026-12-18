@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -364,6 +365,17 @@ func TestServiceTierRetryRepricesAtSameGroupRatio(t *testing.T) {
 		require.Nil(t, PrepareTieredBillingForSelectedGroup(nil, info))
 	}
 	assert.Equal(t, []int{100, 200, 600}, billing.reserveTargets)
+	// A different channel in the same group can lower the forwarded tier without changing the price table.
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	for _, mode := range []string{"fast", "standard"} {
+		common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{GPTAcceleration: &dto.GPTAcceleration{Mode: mode, GPTTierFees: dto.GPTTierFees{ChargeFast: true, ChargeUltraFast: true}}})
+		require.Nil(t, PrepareTieredBillingForSelectedGroup(c, info))
+	}
+	assert.Equal(t, []int{100, 200, 600, 200, 100}, billing.reserveTargets)
+	info.ResponseServiceTier = "ultrafast"
+	ok, quota, _ := TryTieredSettle(info, billingexpr.TokenParams{P: 100})
+	require.True(t, ok)
+	assert.Equal(t, 100, quota)
 }
 
 func TestPrepareTieredBillingForSelectedGroupUpdatesReservation(t *testing.T) {

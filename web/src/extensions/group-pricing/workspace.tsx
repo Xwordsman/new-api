@@ -49,7 +49,6 @@ import { GroupActionDialog, type GroupAction } from './group-action-dialog'
 import { PromotionFields } from './promotion-fields'
 import { PromotionToggle } from './promotion-toggle'
 import { promotionsSchema, type PromotionForm } from './schema'
-import { ServiceTiers } from './service-tiers'
 import { UserRatios } from './user-ratios'
 
 function pricingValues(snapshot: PricingSnapshot): GroupFormValues {
@@ -214,10 +213,6 @@ function PricingEditor(props: {
   })
   const groups = useWatch({ control: offers.control, name: 'groups' })
   const userRatios = useWatch({ control: offers.control, name: 'user_ratios' })
-  const serviceTiers = useWatch({
-    control: offers.control,
-    name: 'service_tiers',
-  })
   const entries = new Map(
     groups.map((group, index) => [group.group, { ...group, index }])
   )
@@ -528,17 +523,6 @@ function PricingEditor(props: {
           onRename={onRename}
           rowExtension={{
             reservedNames,
-            renderServiceTiers: (names) => (
-              <ServiceTiers
-                groups={names}
-                models={baseline.gpt_models ?? {}}
-                rules={serviceTiers ?? []}
-                disabled={save.isPending}
-                onChange={(rules) =>
-                  offers.setValue('service_tiers', rules, { shouldDirty: true })
-                }
-              />
-            ),
             renderUserRatios: (names) => (
               <UserRatios
                 groups={names}

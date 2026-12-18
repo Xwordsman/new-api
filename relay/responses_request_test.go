@@ -38,7 +38,7 @@ func TestGroupServiceTierForwardingAndBilling(t *testing.T) {
 		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(ratios))
 	})
 	groupdiscount.Default = &groupdiscount.Runtime{}
-	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"paid":1,"fast":1,"free":1,"free-uf":1,"client":1,"legacy":1,"half":0.5,"custom":1,"both":1,"uf-only":1,"fast-only":1,"mixed":1,"limits":1}`))
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"standard-channel":1,"uf-channel":1,"client-channel":1,"paid":1,"fast":1,"free":1,"free-uf":1,"client":1,"legacy":1,"half":0.5,"custom":1,"both":1,"uf-only":1,"fast-only":1,"mixed":1,"limits":1}`))
 	require.NoError(t, groupdiscount.Default.Load(`{"revision":1,"service_tiers":[
         {"group":"both","mode":"auto","force_fast":true,"force_ultrafast":true,"model_tiers":{"gpt-5.6-terra":"ultrafast"}},
         {"group":"uf-only","mode":"auto","force_ultrafast":true},
@@ -79,31 +79,36 @@ func TestGroupServiceTierForwardingAndBilling(t *testing.T) {
 		reserve, charge                               int
 		passthrough                                   bool
 	}{
+		{"channel strips UF", "standard-channel", uf, "ultrafast", "", "ultrafast", 1, 1, true},
+		{"channel forces UF at base price", "uf-channel", uf, "", "ultrafast", "ultrafast", 1, 1, false},
+		{"channel cannot upcharge Fast", "uf-channel", uf, "fast", "ultrafast", "ultrafast", 2, 2, true},
+		{"channel free UF downgraded to paid Fast", "client-channel", uf, "ultrafast", "ultrafast", "priority", 1, 1, false},
+		{"channel paid Fast", "client-channel", uf, "priority", "priority", "priority", 2, 2, false},
 		{"both prefer free UF", "both", uf, "priority", "ultrafast", "ultrafast", 1, 1, true},
 		{"force UF for added model", "both", "gpt-5.6-terra", "", "ultrafast", "ultrafast", 1, 1, false},
 		{"limit UF to Fast per group", "limits", "gpt-5.6-terra", "ultrafast", "priority", "priority", 1, 1, true},
 		{"disable acceleration per model", "limits", "gpt-6.1-sol", "fast", "", "priority", 1, 1, true},
 		{"override dated Fast cap", "limits", "gpt-6.3-astra-2026-12-11", "ultrafast", "ultrafast", "ultrafast", 6, 6, false},
-		{"both use free Fast on capped model", "both", fast, "", "priority", "priority", 1, 1, false},
-		{"both cap dated model", "both", "gpt-6.3-astra-2026-12-11", "ultrafast", "priority", "priority", 1, 1, false},
-		{"both cap reasoning price variant", "both", "gpt-6.3-astra@effort:high", "ultrafast", "priority", "priority", 1, 1, false},
-		{"new model sharing prefix", "both", "gpt-6.2-astra-mini", "", "", "", 1, 1, false},
-		{"UF alone does not force Fast", "uf-only", fast, "", "", "", 1, 1, false},
-		{"UF alone keeps client Fast price", "uf-only", fast, "fast", "priority", "priority", 2, 2, false},
+		{"try UF for a newly released model", "both", fast, "", "ultrafast", "ultrafast", 1, 1, false},
+		{"UF for dated model", "both", "gpt-6.3-astra-2026-12-11", "ultrafast", "ultrafast", "ultrafast", 1, 1, false},
+		{"UF for reasoning price variant", "both", "gpt-6.3-astra@effort:high", "ultrafast", "ultrafast", "ultrafast", 1, 1, false},
+		{"new model sharing prefix", "both", "gpt-6.2-astra-mini", "", "ultrafast", "ultrafast", 1, 1, false},
+		{"UF alone attempts UF", "uf-only", fast, "", "ultrafast", "ultrafast", 1, 1, false},
+		{"forced free upgrade", "uf-only", fast, "fast", "ultrafast", "ultrafast", 1, 1, false},
 		{"UF alone uses free UF", "uf-only", "gpt-6.1-sol", "", "ultrafast", "ultrafast", 1, 1, false},
 		{"Fast alone overrides UF for free", "fast-only", uf, "ultrafast", "priority", "priority", 1, 1, true},
-		{"explicit paid UF", "mixed", uf, "", "ultrafast", "ultrafast", 6, 6, false},
-		{"paid UF downgraded to free Fast", "mixed", uf, "", "ultrafast", "priority", 6, 1, false},
+		{"explicit paid UF", "mixed", uf, "ultrafast", "ultrafast", "ultrafast", 6, 6, false},
+		{"paid UF downgraded to free Fast", "mixed", uf, "ultrafast", "ultrafast", "priority", 6, 1, false},
 		{"skip GPT image", "both", "gpt-image-2", "", "", "", 1, 1, false},
-		{"unknown model stays client selected", "both", "gpt-new", "", "", "", 1, 1, false},
-		{"force UF", "paid", uf, "", "ultrafast", "ultrafast", 6, 6, false},
+		{"unknown model uses forced tier", "both", "gpt-new", "", "ultrafast", "ultrafast", 1, 1, false},
+		{"force UF", "paid", uf, "", "ultrafast", "ultrafast", 1, 1, false},
 		{"Fast cap", "paid", fast, "ultrafast", "priority", "ultrafast", 2, 2, false},
-		{"unconfirmed", "paid", fast, "", "priority", "", 2, 1, false},
-		{"downgrade", "paid", uf, "default", "ultrafast", "priority", 6, 2, false},
+		{"unconfirmed", "paid", fast, "", "priority", "", 1, 1, false},
+		{"downgrade", "paid", uf, "default", "ultrafast", "priority", 1, 1, false},
 		{"raw free UF", "free", uf, "priority", "ultrafast", "ultrafast", 1, 1, true},
 		{"free fallback", "free", fast, "ultrafast", "priority", "priority", 1, 1, false},
 		{"UF waived", "free-uf", uf, "", "ultrafast", "ultrafast", 1, 1, false},
-		{"local fallback uses Fast fee", "free-uf", fast, "ultrafast", "priority", "priority", 2, 2, false},
+		{"free UF fallback remains free", "free-uf", fast, "ultrafast", "priority", "priority", 1, 1, false},
 		{"upstream downgrade respects free reservation", "free-uf", uf, "", "ultrafast", "priority", 1, 1, false},
 		{"forced Fast", "fast", uf, "ultrafast", "priority", "priority", 2, 2, true},
 		{"pass fast", "client", fast, "fast", "priority", "priority", 1, 1, false},
@@ -118,15 +123,15 @@ func TestGroupServiceTierForwardingAndBilling(t *testing.T) {
 		{"fast matches priority-only pricing", "legacy", "gpt-priority", "fast", "priority", "fast", 4, 4, false},
 		{"default UF", "legacy", uf, "ultrafast", "ultrafast", "ultrafast", 6, 6, false},
 		{"default UF at half group rate", "half", uf, "ultrafast", "ultrafast", "ultrafast", 3, 3, false},
-		{"default UF capped at Fast", "legacy", fast, "ultrafast", "priority", "priority", 2, 2, false},
+		{"UF capability learned dynamically", "legacy", fast, "ultrafast", "ultrafast", "priority", 6, 2, false},
 		{"default raw Fast", "legacy", uf, "fast", "priority", "default", 2, 1, true},
 		{"default unconfirmed UF", "legacy", uf, "ultrafast", "ultrafast", "", 6, 1, false},
 		{"default no tier", "legacy", uf, "", "", "priority", 1, 1, false},
 		{"default legacy expression downgrade", "legacy", "gpt-new", "ultrafast", "ultrafast", "priority", 6, 2, false},
 		{"custom client empty list", "custom", uf, "ultrafast", "ultrafast", "ultrafast", 6, 6, false},
-		{"custom client Fast fallback waived", "custom", fast, "ultrafast", "priority", "priority", 1, 1, false},
+		{"custom client Fast fallback waived", "custom", fast, "ultrafast", "ultrafast", "priority", 6, 1, false},
 		{"legacy expression waived", "free", "gpt-new", "ultrafast", "priority", "priority", 1, 1, false},
-		{"legacy expression charged", "paid", "gpt-new", "", "priority", "priority", 2, 2, false},
+		{"legacy expression complimentary upgrade", "paid", "gpt-new", "", "priority", "priority", 1, 1, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			payload := map[string]any{"model": tc.model, "input": "hello", "stream": true}
@@ -146,6 +151,12 @@ func TestGroupServiceTierForwardingAndBilling(t *testing.T) {
 			common.SetContextKey(c, constant.ContextKeyUsingGroup, tc.group)
 			common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeOpenAI)
 			common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{PassThroughBodyEnabled: tc.passthrough})
+			if mode, ok := strings.CutSuffix(tc.group, "-channel"); ok {
+				if mode == "uf" {
+					mode = "ultrafast"
+				}
+				common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{GPTAcceleration: &dto.GPTAcceleration{Mode: mode, GPTTierFees: dto.GPTTierFees{ChargeFast: true, ChargeUltraFast: mode != "client"}}})
+			}
 			if tc.group == "paid" {
 				common.SetContextKey(c, constant.ContextKeyChannelParamOverride, map[string]any{"service_tier": "default"})
 			}

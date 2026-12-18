@@ -25,6 +25,7 @@ import { api, type ApiRequestConfig } from '@/lib/api'
 import type { LocalizedTextValue } from '@/lib/localized-text'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
+import type { TierFees } from './lib/channel-form'
 import type { PriorityMove, PriorityOrder } from './lib/channel-priority-order'
 import type { InferenceStatus } from './lib/inference-status'
 import type {
@@ -244,13 +245,26 @@ export async function getChannelDefaultBaseURLs(): Promise<
   return requireServerSuccess(response.data).data
 }
 
+export type TierConflictResponse = {
+  tier_conflicts?: Array<{
+    group: string
+    current: TierFees
+    proposed: TierFees
+  }>
+  can_replace_tier_prices?: boolean
+}
+
 /**
  * Create new channel(s)
  * Supports single, batch, and multi-key modes
  */
-export async function createChannel(
-  data: AddChannelRequest
-): Promise<{ success: boolean; message?: string; data?: { ids?: number[] } }> {
+export async function createChannel(data: AddChannelRequest): Promise<
+  TierConflictResponse & {
+    success: boolean
+    message?: string
+    data?: { ids?: number[] }
+  }
+> {
   const res = await api.post('/api/channel', data, channelActionConfig())
   return res.data
 }
@@ -261,7 +275,9 @@ export async function createChannel(
 export async function updateChannel(
   id: number,
   data: Partial<Channel>
-): Promise<{ success: boolean; message?: string; data?: Channel }> {
+): Promise<
+  TierConflictResponse & { success: boolean; message?: string; data?: Channel }
+> {
   const res = await api.put(
     '/api/channel/',
     { id, ...data },

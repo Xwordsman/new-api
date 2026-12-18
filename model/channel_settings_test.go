@@ -4,12 +4,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	filterdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/setting/groupdiscount"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -143,6 +145,87 @@ func TestInferencePresetSettingsAndDatabaseRoundTrip(t *testing.T) {
 				require.NoError(t, db.Raw("select version()").Scan(&version).Error)
 			}
 			t.Logf("%s version: %s", dialect, version)
+			t.Run("channel tier pricing", func(t *testing.T) {
+				if dialect != "sqlite" && !strings.Contains(os.Getenv("TEST_"+strings.ToUpper(dialect)+"_DSN"), "/tier_test?") {
+					t.Skip("dedicated tier_test database required")
+				}
+				for _, table := range []any{&Channel{}, &Ability{}, &Option{}, &SystemTask{}} {
+					require.False(t, db.Migrator().HasTable(table))
+				}
+				previousOptions := common.OptionMap
+				common.OptionMap = map[string]string{}
+				t.Cleanup(func() { common.OptionMap = previousOptions })
+				previousDB, previousType, previousRuntime := DB, common.MainDatabaseType(), groupdiscount.Default
+				DB = db
+				common.SetMainDatabaseType(common.DatabaseType(dialect))
+				initCol()
+				groupdiscount.Default = &groupdiscount.Runtime{}
+				previousCache := common.MemoryCacheEnabled
+				common.MemoryCacheEnabled = false
+				t.Cleanup(func() {
+					DB = previousDB
+					common.SetMainDatabaseType(previousType)
+					initCol()
+					groupdiscount.Default = previousRuntime
+					common.MemoryCacheEnabled = previousCache
+				})
+				require.NoError(t, db.AutoMigrate(&Channel{}, &Ability{}, &Option{}, &SystemTask{}))
+				defer db.Migrator().DropTable(&Channel{}, &Ability{}, &Option{}, &SystemTask{})
+				first := Channel{Type: constant.ChannelTypeOpenAI, Name: "free", Group: "vip,public", Models: "gpt-tier-test", Key: "example", OtherSettings: `{"gpt_acceleration":{"mode":"ultrafast"}}`}
+				batch := []Channel{first}
+				require.NoError(t, BatchInsertChannels(batch))
+				second := first
+				second.Name = "paid"
+				second.Priority = common.GetPointer(int64(50))
+				second.OtherSettings = `{"gpt_acceleration":{"mode":"fast","charge_fast":true}}`
+				var conflicts TierPriceConflicts
+				require.ErrorAs(t, BatchInsertChannels([]Channel{second}), &conflicts)
+				require.Len(t, conflicts, 2)
+				var count int64
+				require.NoError(t, db.Model(&Channel{}).Count(&count).Error)
+				assert.Equal(t, int64(1), count)
+				second.OtherSettings = `{"gpt_acceleration":{"mode":"fast","charge_fast":true,"resolutions":{"vip":{"action":"cover","current":{}},"public":{"action":"backup","current":{}}}}}`
+				paid := []Channel{second}
+				require.NoError(t, BatchInsertChannels(paid))
+				require.NoError(t, paid[0].Update())
+				selected, err := GetRandomSatisfiedChannel("vip", first.Models, 0, nil)
+				require.NoError(t, err)
+				require.Equal(t, batch[0].Id, selected.Id)
+				selected, err = GetRandomSatisfiedChannel("vip", first.Models, 1, nil)
+				require.NoError(t, err)
+				require.Equal(t, paid[0].Id, selected.Id)
+				paid[0].OtherSettings = `{"gpt_acceleration":{"mode":"fast","charge_fast":true,"resolutions":{"vip":{"action":"replace","current":{}},"public":{"action":"backup","current":{}}}},"custom":42}`
+				require.ErrorAs(t, paid[0].Update(), &conflicts)
+				require.NoError(t, paid[0].UpdateWithPricing(true, nil))
+				assert.NotContains(t, paid[0].OtherSettings, "replace")
+				assert.Contains(t, paid[0].OtherSettings, "custom")
+				vip, _ := groupdiscount.Default.TierRules().Rule("vip")
+				public, _ := groupdiscount.Default.TierRules().Rule("public")
+				assert.False(t, vip.FreeFast)
+				assert.True(t, public.FreeFast)
+				assert.Empty(t, groupdiscount.Default.TierRules().ForChannel("public", first.Models, "fast", paid[0].GetOtherSettings().GPTAcceleration, paid[0].Id).Forwarded)
+				// A partial channel edit must check the existing policy against the new group.
+				standalone := first
+				standalone.Group = "paid-group"
+				standalone.OtherSettings = `{"gpt_acceleration":{"mode":"client","charge_fast":true,"charge_ultrafast":true}}`
+				primary := []Channel{standalone}
+				require.NoError(t, BatchInsertChannels(primary))
+				partial := Channel{Id: batch[0].Id, Group: "paid-group"}
+				require.ErrorAs(t, partial.Update(), &conflicts)
+				require.Len(t, conflicts, 1)
+				assert.Equal(t, "paid-group", conflicts[0].Group)
+				standby := standalone
+				standby.Priority = common.GetPointer(int64(100))
+				standby.OtherSettings = `{"gpt_acceleration":{"mode":"ultrafast","resolutions":{"paid-group":{"action":"backup","current":{"charge_fast":true,"charge_ultrafast":true}}}}}`
+				backup := []Channel{standby}
+				require.NoError(t, BatchInsertChannels(backup))
+				for retry, want := range []int{primary[0].Id, backup[0].Id} {
+					got, err := GetRandomSatisfiedChannel("paid-group", first.Models, retry, nil)
+					require.NoError(t, err)
+					require.NotNil(t, got)
+					assert.Equal(t, want, got.Id)
+				}
+			})
 			for _, channelType := range []int{constant.ChannelTypeVLLM, constant.ChannelTypeSGLang} {
 				t.Run(fmt.Sprint(channelType), func(t *testing.T) {
 					channel := &Channel{Type: channelType, Key: "EMPTY", Name: "inference", Status: common.ChannelStatusEnabled}

@@ -185,7 +185,8 @@ type RelayInfo struct {
 	// Freeze both public and personal discounts on the first pricing pass,
 	// including groups selected by later Auto retries.
 	GroupDiscounts    map[string]float64
-	UserRatioLimits   map[string]float64         `json:"-"`
+	UserRatioLimits   map[string]float64 `json:"-"`
+	selectedTier      *groupdiscount.ServiceTier
 	GroupServiceTiers groupdiscount.ServiceTiers `json:"-"`
 	ClientServiceTier string                     `json:"-"`
 	// LeaderboardSavings is observational; it must never change the charge.

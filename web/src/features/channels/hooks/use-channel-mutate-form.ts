@@ -29,7 +29,7 @@ import { handleServerError } from '@/lib/handle-server-error'
 import { createServerError } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { createChannel, updateChannel } from '../api'
+import { createChannel, updateChannel, type TierConflictResponse } from '../api'
 import { ERROR_MESSAGES, SUCCESS_MESSAGES } from '../constants'
 import {
   transformFormDataToCreatePayload,
@@ -37,6 +37,12 @@ import {
   type ChannelFormValues,
 } from '../lib'
 import type { Channel } from '../types'
+
+export class TierConflictError extends Error {
+  constructor(readonly details: TierConflictResponse) {
+    super('GPT acceleration prices differ from group prices')
+  }
+}
 
 type UseChannelMutateFormParams = {
   currentRow?: Channel | null
@@ -100,6 +106,9 @@ export function useChannelMutateForm(props: UseChannelMutateFormParams) {
             ? { multi_key_mode: data.multi_key_type }
             : {}),
         })
+        if (response.tier_conflicts?.length) {
+          throw new TierConflictError(response)
+        }
         if (!response.success) {
           throw createServerError(response, t(ERROR_MESSAGES.UPDATE_FAILED))
         }
@@ -108,6 +117,7 @@ export function useChannelMutateForm(props: UseChannelMutateFormParams) {
 
       const payload = transformFormDataToCreatePayload(data)
       const response = await createChannel(payload)
+      if (response.tier_conflicts?.length) throw new TierConflictError(response)
       if (!response.success) {
         throw createServerError(response, t(ERROR_MESSAGES.CREATE_FAILED))
       }
@@ -122,6 +132,7 @@ export function useChannelMutateForm(props: UseChannelMutateFormParams) {
       props.onSuccess()
     },
     onError: (error: unknown) => {
+      if (error instanceof TierConflictError) return
       handleServerError(error, t(ERROR_MESSAGES.CREATE_FAILED))
     },
   })

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 
@@ -171,7 +170,7 @@ func GetChannel(
 	if err != nil {
 		return nil, err
 	}
-	abilities = filterAbilitiesByConstraints(abilities, model, filters)
+	abilities, ranks := filterRankedAbilities(abilities, group, model, filters)
 	// Like the memory cache, retry with the routing name (for example without
 	// @ modifiers) when no channel serves the exact name.
 	if normalized := ratio_setting.RoutingMatchModelName(model); len(abilities) == 0 && normalized != "" && normalized != model {
@@ -179,29 +178,15 @@ func GetChannel(
 		if err != nil {
 			return nil, err
 		}
-		abilities = filterAbilitiesByConstraints(abilities, model, filters)
+		abilities, ranks = filterRankedAbilities(abilities, group, model, filters)
 	}
 	if len(abilities) > 0 {
-		priorities := make([]int64, 0)
-		seen := make(map[int64]bool)
+		priorities := make(map[routePriority]bool)
 		for _, ability := range abilities {
-			priority := int64(0)
-			if ability.Priority != nil {
-				priority = *ability.Priority
-			}
-			if !seen[priority] {
-				seen[priority] = true
-				priorities = append(priorities, priority)
-			}
+			priorities[ability.routePriority(ranks)] = true
 		}
-		sort.Slice(priorities, func(i, j int) bool { return priorities[i] > priorities[j] })
-		if retry >= len(priorities) {
-			retry = len(priorities) - 1
-		}
-		targetPriority := priorities[retry]
-		abilities = lo.Filter(abilities, func(ability Ability, _ int) bool {
-			return ability.Priority == nil && targetPriority == 0 || ability.Priority != nil && *ability.Priority == targetPriority
-		})
+		target := retryPriority(priorities, retry)
+		abilities = lo.Filter(abilities, func(ability Ability, _ int) bool { return ability.routePriority(ranks) == target })
 	}
 	channel := Channel{}
 	if len(abilities) > 0 {
@@ -231,8 +216,21 @@ func GetChannel(
 // predicate used by the memory-cache path. A failed channel lookup fails
 // closed when a task-plugin identity is required and fails open otherwise.
 func filterAbilitiesByConstraints(abilities []Ability, modelName string, filters []dto.ChannelFilter) []Ability {
+	filtered, _ := filterRankedAbilities(abilities, "", modelName, filters)
+	return filtered
+}
+
+func (a Ability) routePriority(ranks map[int]int) routePriority {
+	var priority int64
+	if a.Priority != nil {
+		priority = *a.Priority
+	}
+	return routePriority{ranks[a.ChannelId], priority}
+}
+
+func filterRankedAbilities(abilities []Ability, group, modelName string, filters []dto.ChannelFilter) ([]Ability, map[int]int) {
 	if len(abilities) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	channelIds := make([]int, 0, len(abilities))
@@ -248,9 +246,9 @@ func filterAbilitiesByConstraints(abilities []Ability, modelName string, filters
 	var channels []*Channel
 	if err := DB.Where("id IN ?", channelIds).Find(&channels).Error; err != nil {
 		if identityFilterRequiresKey(filters) {
-			return nil
+			return nil, nil
 		}
-		return abilities
+		return abilities, nil
 	}
 
 	channelsByID := make(map[int]*Channel, len(channels))
@@ -265,7 +263,7 @@ func filterAbilitiesByConstraints(abilities []Ability, modelName string, filters
 			filtered = append(filtered, ability)
 		}
 	}
-	return filtered
+	return filtered, tierRouteRanks(group, modelName, channelIds, channelsByID)
 }
 
 func identityFilterRequiresKey(filters []dto.ChannelFilter) bool {

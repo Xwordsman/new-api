@@ -19,6 +19,7 @@ import (
 	"github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -27,6 +28,80 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+var testTierChannelID atomic.Int32
+
+func TestResponsesUnsupportedServiceTierFallback(t *testing.T) {
+	service.InitHttpClient()
+	channelID := 94000 + int(testTierChannelID.Add(2))
+	const rejection = `{"error":{"type":"invalid_request_error","code":"unsupported_value","param":"service_tier","message":"Unsupported service_tier"}}`
+	var sent []string
+	var mu sync.Mutex
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Tier  string `json:"service_tier"`
+			Input string `json:"input"`
+			Model string `json:"model"`
+		}
+		assert.NoError(t, common.DecodeJson(r.Body, &body))
+		assert.Equal(t, "hello", body.Input)
+		mu.Lock()
+		defer mu.Unlock()
+		sent = append(sent, body.Tier)
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case body.Model == "gpt-output":
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"usage":{"input_tokens":2},`+rejection[1:])
+		case body.Model == "gpt-other":
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"error":{"param":"input","message":"Unsupported input"}}`)
+		case body.Tier == "ultrafast":
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_, _ = io.WriteString(w, rejection)
+		case body.Tier == "priority":
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, rejection)
+		default:
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = io.WriteString(w, `{"error":{"message":"rate limit"}}`)
+		}
+	}))
+	defer upstream.Close()
+	for _, tc := range []struct {
+		model   string
+		channel int
+		want    []string
+		status  int
+	}{
+		{"gpt-fallback", channelID, []string{"ultrafast", "priority", ""}, 429},
+		{"gpt-fallback", channelID, []string{""}, 429},
+		{"gpt-fallback", channelID + 1, []string{"ultrafast", "priority", ""}, 429},
+		{"gpt-output", channelID, []string{"ultrafast"}, 400},
+		{"gpt-other", channelID, []string{"ultrafast"}, 400},
+	} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		raw := `{"model":"` + tc.model + `","input":"hello"}`
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(raw))
+		c.Request.Header.Set("Content-Type", "application/json")
+		common.SetContextKey(c, constant.ContextKeyChannelId, tc.channel)
+		common.SetContextKey(c, constant.ContextKeyOriginalModel, tc.model)
+		common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeOpenAI)
+		common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, upstream.URL)
+		common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{GPTAcceleration: &dto.GPTAcceleration{Mode: "ultrafast"}})
+		var req dto.OpenAIResponsesRequest
+		require.NoError(t, common.UnmarshalJsonStr(raw, &req))
+		info := relaycommon.GenRelayInfoResponses(c, &req)
+		apiErr := relayChannelAttempt(c, info, types.RelayFormatOpenAIResponses, tc.channel)
+		common.CleanupBodyStorage(c)
+		require.NotNil(t, apiErr)
+		assert.Equal(t, tc.status, apiErr.StatusCode, apiErr.Error())
+		mu.Lock()
+		assert.Equal(t, tc.want, sent, tc.model)
+		sent = nil
+		mu.Unlock()
+	}
+}
 
 func TestRelayKeepAliveDuringImagePreparation(t *testing.T) {
 	settings := operation_setting.GetGeneralSetting()

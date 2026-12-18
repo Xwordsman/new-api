@@ -202,6 +202,37 @@ function addRequiredIssue(
   })
 }
 
+const tierFees = z.object({
+  charge_fast: z.boolean(),
+  charge_ultrafast: z.boolean(),
+})
+export const gptAccelerationSchema = tierFees.extend({
+  mode: z.enum(['standard', 'client', 'fast', 'ultrafast']),
+  resolutions: z
+    .record(
+      z.string(),
+      z.object({
+        action: z.enum(['backup', 'cover', 'replace']),
+        current: tierFees,
+      })
+    )
+    .optional(),
+})
+export type GPTAcceleration = z.infer<typeof gptAccelerationSchema>
+export type TierFees = z.infer<typeof tierFees>
+export const defaultAcceleration: GPTAcceleration = {
+  mode: 'client',
+  charge_fast: true,
+  charge_ultrafast: true,
+}
+export function isGPTTextModel(name: string) {
+  const base = name.trim().split('@')[0]
+  return (
+    /^gpt-[^/\s,*]+$/.test(base) &&
+    !/-(image|audio|realtime|tts|transcribe|embedding|video)(-|$)/.test(base)
+  )
+}
+
 export const channelFormSchema = z
   .object({
     name: z.string().min(1, ERROR_MESSAGES.REQUIRED_NAME),
@@ -285,6 +316,7 @@ export const channelFormSchema = z
     aws_api_type: z.enum(['invoke_model', 'mantle']).optional(),
     azure_responses_version: z.string().optional(), // Azure specific
     // Field passthrough controls (stored in settings JSON)
+    gpt_acceleration: gptAccelerationSchema.optional(),
     allow_service_tier: z.boolean().optional(), // OpenAI/Anthropic
     disable_store: z.boolean().optional(), // OpenAI only
     allow_safety_identifier: z.boolean().optional(), // OpenAI only
@@ -518,7 +550,8 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
  * Transform Channel from API to Form default values
  */
 export function transformChannelToFormDefaults(
-  channel: Channel
+  channel: Channel,
+  groupDefaults?: Record<string, GPTAcceleration>
 ): ChannelFormValues {
   // Parse channel extra settings from setting field
   let extraSettings = {
@@ -580,6 +613,7 @@ export function transformChannelToFormDefaults(
   let isEnterpriseAccount = false
   let awsKeyType: 'ak_sk' | 'api_key' = 'ak_sk'
   let awsApiType: 'invoke_model' | 'mantle' = 'invoke_model'
+  let acceleration: GPTAcceleration | undefined
   let allowServiceTier = false
   let disableStore = false
   let allowSafetyIdentifier = false
@@ -607,6 +641,28 @@ export function transformChannelToFormDefaults(
       isEnterpriseAccount = parsed.openrouter_enterprise === true
       awsKeyType = parsed.aws_key_type || 'ak_sk'
       awsApiType = parsed.aws_api_type || 'invoke_model'
+      acceleration = gptAccelerationSchema.safeParse(
+        parsed.gpt_acceleration
+      ).data
+      // Another channel may have changed the entire group's customer prices.
+      // Explicit cost coverage and standby choices still belong to this channel.
+      if (acceleration && acceleration.mode !== 'standard' && groupDefaults) {
+        const groups = parseGroups(channel.group || 'default').filter(
+          (group) => !acceleration?.resolutions?.[group]
+        )
+        const prices = groupDefaults[groups[0]]
+        if (
+          prices &&
+          groups.every(
+            (group) =>
+              groupDefaults[group]?.charge_fast === prices.charge_fast &&
+              groupDefaults[group]?.charge_ultrafast === prices.charge_ultrafast
+          )
+        ) {
+          acceleration.charge_fast = prices.charge_fast
+          acceleration.charge_ultrafast = prices.charge_ultrafast
+        }
+      }
       allowServiceTier = parsed.allow_service_tier === true
       disableStore = parsed.disable_store === true
       allowSafetyIdentifier = parsed.allow_safety_identifier === true
@@ -680,6 +736,7 @@ export function transformChannelToFormDefaults(
     azure_responses_version: azureResponsesVersion,
     aws_key_type: awsKeyType,
     aws_api_type: awsApiType,
+    gpt_acceleration: acceleration,
     allow_service_tier: allowServiceTier,
     disable_store: disableStore,
     allow_include_obfuscation: allowIncludeObfuscation,
@@ -814,6 +871,17 @@ function buildSettingsJSON(formData: ChannelFormValues): string {
     settingsObj.allow_service_tier = formData.allow_service_tier === true
   } else if ('allow_service_tier' in settingsObj) {
     delete settingsObj.allow_service_tier
+  }
+
+  if (
+    OPENAI_FIELD_PASSTHROUGH_TYPES.has(formData.type) &&
+    formData.models.split(',').some(isGPTTextModel)
+  ) {
+    if (formData.gpt_acceleration) {
+      settingsObj.gpt_acceleration = formData.gpt_acceleration
+    }
+  } else {
+    delete settingsObj.gpt_acceleration
   }
 
   if (OPENAI_FIELD_PASSTHROUGH_TYPES.has(formData.type)) {
@@ -965,7 +1033,10 @@ export function transformFormDataToCreatePayload(formData: ChannelFormValues): {
     setting: buildSettingJSON(formData),
     param_override: formData.param_override || null,
     header_override: formData.header_override || null,
-    settings: buildSettingsJSON(formData),
+    settings: buildSettingsJSON({
+      ...formData,
+      gpt_acceleration: formData.gpt_acceleration ?? defaultAcceleration,
+    }),
     other: formData.other || '',
   }
 

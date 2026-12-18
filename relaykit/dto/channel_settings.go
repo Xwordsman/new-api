@@ -117,7 +117,26 @@ const (
 	AwsApiTypeMantle      AwsApiType = "mantle"
 )
 
+type GPTTierFees struct {
+	ChargeFast      bool `json:"charge_fast"`
+	ChargeUltraFast bool `json:"charge_ultrafast"`
+}
+
+// A resolution is tied to the group prices the administrator saw. "replace"
+// is a one-time instruction and is never stored on the channel.
+type GPTTierResolution struct {
+	Action  string      `json:"action"`
+	Current GPTTierFees `json:"current"`
+}
+
+type GPTAcceleration struct {
+	Mode string `json:"mode"`
+	GPTTierFees
+	Resolutions map[string]GPTTierResolution `json:"resolutions,omitempty"`
+}
+
 type ChannelOtherSettings struct {
+	GPTAcceleration                       *GPTAcceleration      `json:"gpt_acceleration,omitempty"`
 	AzureResponsesVersion                 string                `json:"azure_responses_version,omitempty"`
 	VertexKeyType                         VertexKeyType         `json:"vertex_key_type,omitempty"`    // "json" or "api_key"
 	VertexProjectID                       string                `json:"vertex_project_id,omitempty"`  // 仅当 vertex_key_type=api_key 时使用；JSON 模式下从 service account 解析

@@ -52,6 +52,7 @@ func HandleGroupRatio(ctx *gin.Context, relayInfo *relaycommon.RelayInfo) hostty
 		relayInfo.GroupServiceTiers = prices.ServiceTiers
 		relayInfo.ClientServiceTier = requestedServiceTier(relayInfo.Request)
 	}
+	relayInfo.SelectChannelTier(ctx)
 	groupRatioInfo := prices.Resolve(relayInfo.UserGroup, relayInfo.UsingGroup)
 	relayInfo.LeaderboardSavings = &record.SavingsBasis{
 		Standard: ratio_setting.GetGroupRatio(relayInfo.UsingGroup), Effective: groupRatioInfo.GroupRatio,

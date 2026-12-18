@@ -1218,6 +1218,102 @@ test('model discovery reports failures inline and allows an empty result to fall
   expect(screen.getByRole('button', { name: 'custom-model' })).toBeVisible()
 })
 
+test('GPT acceleration shows updated group prices on an existing channel while retaining its forwarding mode', async () => {
+  editingChannel.models = 'gpt-new'
+  editingChannel.settings = JSON.stringify({
+    gpt_acceleration: {
+      mode: 'fast',
+      charge_fast: true,
+      charge_ultrafast: true,
+    },
+  })
+  const original = vi.mocked(api.get).getMockImplementation()
+  if (!original) throw new Error('Missing channel API fixture')
+  vi.mocked(api.get).mockImplementation(async (url, config) => {
+    if (url === '/api/channel/42') {
+      return {
+        data: {
+          success: true,
+          data: editingChannel,
+          gpt_defaults: {
+            default: {
+              mode: 'client',
+              charge_fast: false,
+              charge_ultrafast: true,
+            },
+          },
+        },
+      }
+    }
+    return original(url, config)
+  })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+  const panel = within(screen.getByRole('group', { name: 'GPT acceleration' }))
+  expect(panel.getByRole('radio', { name: 'Force Fast' })).toBeChecked()
+  expect(
+    panel.getByRole('switch', { name: 'Charge for Fast' })
+  ).not.toBeChecked()
+  expect(
+    panel.getByRole('switch', { name: 'Charge for UltraFast' })
+  ).toBeChecked()
+})
+
+test('GPT acceleration keeps forced upgrades free by default and resolves fees before saving', async () => {
+  editingChannel.models = 'gpt-new'
+  const current = { charge_fast: true, charge_ultrafast: true }
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValueOnce({
+      data: {
+        success: false,
+        tier_conflicts: [
+          {
+            group: 'default',
+            current,
+            proposed: { charge_fast: true, charge_ultrafast: false },
+          },
+        ],
+        can_replace_tier_prices: true,
+      },
+    })
+    .mockResolvedValue({ data: { success: true } })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+  const panel = within(screen.getByRole('group', { name: 'GPT acceleration' }))
+  await user.click(panel.getByRole('radio', { name: 'Force UltraFast' }))
+  expect(
+    panel.getByRole('switch', { name: 'Charge for UltraFast' })
+  ).not.toBeChecked()
+  const fast = panel.getByRole('switch', { name: 'Charge for Fast' })
+  expect(fast).not.toBeChecked()
+  await user.click(fast)
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  const dialog = within(await screen.findByRole('alertdialog'))
+  expect(dialog.getByText('default')).toBeVisible()
+  expect(dialog.getByRole('button', { name: 'Save' })).toBeDisabled()
+  await user.click(
+    dialog.getByRole('radio', {
+      name: 'Keep group prices and cover extra costs',
+    })
+  )
+  await user.click(dialog.getByRole('button', { name: 'Save' }))
+  await waitFor(() => expect(put).toHaveBeenCalledTimes(2))
+  expect(
+    JSON.parse((put.mock.calls[1][1] as { settings: string }).settings)
+      .gpt_acceleration
+  ).toEqual({
+    mode: 'ultrafast',
+    charge_fast: true,
+    charge_ultrafast: false,
+    resolutions: { default: { action: 'cover', current } },
+  })
+})
+
 test('quick options and detailed settings share changes across tabs and save the same configuration', async () => {
   editingChannel.setting = JSON.stringify({
     pass_through_body_enabled: true,

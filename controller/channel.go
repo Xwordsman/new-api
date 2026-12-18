@@ -24,6 +24,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/authz"
+	"github.com/QuantumNous/new-api/setting/groupdiscount"
 	"github.com/QuantumNous/new-api/setting/request_plugin_setting"
 
 	"github.com/gin-gonic/gin"
@@ -511,13 +512,20 @@ func GetChannel(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	defaults := map[string]dto.GPTAcceleration{}
 	if channel != nil {
 		clearChannelInfo(channel)
+		tiers := groupdiscount.Default.TierRules()
+		for _, name := range channel.GetGroups() {
+			rule, _ := tiers.Rule(name)
+			defaults[name] = dto.GPTAcceleration{Mode: rule.ForwardMode(), GPTTierFees: rule.Fees()}
+		}
 	}
 	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"message": "",
-		"data":    channel,
+		"success":      true,
+		"message":      "",
+		"gpt_defaults": defaults,
+		"data":         channel,
 	})
 	return
 }
@@ -819,6 +827,15 @@ func getVertexArrayKeys(keys string) ([]string, []int, error) {
 	return cleanKeys, inputIndices, nil
 }
 
+func channelSaveError(c *gin.Context, err error) {
+	var conflicts model.TierPriceConflicts
+	if errors.As(err, &conflicts) {
+		c.JSON(http.StatusOK, gin.H{"success": false, "message": conflicts.Error(), "tier_conflicts": conflicts, "can_replace_tier_prices": c.GetInt("role") == common.RoleRootUser})
+		return
+	}
+	common.ApiError(c, err)
+}
+
 func AddChannel(c *gin.Context) {
 	addChannelRequest := AddChannelRequest{}
 	err := c.ShouldBindJSON(&addChannelRequest)
@@ -940,9 +957,9 @@ func AddChannel(c *gin.Context) {
 		channels = append(channels, *addChannelRequest.Channel)
 		channelInputIndices = append(channelInputIndices, nil)
 	}
-	err = model.BatchInsertChannels(channels)
+	err = model.CreateChannelsWithPricing(channels, c.GetInt("role") == common.RoleRootUser)
 	if err != nil {
-		common.ApiError(c, err)
+		channelSaveError(c, err)
 		return
 	}
 	createAudit := map[string]any{
@@ -1423,8 +1440,9 @@ func UpdateChannel(c *gin.Context) {
 	// A new key is made from the key stored when the channel's key lock is
 	// held, the lock a credential refresh also takes to write its result.
 	var keyBefore, keyAfter string
+	var changeKey func(*model.Channel) error
 	if keyChanged {
-		stored, err := model.UpdateChannelLocked(channel.Id, func(stored *model.Channel) error {
+		changeKey = func(stored *model.Channel) error {
 			next, err := nextKey(stored.Key)
 			if err != nil {
 				return err
@@ -1432,18 +1450,13 @@ func UpdateChannel(c *gin.Context) {
 			if err := service.CheckSubmittedPluginCredentials(keptType, keptPluginKey, next, stored.Key); err != nil {
 				return err
 			}
-			keyBefore, stored.Key = stored.Key, next
+			keyBefore, stored.Key, keyAfter = stored.Key, next, next
 			return nil
-		})
-		if err != nil {
-			common.ApiError(c, err)
-			return
 		}
-		keyAfter = stored.Key
 	}
-	err = channel.Update()
+	err = channel.UpdateWithPricing(c.GetInt("role") == common.RoleRootUser, changeKey)
 	if err != nil {
-		common.ApiError(c, err)
+		channelSaveError(c, err)
 		return
 	}
 	model.InitChannelCache()

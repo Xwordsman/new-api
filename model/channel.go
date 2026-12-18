@@ -503,6 +503,10 @@ func GetChannelById(id int, selectAll bool) (*Channel, error) {
 }
 
 func BatchInsertChannels(channels []Channel) error {
+	return CreateChannelsWithPricing(channels, false)
+}
+
+func CreateChannelsWithPricing(channels []Channel, canReplace bool) error {
 	if len(channels) == 0 {
 		return nil
 	}
@@ -517,6 +521,17 @@ func BatchInsertChannels(channels []Channel) error {
 		}
 	}()
 
+	var prices string
+	for i := range channels {
+		value, err := channels[i].syncTierPrices(tx, canReplace)
+		if err != nil {
+			tx.Rollback()
+			return err
+		}
+		if value != "" {
+			prices = value
+		}
+	}
 	// Keep each chunk backed by channels so generated IDs reach the caller.
 	for chunk := range slices.Chunk(channels, 50) {
 		if err := tx.Create(&chunk).Error; err != nil {
@@ -533,8 +548,7 @@ func BatchInsertChannels(channels []Channel) error {
 	if err := tx.Commit().Error; err != nil {
 		return err
 	}
-	BumpSyncTopic(SyncTopicChannels)
-	return nil
+	return publishChannelPrices(prices)
 }
 
 func BatchDeleteChannels(ids []int) (int64, error) {
@@ -616,52 +630,88 @@ func (channel *Channel) Insert() error {
 	return err
 }
 
-// Update writes an edited channel, all but its key: a key changes only through
-// UpdateChannelLocked, so an edit never writes back a key a refresh replaced
-// after the edit read it.
-func (channel *Channel) Update() error {
-	// If this is a multi-key channel, recalculate MultiKeySize based on the stored key list to avoid inconsistency after editing keys
-	if channel.ChannelInfo.IsMultiKey {
-		var keyStr string
-		if existing, err := GetChannelById(channel.Id, true); err == nil {
-			keyStr = existing.Key
+// Update leaves the credential untouched unless an explicit change is supplied.
+func (channel *Channel) Update() error { return channel.UpdateWithPricing(false, nil) }
+
+// A price conflict must roll back the entire edit, including a simultaneous
+// credential replacement. Compute the new credential from the locked row.
+func (channel *Channel) UpdateWithPricing(canReplace bool, changeKey func(*Channel) error) error {
+	if changeKey != nil && common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+		lock := sqliteChannelKeyLock(channel.Id)
+		lock.Lock()
+		defer lock.Unlock()
+	}
+	var prices string
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		var stored Channel
+		if err := lockForUpdate(tx).First(&stored, channel.Id).Error; err != nil {
+			return err
 		}
-		// Parse the key list (supports newline separation or JSON array)
-		keys := []string{}
-		if keyStr != "" {
-			trimmed := strings.TrimSpace(keyStr)
-			if strings.HasPrefix(trimmed, "[") {
-				var arr []json.RawMessage
-				if err := common.Unmarshal([]byte(trimmed), &arr); err == nil {
-					keys = make([]string, len(arr))
-					for i, v := range arr {
-						keys[i] = string(v)
+		groupsChanged := channel.Group != "" && channel.Group != stored.Group
+		modelsChanged := channel.Models != "" && channel.Models != stored.Models
+		if channel.OtherSettings != "" || groupsChanged || modelsChanged {
+			effective := *channel
+			if effective.OtherSettings == "" {
+				effective.OtherSettings = stored.OtherSettings
+			}
+			if effective.Type == 0 {
+				effective.Type = stored.Type
+			}
+			if effective.Group == "" {
+				effective.Group = stored.Group
+			}
+			if effective.Models == "" {
+				effective.Models = stored.Models
+			}
+			var err error
+			prices, err = effective.syncTierPrices(tx, canReplace)
+			if err != nil {
+				return err
+			}
+			channel.OtherSettings = effective.OtherSettings
+		}
+		if changeKey != nil {
+			previous := stored.Key
+			if err := changeKey(&stored); err != nil {
+				return err
+			}
+			if stored.Key != previous {
+				result := tx.Model(&Channel{}).Where("id = ?", channel.Id).Where(map[string]any{"key": previous}).Update("key", stored.Key)
+				if result.Error != nil {
+					return result.Error
+				}
+				if result.RowsAffected != 1 {
+					return ErrChannelKeyChanged
+				}
+			}
+		}
+		// If this is a multi-key channel, recalculate MultiKeySize based on the stored key list to avoid inconsistency after editing keys
+		if channel.ChannelInfo.IsMultiKey {
+			channel.ChannelInfo.MultiKeySize = len(stored.GetKeys())
+			// Clean up status data that exceeds the new key count to prevent index out of range
+			if channel.ChannelInfo.MultiKeyStatusList != nil {
+				for idx := range channel.ChannelInfo.MultiKeyStatusList {
+					if idx >= channel.ChannelInfo.MultiKeySize {
+						delete(channel.ChannelInfo.MultiKeyStatusList, idx)
 					}
 				}
 			}
-			if len(keys) == 0 { // fallback to newline split
-				keys = strings.Split(strings.Trim(keyStr, "\n"), "\n")
-			}
 		}
-		channel.ChannelInfo.MultiKeySize = len(keys)
-		// Clean up status data that exceeds the new key count to prevent index out of range
-		if channel.ChannelInfo.MultiKeyStatusList != nil {
-			for idx := range channel.ChannelInfo.MultiKeyStatusList {
-				if idx >= channel.ChannelInfo.MultiKeySize {
-					delete(channel.ChannelInfo.MultiKeyStatusList, idx)
-				}
-			}
+		if err := tx.Model(channel).Omit("key").Updates(channel).Error; err != nil {
+			return err
 		}
-	}
-	var err error
-	err = DB.Model(channel).Omit("key").Updates(channel).Error
+		if err := tx.First(channel, channel.Id).Error; err != nil {
+			return err
+		}
+		return channel.UpdateAbilities(tx)
+	})
 	if err != nil {
 		return err
 	}
-	defer BumpSyncTopic(SyncTopicChannels)
-	DB.Model(channel).First(channel, "id = ?", channel.Id)
-	err = channel.UpdateAbilities(nil)
-	return err
+	if changeKey != nil {
+		CacheUpdateChannelKey(channel.Id, channel.Key)
+	}
+	return publishChannelPrices(prices)
 }
 
 func (channel *Channel) UpdateResponseTime(responseTime int64) {

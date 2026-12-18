@@ -162,25 +162,6 @@ func TestChannelMonitorDatabaseMatrix(t *testing.T) {
 				}
 				t.Skip("external database not configured")
 			}
-			t.Run("GPT acceleration lists configured text families by group", func(t *testing.T) {
-				db := monitorTestDB(t, dialect, "")
-				require.NoError(t, db.Create(&[]model.Ability{
-					{Group: "mixed", Model: "gpt-6.3-astra", ChannelId: 1, Enabled: true},
-					{Group: "mixed", Model: "gpt-6.3-astra", ChannelId: 2, Enabled: true},
-					{Group: "mixed", Model: "gpt-6.2-astra-2026-12-11", ChannelId: 2, Enabled: true},
-					{Group: "mixed", Model: "gpt-4o-mini-tts", ChannelId: 1, Enabled: true},
-					{Group: "mixed", Model: "claude-opus", ChannelId: 1, Enabled: true},
-					{Group: "paused", Model: "gpt-5.6-terra", ChannelId: 3, Enabled: false},
-					{Group: "GPT images", Model: "gpt-image-2.6-flare", ChannelId: 4, Enabled: true},
-					{Group: "Gemini", Model: "gemini-pro", ChannelId: 5, Enabled: true},
-				}).Error)
-				models, err := grouppricing.GPTModels(db)
-				require.NoError(t, err)
-				assert.Equal(t, map[string]map[string]string{
-					"mixed":  {"gpt-6.3-astra": "priority", "gpt-6.2-astra": "ultrafast"},
-					"paused": {"gpt-5.6-terra": ""},
-				}, models)
-			})
 			t.Run("personal prices follow the billed group and are frozen across retries", func(t *testing.T) {
 				monitorTestSettings(t)
 				db := monitorTestDB(t, dialect, "")

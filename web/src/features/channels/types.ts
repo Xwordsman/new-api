@@ -18,6 +18,8 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { z } from 'zod'
 
+import type { GPTAcceleration } from './lib/channel-form'
+
 // ============================================================================
 // Channel Schema & Types
 // ============================================================================
@@ -215,6 +217,7 @@ export interface SearchChannelsResponse {
 }
 
 export interface GetChannelResponse {
+  gpt_defaults?: Record<string, GPTAcceleration>
   success: boolean
   message?: string
   data?: Channel

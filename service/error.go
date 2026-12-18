@@ -16,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/tidwall/gjson"
 )
 
 func MidjourneyErrorWrapper(code int, desc string) *taskdto.MidjourneyResponse {
@@ -118,6 +119,22 @@ func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFai
 		oaiError := errResponse.TryToOpenAIError()
 		if oaiError != nil {
 			newApiErr = types.WithOpenAIError(*oaiError, resp.StatusCode)
+			if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity {
+				// Only an explicit validation rejection can be replayed without risking a second generation.
+				msg := strings.ToLower(oaiError.Message)
+				code, _ := oaiError.Code.(string)
+				field := oaiError.Param == "service_tier" || oaiError.Param == "" && strings.Contains(msg, "service_tier")
+				unsupported := code == "unsupported_value" || code == "unsupported_parameter" || strings.Contains(msg, "unsupported") || strings.Contains(msg, "not supported") || strings.Contains(msg, "does not support")
+				if field && unsupported {
+					newApiErr.RejectedServiceTier = true
+					for _, key := range []string{"usage", "output", "choices", "response", "error.usage", "data"} {
+						if gjson.GetBytes(responseBody, key).Exists() {
+							newApiErr.RejectedServiceTier = false
+							break
+						}
+					}
+				}
+			}
 			if showBodyWhenFail {
 				newApiErr.Err = buildErrWithBody(newApiErr.Error())
 			}

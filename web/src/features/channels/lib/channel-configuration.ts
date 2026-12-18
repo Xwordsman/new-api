@@ -76,6 +76,7 @@ const CONFIGURATION_BLOCKS = {
   fieldPassthrough: {
     section: 'request',
     fields: [
+      'gpt_acceleration',
       'allow_service_tier',
       'disable_store',
       'allow_safety_identifier',
@@ -185,7 +186,8 @@ export function getChannelConfigurationState(
       ((openaiPassthrough || claudePassthrough) &&
         (values.allow_service_tier || values.allow_inference_geo)) ||
       (openaiPassthrough &&
-        (values.disable_store ||
+        (values.gpt_acceleration ||
+          values.disable_store ||
           values.allow_safety_identifier ||
           values.allow_include_obfuscation)) ||
       (claudePassthrough &&

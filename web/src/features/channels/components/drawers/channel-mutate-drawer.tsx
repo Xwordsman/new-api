@@ -163,7 +163,10 @@ import {
   useChannelModelDiscovery,
   type ChannelModelDiscoveryRequest,
 } from '../../hooks/use-channel-model-discovery'
-import { useChannelMutateForm } from '../../hooks/use-channel-mutate-form'
+import {
+  TierConflictError,
+  useChannelMutateForm,
+} from '../../hooks/use-channel-mutate-form'
 import {
   REDIRECT_PANEL_MIN_VIEWPORT,
   useRedirectPanelPlacement,
@@ -195,6 +198,7 @@ import {
   type ChannelConfigurationSection,
   type ChannelProviderTarget,
 } from '../../lib/channel-configuration'
+import { defaultAcceleration, isGPTTextModel } from '../../lib/channel-form'
 import {
   getChannelPluginExtensions,
   supportsChannelPluginExtensions,
@@ -247,6 +251,7 @@ import {
 import { ChannelPluginConfigFields } from './channel-plugin-config-fields'
 import { ChannelProviderPicker } from './channel-provider-picker'
 import { ChannelRequestPluginsField } from './channel-request-plugins-field'
+import { AccelerationFields, TierConflictDialog } from './gpt-acceleration'
 import { PluginCredentialPanel } from './plugin-credential-panel'
 import {
   ChannelApiAccessSection,
@@ -346,6 +351,7 @@ const SENSITIVE_FORM_FIELDS = [
   'responses_websocket_enabled',
   'system_prompt',
   'system_prompt_override',
+  'gpt_acceleration',
   'allow_service_tier',
   'disable_store',
   'allow_safety_identifier',
@@ -1133,6 +1139,7 @@ export function ChannelMutateDrawer({
   useEffect(() => {
     if (!open) {
       setModelConfiguration(null)
+      setTierConflict(null)
       form.reset(CHANNEL_FORM_DEFAULT_VALUES)
       loadedForm.current = null
       setProviderTarget(null)
@@ -1152,7 +1159,10 @@ export function ChannelMutateDrawer({
       ) {
         return
       }
-      const defaults = transformChannelToFormDefaults(channelData.data)
+      const defaults = transformChannelToFormDefaults(
+        channelData.data,
+        channelData.gpt_defaults
+      )
       form.reset(defaults)
       resetModelMappingSync(defaults.model_mapping, defaults.models)
       loadedForm.current = {
@@ -1724,6 +1734,9 @@ export function ChannelMutateDrawer({
   const isSubmitting = channelMutation.isPending || form.formState.isSubmitting
 
   // Submit handler
+  const [tierConflict, setTierConflict] = useState<TierConflictError | null>(
+    null
+  )
   const onSubmit = useCallback(
     async (data: ChannelFormValues) => {
       if (isEditing && !channelData?.data) return
@@ -1874,7 +1887,8 @@ export function ChannelMutateDrawer({
             plugin: loginPlugin,
           })
         }
-      } catch {
+      } catch (error) {
+        if (error instanceof TierConflictError) setTierConflict(error)
         // The mutation reports the server error; keep the draft open for correction.
       }
     },
@@ -3070,6 +3084,9 @@ export function ChannelMutateDrawer({
     FIELD_PASSTHROUGH_TYPES.has(currentType) &&
     (currentType !== CHANNEL_TYPE_TASK_PLUGIN ||
       boundTaskPlugin?.provider === true)
+  const supportsAcceleration =
+    OPENAI_FIELD_PASSTHROUGH_TYPES.has(currentType) &&
+    currentModelsArray.some(isGPTTextModel)
   const fieldPassthroughFields = fieldPassthroughSupported && (
     <div
       role='group'
@@ -3087,32 +3104,49 @@ export function ChannelMutateDrawer({
       />
       <fieldset disabled={sensitiveLocked} className='disabled:opacity-60'>
         <div className='divide-border space-y-0 divide-y border-y'>
-          <FormField
-            control={form.control}
-            name='allow_service_tier'
-            render={({ field }) => (
-              <FormItem className='flex items-center justify-between gap-3 px-4 py-3'>
-                <div className='space-y-0.5'>
-                  <FormLabel className='text-sm'>
-                    {t('Allow service_tier passthrough')}
-                  </FormLabel>
-                  <FormDescription>
-                    {t('Pass through the service_tier field')}{' '}
-                    {t(
-                      'GPT Fast and UltraFast follow group pricing rules even when this switch is off.'
-                    )}
-                  </FormDescription>
-                </div>
-                <FormControl>
-                  <Switch
-                    disabled={sensitiveLocked}
-                    checked={field.value}
-                    onCheckedChange={field.onChange}
-                  />
-                </FormControl>
-              </FormItem>
-            )}
-          />
+          {supportsAcceleration && (
+            <FormField
+              control={form.control}
+              name='gpt_acceleration'
+              render={({ field }) => (
+                <AccelerationFields
+                  value={field.value}
+                  groups={currentGroups}
+                  defaults={channelData?.gpt_defaults}
+                  onChange={field.onChange}
+                  disabled={sensitiveLocked}
+                />
+              )}
+            />
+          )}
+          {(!supportsAcceleration ||
+            currentModelsArray.some((name) => !isGPTTextModel(name))) && (
+            <FormField
+              control={form.control}
+              name='allow_service_tier'
+              render={({ field }) => (
+                <FormItem className='flex items-center justify-between gap-3 px-4 py-3'>
+                  <div className='space-y-0.5'>
+                    <FormLabel className='text-sm'>
+                      {supportsAcceleration
+                        ? t('Allow service_tier for other models')
+                        : t('Allow service_tier passthrough')}
+                    </FormLabel>
+                    <FormDescription>
+                      {t('Pass through the service_tier field')}
+                    </FormDescription>
+                  </div>
+                  <FormControl>
+                    <Switch
+                      disabled={sensitiveLocked}
+                      checked={field.value}
+                      onCheckedChange={field.onChange}
+                    />
+                  </FormControl>
+                </FormItem>
+              )}
+            />
+          )}
 
           {OPENAI_FIELD_PASSTHROUGH_TYPES.has(currentType) && (
             <>
@@ -5446,6 +5480,23 @@ export function ChannelMutateDrawer({
         detailItems={statusCodeRiskDetailItems}
         onConfirm={() => handleStatusCodeRiskAction(true)}
       />
+      {tierConflict && open && (
+        <TierConflictDialog
+          details={tierConflict.details}
+          onClose={() => setTierConflict(null)}
+          onConfirm={(answers) => {
+            const policy =
+              form.getValues('gpt_acceleration') ?? defaultAcceleration
+            form.setValue(
+              'gpt_acceleration',
+              { ...policy, resolutions: { ...policy.resolutions, ...answers } },
+              { shouldDirty: true }
+            )
+            setTierConflict(null)
+            void form.handleSubmit(onSubmit, onInvalid)()
+          }}
+        />
+      )}
       <PassthroughWarningDialog
         channelType={currentType}
         open={passthroughWarningKind !== null}
