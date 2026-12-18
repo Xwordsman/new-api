@@ -16,14 +16,19 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { Gift, ExternalLink, Loader2, Receipt, WalletCards } from 'lucide-react'
-import { useState, useEffect } from 'react'
+import {
+  ExternalLink,
+  Loader2,
+  Receipt,
+  Ticket,
+  WalletCards,
+} from 'lucide-react'
+import { useState } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
 
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader } from '@/components/ui/card'
-import { IconBadge } from '@/components/ui/icon-badge'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -115,14 +120,16 @@ export function RechargeFormCard({
   enableWaffoPancakeTopup,
 }: RechargeFormCardProps) {
   const { t } = useTranslation()
+  const [previousAmount, setPreviousAmount] = useState(topupAmount)
   const [localAmount, setLocalAmount] = useState(topupAmount.toString())
 
-  useEffect(() => {
-    // Empty string must survive, otherwise the field can never be cleared
-    setLocalAmount((prev) =>
-      prev === '' && topupAmount === 0 ? prev : topupAmount.toString()
-    )
-  }, [topupAmount])
+  if (previousAmount !== topupAmount) {
+    setPreviousAmount(topupAmount)
+    // Clearing the input reports zero to the parent but should keep the field blank.
+    if (topupAmount !== 0 || localAmount !== '') {
+      setLocalAmount(topupAmount.toString())
+    }
+  }
 
   const handleAmountChange = (value: string) => {
     setLocalAmount(value)
@@ -152,6 +159,7 @@ export function RechargeFormCard({
   const legacyLink = topupLink?.trim() ?? ''
   const hasLegacyStore = redemptionEnabled && isHttpUrl(legacyLink)
   const hasCodeStore = stores.length > 0 || hasLegacyStore
+  const storeOnly = stores.length > 0 && !hasAnyTopup
 
   if (loading) {
     return (
@@ -204,16 +212,19 @@ export function RechargeFormCard({
     )
   }
 
+  const description = hasAnyTopup
+    ? t('Choose an amount and payment method')
+    : t('Use a redemption code to add funds to your account')
+
   return (
     <TitledCard
-      title={t('Add Funds')}
-      description={
-        hasAnyTopup
-          ? t('Choose an amount and payment method')
-          : t('Use a redemption code to add funds to your account')
-      }
+      title={t('Wallet recharge')}
+      description={storeOnly ? undefined : description}
       icon={<WalletCards className='h-4 w-4' />}
-      iconTone='success'
+      headerClassName={cn(
+        storeOnly &&
+          '[&>div]:flex-row [&>div]:flex-wrap [&>div]:items-center [&>div]:justify-between [&>div>div]:w-auto'
+      )}
       disableHoverEffect
       action={
         onOpenBilling ? (
@@ -228,7 +239,7 @@ export function RechargeFormCard({
           </Button>
         ) : null
       }
-      contentClassName='space-y-4 sm:space-y-6'
+      contentClassName='@container space-y-4 sm:space-y-6'
     >
       {/* Online Topup Section */}
       {hasAnyTopup && (
@@ -531,31 +542,29 @@ export function RechargeFormCard({
       {/* Redemption Code Section */}
       {stores.length > 0 && <RedemptionStoreCards stores={stores} />}
       {redemptionEnabled ? (
-        <div className='space-y-2.5 border-t pt-4 sm:space-y-3 sm:pt-6'>
-          <div className='flex items-center gap-2'>
-            <IconBadge tone='warning' size='xs'>
-              <Gift />
-            </IconBadge>
-            <Label
-              htmlFor='redemption-code'
-              className='text-muted-foreground text-xs font-medium tracking-wider uppercase'
-            >
-              {t('Have a Code?')}
-            </Label>
-          </div>
+        <div
+          className={cn(
+            'space-y-2.5 sm:space-y-3',
+            stores.length === 0 && 'border-t pt-4 sm:pt-6'
+          )}
+        >
+          <Label htmlFor='redemption-code' className='text-base font-semibold'>
+            <Ticket aria-hidden='true' className='text-primary size-5' />
+            {t('Redeem a code')}
+          </Label>
           <div className='grid grid-cols-[minmax(0,1fr)_auto] gap-2'>
             <Input
               id='redemption-code'
               value={redemptionCode}
               onChange={(e) => onRedemptionCodeChange(e.target.value)}
-              placeholder={t('Enter your redemption code')}
-              className='h-9 min-w-0'
+              placeholder={t('Paste or enter your code')}
+              className='h-11 min-w-0 px-3'
             />
             <Button
               onClick={onRedeem}
               disabled={redeeming}
-              variant='outline'
-              className='h-9 px-4'
+              variant={redemptionCode.trim() ? 'default' : 'outline'}
+              className='h-11 px-4 sm:px-6'
             >
               {redeeming && <Loader2 className='mr-2 h-4 w-4 animate-spin' />}
               {t('Redeem')}
