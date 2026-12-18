@@ -95,6 +95,11 @@ test('an empty plugin can add multiple stores, toggle visibility, reorder and sa
     within(first).getByRole('textbox', { name: 'Store URL' }),
     'https://main.example.com'
   )
+  const embed = within(first).getByRole('switch', {
+    name: 'Embed this store in the wallet',
+  })
+  expect(embed).not.toBeChecked()
+  await user.click(embed)
   await user.click(screen.getByRole('button', { name: 'Add store' }))
   const second = screen.getByRole('group', { name: 'Store 2' })
   await user.type(
@@ -139,11 +144,55 @@ test('an empty plugin can add multiple stores, toggle visibility, reorder and sa
           url: 'https://main.example.com',
           description: '',
           enabled: true,
+          embed_in_wallet: true,
         },
       ],
     }
   )
   expect(screen.getByRole('button', { name: 'Save Changes' })).toBeDisabled()
+})
+
+test('legacy links open externally by default and require HTTPS for embedding', async () => {
+  settings = {
+    revision: 1,
+    enabled: true,
+    stores: [
+      {
+        id: 'primary',
+        name: 'Shop',
+        url: 'http://shop.example',
+        description: '',
+        enabled: true,
+      },
+    ],
+  }
+  const user = userEvent.setup()
+  renderPage()
+  const toggle = await screen.findByRole('switch', {
+    name: 'Embed this store in the wallet',
+  })
+  expect(toggle).not.toBeChecked()
+  await user.click(toggle)
+  await user.click(screen.getByRole('button', { name: 'Save Changes' }))
+  expect(
+    await screen.findByText('Use an HTTPS URL to embed this store.')
+  ).toBeVisible()
+  expect(api.put).not.toHaveBeenCalled()
+  const url = screen.getByRole('textbox', { name: 'Store URL' })
+  await user.clear(url)
+  await user.type(url, 'https://shop.example')
+  await user.click(screen.getByRole('button', { name: 'Save Changes' }))
+  await waitFor(() => expect(settings.stores[0].embed_in_wallet).toBe(true))
+  expect(
+    await screen.findByRole('switch', {
+      name: 'Embed this store in the wallet',
+    })
+  ).toBeChecked()
+  await user.click(
+    screen.getByRole('switch', { name: 'Embed this store in the wallet' })
+  )
+  await user.click(screen.getByRole('button', { name: 'Save Changes' }))
+  await waitFor(() => expect(settings.stores[0].embed_in_wallet).toBe(false))
 })
 
 test('invalid purchase URLs show a field error and never reach the save endpoint', async () => {

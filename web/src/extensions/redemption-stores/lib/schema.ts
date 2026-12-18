@@ -29,33 +29,42 @@ export const redemptionStoreSchema = z.object({
   enabled: z.boolean(),
   stores: z
     .array(
-      z.object({
-        id: z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/),
-        name: z.string().trim().min(1).max(80),
-        url: z
-          .string()
-          .trim()
-          .max(2048)
-          .refine((value) => {
-            if (
-              !/^https?:\/\//.test(value) ||
-              !isHttpUrl(value) ||
-              /[\\\s]/.test(value)
-            ) {
-              return false
-            }
-            const url = new URL(value)
-            return (
-              url.hostname !== '' &&
-              !value
-                .slice(value.indexOf('://') + 3)
-                .split(/[/?#]/, 1)[0]
-                .includes('@')
-            )
-          }, 'Enter a valid HTTP or HTTPS store URL without embedded credentials'),
-        description: z.string().trim().max(300),
-        enabled: z.boolean(),
-      })
+      z
+        .object({
+          id: z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/),
+          name: z.string().trim().min(1).max(80),
+          url: z
+            .string()
+            .trim()
+            .max(2048)
+            .refine((value) => {
+              if (
+                !/^https?:\/\//.test(value) ||
+                !isHttpUrl(value) ||
+                /[\\\s]/.test(value)
+              ) {
+                return false
+              }
+              const url = new URL(value)
+              return (
+                url.hostname !== '' &&
+                !value
+                  .slice(value.indexOf('://') + 3)
+                  .split(/[/?#]/, 1)[0]
+                  .includes('@')
+              )
+            }, 'Enter a valid HTTP or HTTPS store URL without embedded credentials'),
+          description: z.string().trim().max(300),
+          enabled: z.boolean(),
+          embed_in_wallet: z.boolean().optional(),
+        })
+        .refine(
+          (store) => !store.embed_in_wallet || store.url.startsWith('https://'),
+          {
+            path: ['url'],
+            message: 'Use an HTTPS URL to embed this store.',
+          }
+        )
     )
     .max(32),
 })

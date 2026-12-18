@@ -31,6 +31,13 @@ func TestSettingsValidation(t *testing.T) {
 	assert.Equal(t, "Main shop", normalized.Stores[0].Name)
 	assert.Equal(t, "Instructions", normalized.Stores[0].Description)
 	assert.Equal(t, "https://shop.example/codes?lang=zh", normalized.Stores[0].URL)
+	link := base
+	link.URL = "http://shop.example"
+	_, err = normalizeSettings(Settings{Stores: []Store{link}})
+	require.NoError(t, err)
+	link.EmbedInWallet = true
+	_, err = normalizeSettings(Settings{Stores: []Store{link}})
+	assert.ErrorIs(t, err, errInvalid)
 	for _, address := range []string{"", "javascript:alert(1)", "ftp://shop.example", "//shop.example", "https://@shop.example", "https://user:secret@shop.example", "https://shop.example/a b", "https://shop.example\\evil", "https://", "https://shop.example:" + strings.Repeat("a", 5)} {
 		t.Run(address, func(t *testing.T) {
 			store := base
@@ -91,7 +98,7 @@ func TestSettingsPersistenceAcrossDatabases(t *testing.T) {
 			assert.Empty(t, fresh.Stores)
 			require.NoError(t, db.Create(&model.Option{Key: "ExistingRechargeSetting", Value: "preserved"}).Error)
 			saved, err := saveSettings(db, Settings{Enabled: true, Stores: []Store{
-				{ID: "second", Name: "Second shop", URL: "https://second.example", Description: "人民币兑换码", Enabled: true},
+				{ID: "second", Name: "Second shop", URL: "https://second.example", Description: "人民币兑换码", Enabled: true, EmbedInWallet: true},
 				{ID: "hidden", Name: "Hidden shop", URL: "https://hidden.example", Enabled: false},
 				{ID: "first", Name: "First shop", URL: "https://first.example", Enabled: true},
 			}})
@@ -102,7 +109,7 @@ func TestSettingsPersistenceAcrossDatabases(t *testing.T) {
 			public, err := PublicStores(db, true)
 			require.NoError(t, err)
 			assert.Equal(t, []PublicStore{
-				{ID: "second", Name: "Second shop", URL: "https://second.example", Description: "人民币兑换码"},
+				{ID: "second", Name: "Second shop", URL: "https://second.example", Description: "人民币兑换码", EmbedInWallet: true},
 				{ID: "first", Name: "First shop", URL: "https://first.example"},
 			}, public)
 			public, err = PublicStores(db, false)
@@ -196,6 +203,12 @@ func TestAdminPermissionsOriginValidationAndRevision(t *testing.T) {
 	loaded, _, err := readSettings(db)
 	require.NoError(t, err)
 	assert.True(t, loaded.Enabled)
-	assert.Len(t, loaded.Stores, 1)
+	require.Len(t, loaded.Stores, 1)
+	assert.False(t, loaded.Stores[0].EmbedInWallet)
+	loaded.Stores[0].EmbedInWallet = true
+	body, err := common.Marshal(loaded)
+	require.NoError(t, err)
+	assert.Contains(t, request("PUT", root, "http://shop.example", string(body)).Body.String(), `"embed_in_wallet":true`)
+	assert.Contains(t, request("GET", root, "", "").Body.String(), `"embed_in_wallet":true`)
 	assert.Error(t, model.UpdateOption(OptionKey, `{}`), "generic settings cannot bypass validation or revision checks")
 }

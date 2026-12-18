@@ -23,6 +23,7 @@ import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import {
   FormControl,
+  FormDescription,
   FormField,
   FormItem,
   FormLabel,
@@ -129,6 +130,29 @@ export function StoreEditor(props: {
           )}
         />
       </div>
+      <FormField
+        control={form.control}
+        name={`stores.${props.index}.embed_in_wallet`}
+        render={({ field }) => (
+          <FormItem>
+            <div className='flex items-center gap-3'>
+              <FormLabel>{t('Embed this store in the wallet')}</FormLabel>
+              <FormControl>
+                <Switch
+                  checked={field.value ?? false}
+                  onCheckedChange={field.onChange}
+                />
+              </FormControl>
+            </div>
+            <FormDescription>
+              {t(
+                'Buy now opens the store in the wallet. Customers can also open a new tab if payment requires it.'
+              )}
+            </FormDescription>
+            <FormMessage />
+          </FormItem>
+        )}
+      />
       <FormField
         control={form.control}
         name={`stores.${props.index}.description`}

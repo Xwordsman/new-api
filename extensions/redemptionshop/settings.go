@@ -30,18 +30,20 @@ type Settings struct {
 
 // Array order is the wallet display order, including disabled entries.
 type Store struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	URL         string `json:"url"`
-	Description string `json:"description"`
-	Enabled     bool   `json:"enabled"`
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	URL           string `json:"url"`
+	Description   string `json:"description"`
+	Enabled       bool   `json:"enabled"`
+	EmbedInWallet bool   `json:"embed_in_wallet,omitempty"`
 }
 
 type PublicStore struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	URL         string `json:"url"`
-	Description string `json:"description"`
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	URL           string `json:"url"`
+	Description   string `json:"description"`
+	EmbedInWallet bool   `json:"embed_in_wallet,omitempty"`
 }
 
 func normalizeSettings(s Settings) (Settings, error) {
@@ -67,6 +69,9 @@ func normalizeSettings(s Settings) (Settings, error) {
 		}
 		u, err := url.Parse(store.URL)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.Opaque != "" || strings.ContainsAny(store.URL, "\\\r\n\t ") {
+			return s, errInvalid
+		}
+		if store.EmbedInWallet && u.Scheme != "https" {
 			return s, errInvalid
 		}
 		seen[store.ID] = true
@@ -145,7 +150,10 @@ func PublicStores(db *gorm.DB, redemptionEnabled bool) ([]PublicStore, error) {
 	}
 	for _, store := range s.Stores {
 		if store.Enabled {
-			stores = append(stores, PublicStore{ID: store.ID, Name: store.Name, URL: store.URL, Description: store.Description})
+			stores = append(stores, PublicStore{
+				ID: store.ID, Name: store.Name, URL: store.URL,
+				Description: store.Description, EmbedInWallet: store.EmbedInWallet,
+			})
 		}
 	}
 	return stores, nil

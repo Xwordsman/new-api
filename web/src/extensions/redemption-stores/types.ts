@@ -21,6 +21,7 @@ export type RedemptionStore = {
   name: string
   url: string
   description: string
+  embed_in_wallet?: boolean
 }
 
 export type RedemptionStoreSettings = {

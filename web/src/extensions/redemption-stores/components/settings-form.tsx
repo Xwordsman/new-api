@@ -21,7 +21,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Plus, Store } from 'lucide-react'
 import { nanoid } from 'nanoid'
 import { useState } from 'react'
-import { useFieldArray, useForm } from 'react-hook-form'
+import { useFieldArray, useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -60,7 +60,7 @@ export function StoreSettingsForm(props: {
     defaultValues: props.settings,
   })
   const stores = useFieldArray({ control: form.control, name: 'stores' })
-  const revision = form.watch('revision')
+  const revision = useWatch({ control: form.control, name: 'revision' })
   const save = useMutation({
     mutationFn: saveSettings,
     onError: (error) => {
@@ -119,7 +119,7 @@ export function StoreSettingsForm(props: {
             />
             <p className='text-muted-foreground text-sm'>
               {t(
-                'Users buy codes in an external store, then return to the wallet to redeem. Online payment gateways are optional.'
+                'Users buy codes from a third-party store and redeem them in the wallet. Online payment gateways are optional.'
               )}
             </p>
             <Alert>
