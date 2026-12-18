@@ -121,6 +121,50 @@ const allFeaturesEnabled = {
 }
 
 describe('extension sidebar visibility', () => {
+  it('applies the benchmark restriction to both navigation and sidebar preferences', async () => {
+    const { client, result } = sidebarFor(
+      undefined,
+      { console: { benchmark: true } },
+      true,
+      {
+        ...allFeaturesEnabled,
+        benchmark_admin_only: true,
+      }
+    )
+    render(
+      <QueryClientProvider client={client}>
+        <SidebarModulesCard />
+      </QueryClientProvider>
+    )
+    const titles = () =>
+      result.current.flatMap((group) => group.items).map((item) => item.title)
+    const preference = () =>
+      screen.queryByRole('switch', { name: 'Model benchmark' })
+    expect(titles()).not.toContain('Model benchmark')
+    expect(preference()).toBeNull()
+    expect(titles()).toContain('Channel monitor')
+    for (const role of [ROLE.ADMIN, ROLE.SUPER_ADMIN]) {
+      act(() =>
+        useAuthStore.getState().auth.setUser({ id: 1, username: 'alice', role })
+      )
+      expect(titles()).toContain('Model benchmark')
+      expect(preference()).toBeVisible()
+    }
+    act(() =>
+      useAuthStore
+        .getState()
+        .auth.setUser({ id: 1, username: 'alice', role: ROLE.USER })
+    )
+    expect(titles()).not.toContain('Model benchmark')
+    await act(async () => {
+      client.setQueryData(['status'], {
+        extension_features: allFeaturesEnabled,
+      })
+    })
+    await waitFor(() => expect(titles()).toContain('Model benchmark'))
+    expect(preference()).toBeVisible()
+  })
+
   it.each([
     { saved: {}, drawEnabled: true },
     {

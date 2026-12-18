@@ -53,10 +53,7 @@ export function RegenerateResult(props: {
   const sourceExists =
     !props.run.versions ||
     props.run.versions.some((version) => version.id === sourceRunID)
-  if (
-    props.run.origin ||
-    (role < ROLE.ADMIN && !props.run.manual && !sourceRunID)
-  ) {
+  if (role < ROLE.ADMIN && !props.run.manual && !sourceRunID) {
     return null
   }
   return (

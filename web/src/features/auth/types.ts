@@ -95,6 +95,7 @@ export interface ExtensionFeatures {
   documentation?: boolean
   channel_monitor?: boolean
   benchmark?: boolean
+  benchmark_admin_only?: boolean
   referrals?: boolean
   leaderboard?: boolean
 }

@@ -11,6 +11,7 @@ import (
 	checkinpolicy "github.com/QuantumNous/new-api/extensions/checkin/policy"
 	"github.com/QuantumNous/new-api/extensions/invitation"
 	luckypolicy "github.com/QuantumNous/new-api/extensions/luckydraw/policy"
+	oauthpolicy "github.com/QuantumNous/new-api/extensions/oauthreward/policy"
 	"github.com/QuantumNous/new-api/extensions/referral/ledger"
 	"github.com/QuantumNous/new-api/extensions/registrationrisk/guard"
 	"github.com/QuantumNous/new-api/model"
@@ -91,7 +92,7 @@ func TestGetStatusExtensionFeaturesFromPersistedSettings(t *testing.T) {
 			}
 			require.NoError(t, database.Raw(query).Scan(&version).Error)
 			t.Logf("database version: %s", version)
-			require.NoError(t, database.AutoMigrate(&model.Option{}, &ledger.Settings{}, &invitation.Settings{}, &guard.Secret{}, &checkinpolicy.Settings{}, &luckypolicy.Settings{}))
+			require.NoError(t, database.AutoMigrate(&model.Option{}, &ledger.Settings{}, &invitation.Settings{}, &guard.Secret{}, &checkinpolicy.Settings{}, &luckypolicy.Settings{}, &model.CustomOAuthProvider{}, &oauthpolicy.Setting{}))
 
 			// All fixture writes roll back; the DSNs point to dedicated test databases.
 			tx := database.Begin()
@@ -125,6 +126,11 @@ func TestGetStatusExtensionFeaturesFromPersistedSettings(t *testing.T) {
 					"channel_monitor": enabled, "benchmark": enabled, "referrals": enabled, "checkin": enabled, "lucky_draw": false, "studio": false, "leaderboard": enabled, "documentation": enabled,
 				}, extensionStatusResponse(t))
 			}
+
+			require.NoError(t, tx.Model(&model.Option{}).Where(clause.Eq{Column: "key", Value: "BenchmarkExtensionSettings"}).Update("value", `{"enabled":true,"admin_only":true}`).Error)
+			features := extensionStatusResponse(t)
+			assert.True(t, features["benchmark"])
+			assert.True(t, features["benchmark_admin_only"])
 
 			// An unreadable setting hides only its own entry; other status remains usable.
 			require.NoError(t, tx.Model(&model.Option{}).Where(clause.Eq{Column: "key", Value: "BenchmarkExtensionSettings"}).Update("value", `{"enabled":`).Error)

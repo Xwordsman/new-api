@@ -34,11 +34,10 @@ import { Switch } from '@/components/ui/switch'
 import type { ExtensionFeatures } from '@/features/auth/types'
 import {
   getSidebarExtensionLabels,
-  parseSidebarModulesAdmin,
   parseSidebarPreferences,
   type SidebarModulesAdminConfig as SidebarModulesConfig,
 } from '@/features/system-settings/maintenance/config'
-import { useStatus } from '@/hooks/use-status'
+import { useSidebarSettings } from '@/hooks/use-sidebar-config'
 import { api } from '@/lib/api'
 import { handleServerError } from '@/lib/handle-server-error'
 import { useAuthStore } from '@/stores/auth-store'
@@ -61,7 +60,7 @@ export function SidebarModulesCard({
   initialConfig?: string
 }) {
   const { t } = useTranslation()
-  const { status } = useStatus()
+  const { adminConfig, features, hasStatus } = useSidebarSettings()
   const [loading, setLoading] = useState(false)
   const [config, setConfig] = useState<SidebarModulesConfig>(
     () => parseSidebarPreferences(initialConfig) ?? {}
@@ -166,10 +165,7 @@ export function SidebarModulesCard({
     },
   ]
 
-  const adminConfig = parseSidebarModulesAdmin(
-    status?.SidebarModulesAdmin as string | null | undefined
-  )
-  const visibleSectionDefs = status
+  const visibleSectionDefs = hasStatus
     ? sectionDefs.flatMap((section) => {
         const adminSection = adminConfig[section.key]
         if (!adminSection?.enabled) return []
@@ -177,8 +173,7 @@ export function SidebarModulesCard({
         const modules = section.modules.filter(
           (module) =>
             adminSection[module.key] === true &&
-            (!module.feature ||
-              status.extension_features?.[module.feature] === true)
+            (!module.feature || features?.[module.feature] === true)
         )
         return modules.length ? [{ ...section, modules }] : []
       })
@@ -240,7 +235,7 @@ export function SidebarModulesCard({
     toast.success(t('Reset to default configuration'))
   }
 
-  if (!status) return null
+  if (!hasStatus) return null
 
   return (
     <Card

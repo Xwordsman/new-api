@@ -16,10 +16,23 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { createFileRoute } from '@tanstack/react-router'
+import { createFileRoute, redirect } from '@tanstack/react-router'
 
 import { BenchmarkPage } from '@/extensions/benchmark'
+import type { SystemStatus } from '@/features/auth/types'
+import { isBenchmarkRestricted } from '@/hooks/use-sidebar-config'
+import { statusQueryOptions } from '@/lib/status-query'
+import { useAuthStore } from '@/stores/auth-store'
 
 export const Route = createFileRoute('/_authenticated/benchmark/')({
+  beforeLoad: async ({ context }) => {
+    const status = (await context.queryClient.fetchQuery(
+      statusQueryOptions
+    )) as SystemStatus | null
+    const { auth } = useAuthStore.getState()
+    if (isBenchmarkRestricted(status?.extension_features, auth.user?.role)) {
+      throw redirect({ to: '/403' })
+    }
+  },
   component: BenchmarkPage,
 })

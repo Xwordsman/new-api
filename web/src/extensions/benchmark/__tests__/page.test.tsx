@@ -19,6 +19,13 @@ For commercial licensing, please contact support@quantumnous.com
 import { readFileSync } from 'node:fs'
 
 import { QueryClientProvider, type QueryClient } from '@tanstack/react-query'
+import {
+  createMemoryHistory,
+  createRootRouteWithContext,
+  createRoute,
+  createRouter,
+  RouterProvider,
+} from '@tanstack/react-router'
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import i18next, { type i18n } from 'i18next'
@@ -32,6 +39,8 @@ import { api } from '@/lib/api'
 import { formatTimestamp } from '@/lib/format'
 import { createAppQueryClient } from '@/lib/query-client'
 import { ROLE } from '@/lib/roles'
+import { STATUS_QUERY_KEY } from '@/lib/status-query'
+import { Route as BenchmarkRoute } from '@/routes/_authenticated/benchmark/index'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { groupStatus } from '../hooks/use-run-statuses'
@@ -177,96 +186,64 @@ function renderPage(data = snapshot, translations: i18n = i18next) {
   return get
 }
 
-it('shows upstream authorization failures instead of a normal status from previously passed results', async () => {
-  renderPage({
-    ...snapshot,
-    groups: [
-      {
-        ...group,
-        mode: 'upstream',
-        last_sync_at: 1800000000,
-        sync_error: 'upstream_unauthorized',
-        runs: [{ ...run, status: 'passed' }],
-      },
-    ],
-  })
-  expect(
-    await screen.findByText('Upstream authorization required')
-  ).toBeVisible()
-  expect(screen.getByText('Sync upstream results')).toBeVisible()
-  const card = screen
-    .getByRole('button', { name: 'gpt-public' })
-    .closest('[data-slot="accordion-item"]') as HTMLElement
-  expect(within(card).queryByText('Checks normal')).not.toBeInTheDocument()
-})
+it.each([true, false])(
+  'blocks direct links for members with cached admin-only flag %s',
+  async (restricted) => {
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 2, username: 'member', role: ROLE.USER })
+    const queryClient = createAppQueryClient()
+    clients.push(queryClient)
+    queryClient.setQueryData(STATUS_QUERY_KEY, {
+      extension_features: { benchmark: true, benchmark_admin_only: restricted },
+    })
+    const get = vi
+      .spyOn(api, 'get')
+      .mockRejectedValue({ response: { status: 403 } })
+    const root = createRootRouteWithContext<{ queryClient: QueryClient }>()()
+    const page = createRoute({
+      getParentRoute: () => root,
+      path: '/benchmark',
+      beforeLoad: BenchmarkRoute.options.beforeLoad as (args: {
+        context: { queryClient: QueryClient }
+      }) => Promise<void>,
+      component: BenchmarkPage,
+    })
+    const forbidden = createRoute({
+      getParentRoute: () => root,
+      path: '/403',
+      component: () => <div>Forbidden</div>,
+    })
+    const router = createRouter({
+      context: { queryClient },
+      routeTree: root.addChildren([page, forbidden]),
+      history: createMemoryHistory({ initialEntries: ['/benchmark'] }),
+    })
+    render(
+      <QueryClientProvider client={queryClient}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>
+    )
+    expect(await screen.findByText('Forbidden')).toBeVisible()
+    if (restricted) {
+      expect(get).not.toHaveBeenCalled()
+    } else {
+      expect(get).toHaveBeenCalledWith('/api/extensions/benchmark/snapshot')
+      expect(queryClient.getQueryState(STATUS_QUERY_KEY)?.isInvalidated).toBe(
+        true
+      )
+    }
+  }
+)
 
-it('marks stale upstream results without presenting them as healthy checks', async () => {
-  renderPage({
-    ...snapshot,
-    groups: [
-      {
-        ...group,
-        mode: 'upstream',
-        last_sync_at: 1799900000,
-        sync_stale: true,
-        runs: [{ ...run, status: 'passed' }],
-      },
-    ],
-  })
-  expect(await screen.findByText('Upstream results out of date')).toBeVisible()
-  const card = screen
-    .getByRole('button', { name: 'gpt-public' })
-    .closest('[data-slot="accordion-item"]') as HTMLElement
-  expect(within(card).queryByText('Checks normal')).not.toBeInTheDocument()
-})
-
-it('identifies imported model results and hides paid regeneration and local grading for administrators', async () => {
-  useAuthStore
-    .getState()
-    .auth.setUser({ id: 1, username: 'admin', role: ROLE.ADMIN })
+it('shows the local schedule and grading without a source selector or badge', async () => {
   const user = userEvent.setup()
-  const imported: BenchmarkRun = {
-    ...run,
-    origin: 'apizn',
-    status: 'passed',
-    expected: '',
-    upstream_group: 'Exact upstream group',
-    upstream_url: 'https://ai.apizn.com/pelican/11419',
-    synced_at: 1800000000,
-  }
-  const data = {
-    ...snapshot,
-    groups: [
-      {
-        ...group,
-        mode: 'upstream' as const,
-        runs: [imported],
-        last_sync_at: 1800000000,
-      },
-    ],
-  }
-  const get = renderPage(data)
-  get.mockImplementation(async (url) => {
-    if (url.endsWith('/snapshot')) return { data: { success: true, data } }
-    if (url.endsWith('/runs/21')) {
-      return { data: { success: true, data: imported } }
-    }
-    return {
-      data: {
-        success: true,
-        data: { items: [], total: 0, page: 1, page_size: 15 },
-      },
-    }
-  })
+  renderPage({ ...snapshot, groups: [group] })
   await user.click(await screen.findByRole('button', { name: 'gpt-public' }))
-  expect(
-    await screen.findByRole('link', { name: 'View upstream result' })
-  ).toHaveAttribute('href', 'https://ai.apizn.com/pelican/11419')
-  expect(screen.getByText('Upstream verdict')).toBeVisible()
-  expect(
-    screen.queryByRole('button', { name: 'Regenerate result' })
-  ).not.toBeInTheDocument()
-  expect(screen.queryByText(/Passing rule:/)).not.toBeInTheDocument()
+  expect(await screen.findByText('Expected answer')).toBeVisible()
+  expect(screen.getByText(/^Next check \d{2}:\d{2}$/)).toBeVisible()
+  expect(screen.queryByText('Local checks')).not.toBeInTheDocument()
+  expect(screen.queryByText('Sync upstream results')).not.toBeInTheDocument()
 })
 
 it('translates Chinese benchmark labels and statuses and updates them when the language changes', async () => {
@@ -1002,8 +979,8 @@ it('queues an administrator regeneration once, opens the new record and preserve
     within(dialog).queryByRole('button', { name: 'Review visual quality' })
   ).not.toBeInTheDocument()
   expect(
-    clients[0].getQueryData<Snapshot>(['benchmark', 'snapshot'])?.groups[0]
-      .next_at
+    clients[0].getQueryData<Snapshot>(['benchmark', 'snapshot', ROLE.ADMIN])
+      ?.groups[0].next_at
   ).toBe(group.next_at)
   await user.click(
     within(dialog).getByRole('button', { name: 'View original result' })

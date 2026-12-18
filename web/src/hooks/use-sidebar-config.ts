@@ -26,6 +26,7 @@ import {
   type SidebarModulesAdminConfig,
 } from '@/features/system-settings/maintenance/config'
 import { useStatus } from '@/hooks/use-status'
+import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 // User-layer config is shape-identical to admin, but may be null
@@ -186,10 +187,27 @@ function filterNavItems(
     .filter((item) => isNavItemVisible(item, adminConfig, userConfig, features))
 }
 
-function useSidebarSettings() {
+export function isBenchmarkRestricted(
+  features: ExtensionFeatures | undefined,
+  role?: number
+) {
+  return (
+    features?.benchmark_admin_only === true && (role ?? ROLE.GUEST) < ROLE.ADMIN
+  )
+}
+
+export function useSidebarSettings() {
   const { status } = useStatus()
   const { auth } = useAuthStore()
-  const features = status?.extension_features
+  const extensionFeatures = status?.extension_features
+  const role = auth.user?.role
+  const features = useMemo(
+    () =>
+      isBenchmarkRestricted(extensionFeatures, role)
+        ? { ...extensionFeatures, benchmark: false }
+        : extensionFeatures,
+    [extensionFeatures, role]
+  )
 
   const adminConfig = useMemo(
     () =>
@@ -211,7 +229,7 @@ function useSidebarSettings() {
     return parseSidebarPreferences(auth?.user?.sidebar_modules)
   }, [auth?.user?.permissions?.sidebar_settings, auth?.user?.sidebar_modules])
 
-  return { adminConfig, userConfig, features }
+  return { adminConfig, userConfig, features, hasStatus: !!status }
 }
 
 export function useAccountSettingsNavigation() {

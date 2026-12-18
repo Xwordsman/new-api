@@ -27,9 +27,6 @@ type GroupSettings struct {
 	IntervalMinutes int    `json:"interval_minutes"`
 	CandyEnabled    bool   `json:"candy_enabled"`
 	SVGEnabled      bool   `json:"svg_enabled"`
-	Mode            string `json:"mode,omitempty"`
-	UpstreamChannel int    `json:"upstream_channel,omitempty"`
-	UpstreamGroup   string `json:"upstream_group,omitempty"`
 }
 
 type SVGPrompt struct {
@@ -41,6 +38,7 @@ type SVGPrompt struct {
 type Settings struct {
 	Revision        int64           `json:"revision"`
 	Enabled         bool            `json:"enabled"`
+	AdminOnly       bool            `json:"admin_only"`
 	IntervalMinutes int             `json:"interval_minutes"`
 	HistoryHours    int             `json:"history_hours"`
 	TimeoutSeconds  int             `json:"timeout_seconds"`
@@ -63,10 +61,10 @@ func defaultSettings() Settings {
 	}
 }
 
-// Enabled reports the user-facing feature switch without running any checks.
-func Enabled(db *gorm.DB) (bool, error) {
+// Visibility exposes only the navigation flags for the shared site status.
+func Visibility(db *gorm.DB) (enabled, adminOnly bool, err error) {
 	settings, _, err := getSettings(db)
-	return settings.Enabled, err
+	return settings.Enabled, settings.AdminOnly, err
 }
 
 func getSettings(db *gorm.DB) (Settings, string, error) {
@@ -103,18 +101,6 @@ func saveSettings(db *gorm.DB, settings Settings) (Settings, error) {
 	for i := range settings.Groups {
 		g := &settings.Groups[i]
 		g.Model = strings.TrimSpace(g.Model)
-		g.UpstreamGroup = strings.TrimSpace(g.UpstreamGroup)
-		if g.Mode != "" && g.Mode != "local" && g.Mode != "upstream" {
-			return settings, errInvalid
-		}
-		if g.Mode == "upstream" {
-			if g.UpstreamChannel <= 0 || g.UpstreamGroup == "" || utf8.RuneCountInString(g.UpstreamGroup) > 191 {
-				return settings, errInvalid
-			}
-			if _, err := syncChannel(db, *g); err != nil {
-				return settings, errInvalid
-			}
-		}
 		if g.Group == "" || utf8.RuneCountInString(g.Group) > 191 || g.Group == "auto" || seen[g.Group] || !ratio_setting.ContainsGroupRatio(g.Group) ||
 			g.Model == "" || utf8.RuneCountInString(g.Model) > 200 || g.IntervalMinutes < 0 || g.IntervalMinutes > 10080 || (g.IntervalMinutes > 0 && g.IntervalMinutes < 5) ||
 			(g.Enabled && !g.CandyEnabled && !g.SVGEnabled) {
@@ -135,7 +121,7 @@ func saveSettings(db *gorm.DB, settings Settings) (Settings, error) {
 		}
 	}
 	for _, g := range settings.Groups {
-		if g.Mode != "upstream" && g.Enabled && g.SVGEnabled && activePrompts == 0 {
+		if g.Enabled && g.SVGEnabled && activePrompts == 0 {
 			return settings, errInvalid
 		}
 	}

@@ -27,7 +27,7 @@ func historyScope(c *gin.Context) (*gorm.DB, error) {
 	for _, g := range visibleGroups(s, c.GetString("user_group")) {
 		groups = append(groups, g.Group)
 	}
-	return db.Model(&Run{}).Where("group_name IN ?", groups), nil
+	return localRuns(db).Model(&Run{}).Where("group_name IN ?", groups), nil
 }
 
 func reviewRun(c *gin.Context) {
@@ -73,7 +73,7 @@ func reviewRun(c *gin.Context) {
 	now := time.Now().Unix()
 	reviewedAt := max(now, run.ReviewedAt+1)
 	err = model.DB.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
-		updated := tx.Model(&Run{}).Where("id = ? AND status = ? AND COALESCE(reviewed_at, 0) = ?", run.ID, "passed", request.ReviewedAt).Updates(map[string]any{
+		updated := localRuns(tx).Model(&Run{}).Where("id = ? AND status = ? AND COALESCE(reviewed_at, 0) = ?", run.ID, "passed", request.ReviewedAt).Updates(map[string]any{
 			"quality": request.Quality, "quality_reason": request.Reason, "reviewed_by": c.GetInt("id"), "reviewed_at": reviewedAt,
 		})
 		if updated.Error != nil {
@@ -92,7 +92,7 @@ func deleteHistory(db *gorm.DB, ids []int64, actor int) (int64, error) {
 	var deleted int64
 	err := db.Transaction(func(tx *gorm.DB) error {
 		var runs []Run
-		if err := tx.Model(&Run{}).Select("id", "root_run_id", "group_name", "quality").Where("id IN ? AND status <> ?", ids, "running").Find(&runs).Error; err != nil {
+		if err := localRuns(tx).Model(&Run{}).Select("id", "root_run_id", "group_name", "quality").Where("id IN ? AND status <> ?", ids, "running").Find(&runs).Error; err != nil {
 			return err
 		}
 		if len(runs) != len(ids) {
@@ -105,7 +105,7 @@ func deleteHistory(db *gorm.DB, ids []int64, actor int) (int64, error) {
 		if err := tx.Model(&HistoryAudit{}).CreateInBatches(&audits, 100).Error; err != nil {
 			return err
 		}
-		result := tx.Model(&Run{}).Where("id IN ? AND status <> ?", ids, "running").Delete(&Run{})
+		result := localRuns(tx).Model(&Run{}).Where("id IN ? AND status <> ?", ids, "running").Delete(&Run{})
 		deleted = result.RowsAffected
 		if result.Error != nil {
 			return result.Error
@@ -145,7 +145,7 @@ func deleteRun(c *gin.Context) {
 		return
 	}
 	var next Run
-	err = model.DB.WithContext(c.Request.Context()).Select("id").Where("group_name = ? AND (id = ? OR root_run_id = ?)", run.GroupName, run.seriesID(), run.seriesID()).Order("id DESC").Limit(1).Find(&next).Error
+	err = localRuns(model.DB.WithContext(c.Request.Context())).Select("id").Where("group_name = ? AND (id = ? OR root_run_id = ?)", run.GroupName, run.seriesID(), run.seriesID()).Order("id DESC").Limit(1).Find(&next).Error
 	respond(c, gin.H{"deleted_count": deleted, "next_run_id": next.ID}, err)
 }
 

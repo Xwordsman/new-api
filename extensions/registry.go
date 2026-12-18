@@ -118,14 +118,24 @@ func RegisterRoutes(apiRouter *gin.RouterGroup) {
 // Unavailable settings hide their own entry without hiding healthy features or
 // preventing the rest of the public site configuration from loading.
 func FeatureStatus(db *gorm.DB) (map[string]bool, error) {
-	features := map[string]bool{}
+	features := map[string]bool{"benchmark": false}
 	var errs []error
+	if db != nil {
+		enabled, adminOnly, err := benchmark.Visibility(db)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("benchmark: %w", err))
+		} else {
+			features["benchmark"] = enabled
+			if adminOnly {
+				features["benchmark_admin_only"] = true
+			}
+		}
+	}
 	for _, feature := range []struct {
 		key     string
 		enabled func(*gorm.DB) (bool, error)
 	}{
 		{"channel_monitor", channelmonitor.Enabled},
-		{"benchmark", benchmark.Enabled},
 		{"referrals", referral.Enabled},
 		{"checkin", checkin.Enabled},
 		{"lucky_draw", luckydraw.Enabled},

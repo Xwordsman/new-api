@@ -16,7 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { Navigate } from '@tanstack/react-router'
 import {
   Candy,
   Clock3,
@@ -43,6 +44,8 @@ import { Switch } from '@/components/ui/switch'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 import { ROLE } from '@/lib/roles'
+import { getServerErrorStatus } from '@/lib/server-error-message'
+import { STATUS_QUERY_KEY } from '@/lib/status-query'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -67,8 +70,9 @@ export function BenchmarkPage() {
   const [detail, setDetail] = useState<number | null>(null)
   const [now, setNow] = useState(() => Math.floor(Date.now() / 1000))
   const statuses = useRunStatuses()
+  const queryClient = useQueryClient()
   const query = useQuery({
-    queryKey: ['benchmark', 'snapshot'],
+    queryKey: ['benchmark', 'snapshot', role],
     queryFn: getBenchmarkSnapshot,
     refetchInterval: automatic ? 15000 : false,
   })
@@ -79,6 +83,16 @@ export function BenchmarkPage() {
     )
     return () => window.clearInterval(timer)
   }, [])
+  const forbidden = getServerErrorStatus(query.error) === 403
+  useEffect(() => {
+    // The administrator may have restricted access since this tab loaded.
+    if (forbidden) {
+      void queryClient.invalidateQueries({ queryKey: STATUS_QUERY_KEY })
+    }
+  }, [forbidden, queryClient])
+  if (forbidden) {
+    return <Navigate to='/403' replace />
+  }
   const data = query.data
   const groups = data?.groups ?? []
   const nextAt = Math.min(

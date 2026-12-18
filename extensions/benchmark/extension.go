@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -54,7 +53,7 @@ func regenerateRun(c *gin.Context) {
 		groups = append(groups, g.Group)
 	}
 	var source Run
-	if err = db.Where("id = ? AND group_name IN ?", id, groups).Take(&source).Error; errors.Is(err, gorm.ErrRecordNotFound) {
+	if err = localRuns(db).Where("id = ? AND group_name IN ?", id, groups).Take(&source).Error; errors.Is(err, gorm.ErrRecordNotFound) {
 		c.Status(http.StatusNotFound)
 		return
 	}
@@ -150,26 +149,7 @@ func adminSettings(c *gin.Context) {
 		groups = append(groups, availableGroup{Group: group, Models: models})
 	}
 	slices.SortFunc(groups, func(a, b availableGroup) int { return strings.Compare(a.Group, b.Group) })
-	type syncOption struct {
-		ID              int      `json:"id"`
-		Name            string   `json:"name"`
-		Groups          []string `json:"groups"`
-		TokenName       string   `json:"token_name"`
-		TokenConfigured bool     `json:"token_configured"`
-	}
-	channels := []model.Channel{}
-	if err := db.Select("id", "name", "base_url", "group").Where("status = ?", common.ChannelStatusEnabled).Order("id").Find(&channels).Error; err != nil {
-		respond(c, nil, err)
-		return
-	}
-	upstreams := []syncOption{}
-	for _, channel := range channels {
-		if supportsSync(channel) {
-			name := syncTokenName(channel.Id)
-			upstreams = append(upstreams, syncOption{channel.Id, channel.Name, strings.Split(channel.Group, ","), name, strings.TrimSpace(os.Getenv(name)) != ""})
-		}
-	}
-	respond(c, gin.H{"settings": s, "available_groups": groups, "upstream_channels": upstreams}, nil)
+	respond(c, gin.H{"settings": s, "available_groups": groups}, nil)
 }
 
 func updateSettings(c *gin.Context) {
@@ -195,10 +175,6 @@ type totals struct {
 
 type publicGroup struct {
 	GroupSettings
-	LastSyncAt      int64        `json:"last_sync_at,omitempty"`
-	SyncError       string       `json:"sync_error,omitempty"`
-	UpstreamAt      int64        `json:"upstream_at,omitempty"`
-	SyncStale       bool         `json:"sync_stale,omitempty"`
 	IntervalSeconds int64        `json:"interval_seconds"`
 	NextAt          int64        `json:"next_at"`
 	Runs            []RunSummary `json:"runs"`
@@ -224,11 +200,23 @@ func visibleGroups(s Settings, userGroup string) []GroupSettings {
 	return groups
 }
 
-func getSnapshot(c *gin.Context) {
-	db := model.DB.WithContext(c.Request.Context())
+func viewerSettings(c *gin.Context, db *gorm.DB) (Settings, bool) {
 	s, _, err := getSettings(db)
 	if err != nil {
 		respond(c, nil, err)
+		return Settings{}, false
+	}
+	if s.AdminOnly && c.GetInt("role") < common.RoleAdminUser {
+		c.AbortWithStatus(http.StatusForbidden)
+		return Settings{}, false
+	}
+	return s, true
+}
+
+func getSnapshot(c *gin.Context) {
+	db := model.DB.WithContext(c.Request.Context())
+	s, ok := viewerSettings(c, db)
+	if !ok {
 		return
 	}
 	now := time.Now().Unix()
@@ -240,21 +228,13 @@ func buildSnapshot(db *gorm.DB, s Settings, userGroup string, now int64) (snapsh
 	data := snapshot{Enabled: s.Enabled, UpdatedAt: now, RefreshSeconds: 15, HistoryHours: s.HistoryHours, Groups: []publicGroup{}}
 	for _, config := range visibleGroups(s, userGroup) {
 		g := publicGroup{GroupSettings: config, IntervalSeconds: config.interval(s), Runs: []RunSummary{}}
-		// Channel identifiers are management configuration, not public metadata.
-		g.UpstreamChannel = 0
 		var latest GroupState
 		err := db.Where("group_name = ?", config.Group).Take(&latest).Error
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return data, err
 		}
 		if s.Enabled && config.Enabled {
-			g.NextAt = nextGroupAt(config, s, latest, now)
-		}
-		if config.Mode == "upstream" {
-			if latest.SyncSource == syncSource(config) {
-				g.LastSyncAt, g.SyncError, g.UpstreamAt = latest.LastSyncAt, latest.SyncError, latest.UpstreamAt
-			}
-			g.SyncStale = g.LastSyncAt == 0 || now-g.LastSyncAt > max(2*g.IntervalSeconds, 3600) || g.UpstreamAt == 0 || now-g.UpstreamAt > max(2*g.IntervalSeconds, 3600)
+			g.NextAt = nextAutomaticAt(latest.LastAutoAt, g.IntervalSeconds, now)
 		}
 		var runs []Run
 		err = db.Scopes(currentRuns(config)).Select(summaryColumns).Where("created_at >= ? AND (manual = ? OR manual IS NULL)", now-int64(s.HistoryHours)*3600, false).Order("created_at DESC, id DESC").Limit(600 * s.HistoryHours / 24).Find(&runs).Error
@@ -312,11 +292,7 @@ func buildSnapshot(db *gorm.DB, s Settings, userGroup string, now int64) (snapsh
 
 func currentRuns(g GroupSettings) func(*gorm.DB) *gorm.DB {
 	return func(db *gorm.DB) *gorm.DB {
-		db = db.Where("group_name = ?", g.Group)
-		if g.Mode == "upstream" {
-			return db.Where("origin = ? AND upstream_group = ? AND model = ?", "apizn", g.UpstreamGroup, g.Model)
-		}
-		return db.Where("(origin = '' OR origin IS NULL) AND (model = ? OR model = '' OR model IS NULL)", g.Model)
+		return localRuns(db).Where("group_name = ? AND (model = ? OR model = '' OR model IS NULL)", g.Group, g.Model)
 	}
 }
 
@@ -327,9 +303,8 @@ func getRun(c *gin.Context) {
 		return
 	}
 	db := model.DB.WithContext(c.Request.Context())
-	s, _, err := getSettings(db)
-	if err != nil {
-		respond(c, nil, err)
+	s, ok := viewerSettings(c, db)
+	if !ok {
 		return
 	}
 	groups := []string{}
@@ -337,7 +312,7 @@ func getRun(c *gin.Context) {
 		groups = append(groups, g.Group)
 	}
 	var run Run
-	err = db.Where("id = ? AND group_name IN ?", id, groups).Take(&run).Error
+	err = localRuns(db).Where("id = ? AND group_name IN ?", id, groups).Take(&run).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		c.Status(http.StatusNotFound)
 		return
@@ -347,14 +322,14 @@ func getRun(c *gin.Context) {
 		return
 	}
 	var versions []RunSummary
-	if err = db.Model(&Run{}).Select(summaryColumns).Where("group_name = ? AND (id = ? OR root_run_id = ?)", run.GroupName, run.seriesID(), run.seriesID()).Order("id DESC").Find(&versions).Error; err != nil {
+	if err = localRuns(db).Model(&Run{}).Select(summaryColumns).Where("group_name = ? AND (id = ? OR root_run_id = ?)", run.GroupName, run.seriesID(), run.seriesID()).Order("id DESC").Find(&versions).Error; err != nil {
 		respond(c, nil, err)
 		return
 	}
 	if c.Query("latest") == "true" && len(versions) > 0 && versions[0].ID != run.ID {
 		group := run.GroupName
 		run = Run{}
-		if err = db.Where("id = ? AND group_name = ?", versions[0].ID, group).Take(&run).Error; err != nil {
+		if err = localRuns(db).Where("id = ? AND group_name = ?", versions[0].ID, group).Take(&run).Error; err != nil {
 			respond(c, nil, err)
 			return
 		}
@@ -372,9 +347,8 @@ func getArtworks(c *gin.Context) {
 		return
 	}
 	db := model.DB.WithContext(c.Request.Context())
-	s, _, err := getSettings(db)
-	if err != nil {
-		respond(c, nil, err)
+	s, ok := viewerSettings(c, db)
+	if !ok {
 		return
 	}
 	groups := []string{}
@@ -386,7 +360,7 @@ func getArtworks(c *gin.Context) {
 	}
 	// Select a completed version before filtering for success: a failed retest
 	// must not quietly resurrect an earlier successful image in the gallery.
-	latest := db.Model(&Run{}).Select("MAX(id)").Where("group_name IN ? AND kind = ? AND status <> ?", groups, "svg", "running").Group("CASE WHEN root_run_id > 0 THEN root_run_id ELSE id END")
+	latest := localRuns(db).Model(&Run{}).Select("MAX(id)").Where("group_name IN ? AND kind = ? AND status <> ?", groups, "svg", "running").Group("CASE WHEN root_run_id > 0 THEN root_run_id ELSE id END")
 	query := db.Model(&Run{}).Where("id IN (?) AND status = ?", latest, "passed")
 	var total int64
 	if err = query.Count(&total).Error; err != nil {
