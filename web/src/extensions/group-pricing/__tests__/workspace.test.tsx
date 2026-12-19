@@ -139,7 +139,7 @@ function renderPricing(data = settings, retired = '') {
   return { client, put }
 }
 
-it('verifies accounts and saves one personal price alongside existing group overrides', async () => {
+it('verifies accounts and saves independent personal ratios alongside group overrides', async () => {
   const user = userEvent.setup()
   const { client, put } = renderPricing()
   await user.click(
@@ -147,10 +147,16 @@ it('verifies accounts and saves one personal price alongside existing group over
   )
   const add = screen.getByRole('button', { name: 'Add User' })
   expect(add).toBeDisabled()
-  await user.click(screen.getByRole('combobox', { name: 'Billing group' }))
+  expect(screen.queryByRole('tablist', { name: 'Billing group' })).toBeNull()
+  await user.click(screen.getByRole('combobox', { name: 'Add group' }))
   await user.click(await screen.findByRole('option', { name: 'public' }))
+  expect(
+    screen.getByRole('tab', { name: 'public', selected: true })
+  ).toBeVisible()
+  expect(screen.getByText('No personal ratios configured')).toBeVisible()
   await user.click(add)
   const dialog = within(screen.getByRole('dialog'))
+  expect(dialog.getByText('Billing group · public')).toBeVisible()
   const id = dialog.getByLabelText('User ID')
   const ratio = dialog.getByLabelText('Personal ratio')
   const apply = dialog.getByRole('button', { name: 'Add' })
@@ -177,7 +183,24 @@ it('verifies accounts and saves one personal price alongside existing group over
     repeated.getByText('This user already has a personal ratio for this group.')
   ).toBeVisible()
   await user.click(repeated.getByRole('button', { name: 'Cancel' }))
-  await user.click(table.getByRole('button', { name: 'Edit' }))
+  await user.click(screen.getByRole('combobox', { name: 'Add group' }))
+  expect(screen.queryByRole('option', { name: 'public' })).toBeNull()
+  await user.click(await screen.findByRole('option', { name: 'vip' }))
+  expect(screen.getByRole('tab', { name: 'vip', selected: true })).toBeVisible()
+  expect(screen.queryByRole('combobox', { name: 'Add group' })).toBeNull()
+  await user.click(add)
+  const vip = within(screen.getByRole('dialog'))
+  expect(vip.getByText('Billing group · vip')).toBeVisible()
+  fireEvent.change(vip.getByLabelText('User ID'), { target: { value: '23' } })
+  fireEvent.change(vip.getByLabelText('Personal ratio'), {
+    target: { value: '0.16' },
+  })
+  expect(await vip.findByText('customer')).toBeVisible()
+  await user.click(vip.getByRole('button', { name: 'Add' }))
+  expect(screen.getByText('0.16')).toBeVisible()
+  await user.click(screen.getByRole('tab', { name: 'public' }))
+  const current = within(screen.getByRole('tabpanel', { name: 'public' }))
+  await user.click(current.getByRole('button', { name: 'Edit' }))
   const edit = within(screen.getByRole('dialog'))
   expect(edit.getByLabelText('User ID')).toBeDisabled()
   fireEvent.change(edit.getByLabelText('Personal ratio'), {
@@ -189,8 +212,58 @@ it('verifies accounts and saves one personal price alongside existing group over
   const update = put.mock.calls[0][1] as PricingUpdate
   expect(update.promotions.user_ratios).toEqual([
     { user_id: 23, group: 'public', ratio: 0.09 },
+    { user_id: 23, group: 'vip', ratio: 0.16 },
   ])
   expect(update.options.GroupGroupRatio).toBe(settings.options.GroupGroupRatio)
+  client.clear()
+})
+
+it('shows only the selected billing group and deletes only its copy of a shared user', async () => {
+  const user = userEvent.setup()
+  const { client, put } = renderPricing({
+    ...settings,
+    user_names: { 23: 'customer', 8: 'partner' },
+    promotions: {
+      ...settings.promotions,
+      user_ratios: [
+        { user_id: 8, group: 'public', ratio: 0.16 },
+        { user_id: 23, group: 'vip', ratio: 0.1 },
+        { user_id: 8, group: 'vip', ratio: 0.11 },
+      ],
+    },
+  })
+  await user.click(
+    await screen.findByRole('tab', { name: 'Special ratio rules' })
+  )
+  const tabs = within(screen.getByRole('tablist', { name: 'Billing group' }))
+  const vip = tabs.getByRole('tab', { name: 'vip', selected: true })
+  const first = within(screen.getByRole('tabpanel', { name: 'vip' }))
+  expect(first.getByText('customer')).toBeVisible()
+  expect(first.getByText('0.11')).toBeVisible()
+  expect(first.queryByText('0.16')).toBeNull()
+  expect(
+    first.queryByRole('columnheader', { name: 'Billing group' })
+  ).toBeNull()
+  await user.click(vip)
+  await user.keyboard('{ArrowRight}')
+  expect(
+    tabs.getByRole('tab', { name: 'public', selected: true })
+  ).toHaveFocus()
+  const second = within(screen.getByRole('tabpanel', { name: 'public' }))
+  expect(second.getByText('0.16')).toBeVisible()
+  expect(second.queryByText('customer')).toBeNull()
+  await user.click(second.getByRole('button', { name: 'Open menu' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Delete' }))
+  expect(vip).toHaveAttribute('aria-selected', 'true')
+  expect(screen.getByText('0.11')).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Save group settings' }))
+  await waitFor(() => expect(put).toHaveBeenCalledOnce())
+  expect(
+    (put.mock.calls[0][1] as PricingUpdate).promotions.user_ratios
+  ).toEqual([
+    { user_id: 23, group: 'vip', ratio: 0.1 },
+    { user_id: 8, group: 'vip', ratio: 0.11 },
+  ])
   client.clear()
 })
 

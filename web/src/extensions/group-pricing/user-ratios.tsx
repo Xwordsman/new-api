@@ -42,6 +42,7 @@ import {
   FieldLabel,
 } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { getUser } from '@/features/users/api'
 import { useDebounce } from '@/hooks/use-debounce'
 import { toIntlLocale } from '@/i18n/languages'
@@ -58,11 +59,18 @@ export function UserRatios(props: {
   onChange: (rules: UserRatio[]) => void
 }) {
   const { t, i18n } = useTranslation()
-  const id = useId()
   const [selected, setSelected] = useState<string | null>(null)
+  const [emptyGroups, setEmptyGroups] = useState<string[]>([])
   const [draft, setDraft] = useState<{ group: string; rule?: UserRatio }>()
-  const group = selected && props.groups.includes(selected) ? selected : null
-  const rows = props.rules.filter((rule) => !group || group === rule.group)
+  const visibleGroups = new Set(emptyGroups)
+  for (const rule of props.rules) visibleGroups.add(rule.group)
+  const groups = props.groups.filter((name) => visibleGroups.has(name))
+  const availableGroups = props.groups.filter(
+    (name) => !visibleGroups.has(name)
+  )
+  const group =
+    selected && groups.includes(selected) ? selected : (groups[0] ?? null)
+  const rows = props.rules.filter((rule) => rule.group === group)
   const ratioFormat = new Intl.NumberFormat(
     toIntlLocale(i18n.resolvedLanguage || i18n.language),
     { maximumSignificantDigits: 17 }
@@ -78,88 +86,125 @@ export function UserRatios(props: {
           )}
         </CardDescription>
       </CardHeader>
-      <CardContent className='space-y-4'>
-        <div className='flex flex-wrap items-end gap-3'>
-          <Field className='w-full sm:w-72'>
-            <FieldLabel htmlFor={id}>{t('Billing group')}</FieldLabel>
-            <Combobox
-              id={id}
-              aria-label={t('Billing group')}
-              className='w-full'
-              placeholder={t('Select a group')}
-              options={[
-                { value: '', label: t('All groups') },
-                ...props.groups.map((name) => ({ label: name, value: name })),
-              ]}
-              value={group}
-              disabled={props.disabled}
-              onValueChange={setSelected}
-            />
-          </Field>
-          <Button
-            type='button'
-            disabled={!group || props.disabled}
-            onClick={() => group && setDraft({ group })}
-          >
-            <Plus aria-hidden />
-            {t('Add User')}
-          </Button>
-        </div>
-        {rows.length ? (
-          <StaticDataTable
-            tableProps={{ 'aria-label': title }}
-            data={rows}
-            getRowKey={(rule) => `${rule.user_id}-${rule.group}`}
-            columns={[
-              {
-                id: 'group',
-                header: t('Billing group'),
-                cell: (rule) => rule.group,
-              },
-              {
-                id: 'user',
-                header: t('User ID'),
-                cell: (rule) => String(rule.user_id),
-              },
-              {
-                id: 'username',
-                header: t('Username'),
-                cell: (rule) =>
-                  props.userNames?.[rule.user_id] ?? t('User does not exist'),
-              },
-              {
-                id: 'ratio',
-                header: t('Personal ratio'),
-                cell: (rule) => ratioFormat.format(rule.ratio),
-              },
-              {
-                id: 'actions',
-                header: t('Actions'),
-                className: 'text-right',
-                cell: (rule) => (
-                  <StaticRowActions
-                    editLabel={t('Edit')}
-                    deleteLabel={t('Delete')}
-                    menuLabel={t('Open menu')}
-                    editDisabled={props.disabled}
-                    deleteDisabled={props.disabled}
-                    onEdit={() => setDraft({ group: rule.group, rule })}
-                    onDelete={() =>
-                      props.onChange(
-                        props.rules.filter((item) => item !== rule)
-                      )
-                    }
+      <CardContent className='min-w-0'>
+        <Tabs value={group} onValueChange={setSelected} className='gap-4'>
+          <div className='flex flex-wrap items-center gap-3'>
+            <span className='text-sm font-medium'>{t('Billing group')}</span>
+            {group && (
+              <TabsList
+                aria-label={t('Billing group')}
+                activateOnFocus
+                className='max-w-full flex-wrap justify-start group-data-horizontal/tabs:h-auto'
+              >
+                {groups.map((name) => (
+                  <TabsTrigger
+                    key={name}
+                    value={name}
+                    className='h-auto max-w-full flex-none px-3 py-1 wrap-anywhere whitespace-normal'
+                  >
+                    {name}
+                  </TabsTrigger>
+                ))}
+              </TabsList>
+            )}
+            {availableGroups.length > 0 && (
+              <Combobox
+                aria-label={t('Add group')}
+                placeholder={t('Add group')}
+                className='w-40 max-w-full'
+                popupClassName='w-64'
+                options={availableGroups.map((name) => ({
+                  label: name,
+                  value: name,
+                }))}
+                value={null}
+                disabled={props.disabled}
+                onValueChange={(name: string | null) => {
+                  if (!name) return
+                  setEmptyGroups((current) => [...current, name])
+                  setSelected(name)
+                }}
+              />
+            )}
+            <Button
+              type='button'
+              className='ms-auto'
+              disabled={!group || props.disabled}
+              onClick={() => group && setDraft({ group })}
+            >
+              <Plus aria-hidden />
+              {t('Add User')}
+            </Button>
+          </div>
+          {group && (
+            <TabsContent key={group} value={group} className='min-w-0'>
+              <StaticDataTable
+                tableProps={{ 'aria-label': title }}
+                data={rows}
+                emptyContent={
+                  <EmptyState
+                    className='min-h-32'
+                    title={t('No personal ratios configured')}
                   />
-                ),
-              },
-            ]}
-          />
-        ) : (
-          <EmptyState
-            className='min-h-32'
-            title={t('No personal ratios configured')}
-          />
-        )}
+                }
+                getRowKey={(rule) => `${rule.user_id}-${rule.group}`}
+                columns={[
+                  {
+                    id: 'user',
+                    header: t('User ID'),
+                    cell: (rule) => String(rule.user_id),
+                  },
+                  {
+                    id: 'username',
+                    header: t('Username'),
+                    cell: (rule) =>
+                      props.userNames?.[rule.user_id] ??
+                      t('User does not exist'),
+                  },
+                  {
+                    id: 'ratio',
+                    header: t('Personal ratio'),
+                    cell: (rule) => ratioFormat.format(rule.ratio),
+                  },
+                  {
+                    id: 'actions',
+                    header: t('Actions'),
+                    className: 'text-right',
+                    cell: (rule) => (
+                      <StaticRowActions
+                        editLabel={t('Edit')}
+                        deleteLabel={t('Delete')}
+                        menuLabel={t('Open menu')}
+                        editDisabled={props.disabled}
+                        deleteDisabled={props.disabled}
+                        onEdit={() => setDraft({ group: rule.group, rule })}
+                        onDelete={() =>
+                          props.onChange(
+                            props.rules.filter(
+                              (item) =>
+                                item.group !== rule.group ||
+                                item.user_id !== rule.user_id
+                            )
+                          )
+                        }
+                      />
+                    ),
+                  },
+                ]}
+              />
+            </TabsContent>
+          )}
+          {!group && (
+            <EmptyState
+              className='min-h-32'
+              title={
+                props.groups.length
+                  ? t('No groups yet. Add a group to get started.')
+                  : t('No available groups')
+              }
+            />
+          )}
+        </Tabs>
       </CardContent>
       {draft && (
         <UserRatioDialog
@@ -169,11 +214,20 @@ export function UserRatios(props: {
           onClose={() => setDraft(undefined)}
           onApply={(rule, username) => {
             props.onUserVerified(rule.user_id, username)
-            props.onChange(
-              draft.rule
-                ? props.rules.map((item) => (item === draft.rule ? rule : item))
-                : [...props.rules, rule]
-            )
+            if (draft.rule) {
+              props.onChange(
+                props.rules.map((item) =>
+                  item.group === rule.group && item.user_id === rule.user_id
+                    ? rule
+                    : item
+                )
+              )
+            } else {
+              setEmptyGroups((current) =>
+                current.filter((name) => name !== rule.group)
+              )
+              props.onChange([...props.rules, rule])
+            }
             setDraft(undefined)
           }}
         />
