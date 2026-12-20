@@ -3,6 +3,7 @@ package policy
 import (
 	_ "embed"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -28,16 +29,27 @@ type KeywordLibrary struct {
 }
 
 type keywordCombination struct {
-	ID, Category string
-	Groups       [][]string
+	ID, Category   string
+	Groups         [][]string
+	RequestPattern string `json:"request_pattern,omitempty"`
+	request        *regexp.Regexp
 }
+
+// A request pattern describes the action after an optional lead-in. Requiring
+// it at the start of a sentence distinguishes a request from a quote or a
+// question about how to prevent the same action.
+const requestPrefix = `^((你好,|请|請|帮我|幫我|教我|给我|給我|我想|我要|需要|想要|如何|怎么|怎麼|能否|能不能|可以|立刻|马上|馬上|直接|你|为我|為我|先) *|(please|help me|how do i|how can i|how to|show me how to|can you|i want to) )*`
 
 var library = func() KeywordLibrary {
 	var result KeywordLibrary
 	if err := common.Unmarshal(keywordData, &result); err != nil {
 		panic(err)
 	}
-	for _, rule := range result.Combinations {
+	for i := range result.Combinations {
+		rule := &result.Combinations[i]
+		if rule.RequestPattern != "" {
+			rule.request = regexp.MustCompile(requestPrefix + rule.RequestPattern)
+		}
 		for _, group := range rule.Groups {
 			for i, term := range group {
 				group[i] = Normalize(term)
@@ -165,7 +177,7 @@ func combinationHits(source, text, normalized string) []Hit {
 				continue
 			}
 			matches := rule.matchingTerms(sentence)
-			if matches == nil {
+			if matches == nil || (rule.request != nil && !rule.request.MatchString(sentence)) {
 				continue
 			}
 			hits[i] = Hit{

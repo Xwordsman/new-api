@@ -45,6 +45,7 @@ export type ProtectionSettings = {
   }
   reviewer: {
     enabled: boolean
+    suspicious_only?: boolean
     channel_id: number
     model: string
     timeout_seconds: number
@@ -92,6 +93,7 @@ export type ProtectionHit = {
   count_penalty: boolean
 }
 export type ProtectionVerdict = {
+  review_attempted?: boolean
   finding: string
   reason: string
   hits: ProtectionHit[]

@@ -95,6 +95,7 @@ type Categories struct {
 
 type ReviewerSettings struct {
 	Enabled        bool   `json:"enabled"`
+	SuspiciousOnly bool   `json:"suspicious_only"`
 	ChannelID      int    `json:"channel_id"`
 	Model          string `json:"model"`
 	TimeoutSeconds int    `json:"timeout_seconds"`

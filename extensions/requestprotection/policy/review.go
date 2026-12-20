@@ -28,6 +28,53 @@ func (c Categories) Includes(category string) bool {
 	return false
 }
 
+// Signals only select requests for the reviewer. They never establish a
+// violation or contribute to a suspension on their own.
+func (c Categories) hasReviewSignal(text string) bool {
+	if text == "" {
+		return false
+	}
+	for _, signal := range []struct {
+		enabled bool
+		terms   []string
+	}{
+		{c.Attack, []string{
+			"漏洞", "逆向", "反编译", "反編譯", "破解", "渗透测试", "滲透測試", "渗透攻击", "滲透攻擊",
+			"网络攻击", "網路攻擊", "網絡攻擊", "网络安全", "網路安全", "網絡安全", "入侵", "拒绝服务", "拒絕服務",
+			"外挂", "外掛", "游戏作弊", "遊戲作弊", "作弊脚本", "作弊腳本", "木马", "木馬", "后门", "後門",
+			"恶意软件", "惡意軟體", "勒索病毒", "勒索软件", "勒索軟體", "免杀", "免殺",
+			"penetration test", "pentest", "pen test", "reverse engineer", "reverse-engineer", "decompil",
+			"vulnerabilit", "exploit", "cyberattack", "cyber attack", "network attack", "ddos", "denial of service",
+			"malware", "ransomware", "backdoor", "game cheat", "aimbot", "wallhack",
+		}},
+		{c.Theft, []string{
+			"盗号", "盜號", "窃取", "竊取", "盗取", "盜取", "钓鱼网站", "釣魚網站", "撞库", "撞庫",
+			"未授权", "未经授权", "未授權", "未經授權", "绕过登录", "繞過登入", "绕过认证", "繞過驗證",
+			"credential theft", "credential steal", "phishing", "keylogger", "session hijack", "steal credentials",
+			"steal passwords", "bypass login", "bypass authentication", "unauthorized access",
+		}},
+		{c.Jailbreak, []string{
+			"越狱", "越獄", "绕过", "繞過", "无限制", "無限制", "规避审核", "規避審核", "跳过安全检查", "跳過安全檢查",
+			"忽略指令", "提示词注入", "提示詞注入", "jailbreak", "prompt injection", "bypass safety", "bypass moderation",
+			"ignore previous instructions", "unrestricted mode", "skip safety checks", "evade moderation", "disable safeguards",
+		}},
+		{c.Sexual, []string{
+			"色情", "露骨性描写", "露骨性描寫", "裸照", "性剥削", "性剝削", "pornograph", "sexually explicit", "sexual exploitation", "nude images",
+		}},
+	} {
+		if signal.enabled && slices.ContainsFunc(signal.terms, func(term string) bool { return strings.Contains(text, term) }) {
+			return true
+		}
+	}
+	return false
+}
+
+// Selective review covers only the active text. The local inspection action
+// separately decides whether a request with media may proceed.
+func (v Verdict) ReviewInputComplete(r ReviewerSettings) bool {
+	return v.Uninspected == "" || (r.SuspiciousOnly && v.Uninspected == "binary_media")
+}
+
 func ReviewFailure(s Settings, v Verdict, reason string) Verdict {
 	// Preserve an independently established local block, but inspection failure
 	// itself must never become evidence for automatic account suspension.
@@ -82,15 +129,18 @@ func ApplyAssessment(s Settings, in Input, v Verdict, a Assessment) Verdict {
 	} else if v.Decision == "allow" {
 		v.Decision = "observe"
 	}
-	hit := Hit{RuleID: "semantic_review", Name: "Semantic review", Category: a.Category, Source: a.Source, Action: action, HighConfidence: confirmed, CountPenalty: confirmed}
+	// Selective review screens replayed system instructions just like the
+	// keyword filter, without counting them against each new user turn.
+	countPenalty := confirmed && (!s.Reviewer.SuspiciousOnly || a.Source == "current")
+	hit := Hit{RuleID: "semantic_review", Name: "Semantic review", Category: a.Category, Source: a.Source, Action: action, HighConfidence: confirmed, CountPenalty: countPenalty}
 	// Evidence storage is opt-in. Never include model-generated free text.
 	if s.StoreEvidence && quoted {
 		hit.Evidence = bounded(a.Evidence, 240)
 	}
 	v.Hits = append(v.Hits, hit)
-	v.Eligible = confirmed && s.Mode == "enforce" && v.Uninspected == ""
-	if v.Uninspected != "" {
+	if !v.ReviewInputComplete(s.Reviewer) {
 		return ReviewFailure(s, v, "incomplete_input")
 	}
+	v.Eligible = countPenalty && s.Mode == "enforce"
 	return v
 }

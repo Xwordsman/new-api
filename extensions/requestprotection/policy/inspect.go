@@ -42,6 +42,8 @@ type Hit struct {
 	CountPenalty   bool   `json:"count_penalty"`
 }
 type Verdict struct {
+	ReviewCandidate  bool   `json:"-"`
+	ReviewAttempted  bool   `json:"review_attempted"`
 	ImmediateSuspend bool   `json:"immediate_suspend"`
 	Finding          string `json:"finding"`
 	Reason           string `json:"reason"`
@@ -235,6 +237,10 @@ func Inspect(s Settings, in Input, secret string) Verdict {
 		// Incomplete inspection is a protective rejection, never a penalty.
 		v.Eligible = false
 		v.Finding, v.Reason = "check_failed", "incomplete_input"
+	}
+	if s.Reviewer.Enabled && s.Reviewer.SuspiciousOnly && v.Decision != "block" {
+		v.ReviewCandidate = s.Categories.hasReviewSignal(texts["current"]) || s.Categories.hasReviewSignal(texts["system"]) ||
+			slices.ContainsFunc(v.Hits, func(hit Hit) bool { return hit.Source == "current" || hit.Source == "system" })
 	}
 	// Bound persisted matching evidence independently of the request text.
 	if len(v.Hits) > 40 {
@@ -452,7 +458,8 @@ func appendContent(out []Segment, source string, content any, partial string, de
 				textFound = true
 			}
 		}
-		if !textFound && !media && partial == "" {
+		// Unknown content takes precedence over a known media attachment.
+		if !textFound && !media && (partial == "" || partial == "binary_media") {
 			partial = "binary_or_unknown_content"
 		}
 	case nil:

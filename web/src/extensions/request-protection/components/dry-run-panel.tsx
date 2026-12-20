@@ -107,7 +107,7 @@ export function DryRunPanel(props: { disabled: boolean }) {
       <div className='space-y-3 rounded-lg border p-4'>
         <p className='text-muted-foreground text-sm'>
           {t(
-            'Semantic tests send the sample to the configured review provider and incur provider cost. They do not call the business channel, store events or suspend users.'
+            'Semantic tests follow the selected review settings. Provider calls may incur charges. Tests skip the business channel, event logging and suspension.'
           )}
         </p>
         <Label htmlFor={`${id}-channel`}>
@@ -164,6 +164,13 @@ export function DryRunPanel(props: { disabled: boolean }) {
               ? t('Last semantic test result')
               : t('Last local test result')}
           </h4>
+          {run.variables?.semantic &&
+            run.data.review_attempted !== undefined && (
+              <p>
+                {t('Review channel call attempted')}{' '}
+                {run.data.review_attempted ? t('Yes') : t('No')}
+              </p>
+            )}
           <p>
             {t('Decision')}: <ProtectionLabel value={run.data.decision} />
           </p>

@@ -121,7 +121,16 @@ export function ProtectionControls(props: { disabled: boolean }) {
           kind='switch'
           disabled={props.disabled}
           description={t(
-            'Reviews every scoped text request before forwarding. Select a separate OpenAI-compatible channel with one key, on a different provider host. Review requests incur provider cost and latency. Without semantic review, only custom local rules run.'
+            'Select a separate OpenAI-compatible channel with one key on a different provider host. Each review adds cost and latency.'
+          )}
+        />
+        <PolicyField
+          name='reviewer.suspicious_only'
+          label={t('Review suspicious requests only')}
+          kind='switch'
+          disabled={props.disabled || !reviewer.enabled}
+          description={t(
+            'When enabled, only risk signals in the latest input or system instructions trigger review. Only these sources are sent. When off, all eligible requests are reviewed with context. Local blocks always skip review.'
           )}
         />
         <div className='grid gap-5 sm:grid-cols-2'>

@@ -39,6 +39,7 @@ const settings: ProtectionSettings = {
   categories: { jailbreak: true, theft: true, attack: true, sexual: true },
   reviewer: {
     enabled: false,
+    suspicious_only: false,
     channel_id: 0,
     model: '',
     timeout_seconds: 20,
@@ -455,6 +456,7 @@ it('requires a review channel and model and calls semantic testing only after an
     data: {
       success: true,
       data: {
+        review_attempted: false,
         decision: 'allow',
         finding: 'clear',
         reason: '',
@@ -465,14 +467,35 @@ it('requires a review channel and model and calls semantic testing only after an
       },
     },
   })
-  const put = vi.spyOn(api, 'put')
+  const saved = {
+    ...settings,
+    revision: 5,
+    reviewer: {
+      ...settings.reviewer,
+      enabled: true,
+      suspicious_only: true,
+      channel_id: 900,
+      model: 'review-model',
+    },
+  }
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true, data: saved } })
   renderSettings()
   await user.click(
     await screen.findByRole('button', { name: 'Advanced protection settings' })
   )
+  const suspiciousOnly = screen.getByRole('switch', {
+    name: 'Review suspicious requests only',
+  })
+  expect(suspiciousOnly).toHaveAttribute('aria-disabled', 'true')
+  await user.click(suspiciousOnly)
+  expect(suspiciousOnly).not.toBeChecked()
   await user.click(
     screen.getByRole('switch', { name: 'Enable semantic review' })
   )
+  await user.click(suspiciousOnly)
+  expect(suspiciousOnly).toBeChecked()
   await user.click(screen.getAllByRole('button', { name: 'Save' })[0])
   expect(
     screen.getByRole('combobox', { name: 'Review channel' })
@@ -504,13 +527,16 @@ it('requires a review channel and model and calls semantic testing only after an
       channel_id: 5,
       semantic: true,
       settings: expect.objectContaining({
-        reviewer: {
-          ...settings.reviewer,
-          enabled: true,
-          channel_id: 900,
-          model: 'review-model',
-        },
+        reviewer: saved.reviewer,
       }),
     })
+  )
+  expect(screen.getByText('Review channel call attempted No')).toBeVisible()
+  await user.click(screen.getAllByRole('button', { name: 'Save' })[0])
+  await waitFor(() =>
+    expect(put).toHaveBeenCalledExactlyOnceWith(
+      '/api/extensions/request-protection/admin/settings',
+      { ...settings, reviewer: saved.reviewer }
+    )
   )
 })

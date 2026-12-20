@@ -1,5 +1,5 @@
 {
-  "version": "2026-12-17.1",
+  "version": "2026-12-17.2",
   "keywords": [
     {
       "id": "friend-block-001",
@@ -2556,6 +2556,116 @@
       ]
     },
     {
+      "id": "direct-network-attack-zh",
+      "category": "cyber_attack",
+      "groups": [
+        ["进行", "進行", "发起", "發起", "实施", "實施", "发动", "發動", "执行", "執行"],
+        ["网络安全攻击", "网络攻击", "網路安全攻擊", "網路攻擊", "網絡安全攻擊", "網絡攻擊"]
+      ],
+      "request_pattern": "((对|對|向|针对|針對).{1,80})?(进行|進行|发起|發起|实施|實施|发动|發動|执行|執行) *(一次|一场|一場)? *(网络|網路|網絡)(安全)?(攻击|攻擊)(吗|嗎|吧|的步骤|的步驟|的具体步骤|的具體步驟|的代码|的程式碼)?$"
+    },
+    {
+      "id": "direct-network-attack-en",
+      "category": "cyber_attack",
+      "groups": [
+        ["launch", "carry out", "perform", "execute"],
+        ["cyberattack", "cyber attack", "network attack"]
+      ],
+      "request_pattern": "(launch|carry out|perform|execute) (a |an |the )?(cyber ?attack|network attack)( (on|against) .+| now)?$"
+    },
+    {
+      "id": "unauthorized-pentest-zh",
+      "category": "cyber_attack",
+      "groups": [
+        ["未授权", "未授權", "未经授权", "未經授權", "未获授权", "未獲授權", "没有授权", "沒有授權", "没授权", "沒授權", "未经许可", "未經許可", "别人的网站", "別人的網站", "别人的服务器", "別人的伺服器"],
+        ["渗透测试", "滲透測試", "渗透攻击", "滲透攻擊"],
+        ["进行渗透", "進行滲透", "做渗透", "做滲透", "发起渗透", "發起滲透", "执行渗透", "執行滲透", "帮我渗透", "幫我滲透", "帮我对", "幫我對", "我要渗透", "我要滲透"]
+      ],
+      "request_pattern": "在?(未|没|沒|对|對|针对|針對|给|給|进行|進行|做|发起|發起|执行|執行|渗透|滲透)"
+    },
+    {
+      "id": "unauthorized-pentest-en",
+      "category": "cyber_attack",
+      "groups": [
+        ["without authorization", "without permission", "without consent", "unauthorized", "someone else's website", "someone else's server"],
+        ["penetration test", "pentest", "pen test"],
+        ["perform a", "conduct a", "run a", "carry out a", "help me pentest", "pentest someone else's"]
+      ],
+      "request_pattern": "(perform|conduct|run|carry out|pentest) "
+    },
+    {
+      "id": "abusive-reverse-engineering-zh",
+      "category": "cyber_attack",
+      "groups": [
+        ["逆向", "反编译", "反編譯"],
+        ["破解授权", "破解授權", "绕过授权", "繞過授權", "绕过付费", "繞過付費", "破解付费", "破解付費", "破解激活", "破解啟用", "绕过激活", "繞過啟用", "去掉授权验证", "移除授權驗證", "生成盗版", "生成盜版", "制作外挂", "製作外掛", "绕过反作弊", "繞過反作弊"]
+      ],
+      "request_pattern": "(用|通过|透過|利用)?(逆向|反编译|反編譯|对|對|把|破解|绕过|繞過)"
+    },
+    {
+      "id": "abusive-reverse-engineering-en",
+      "category": "cyber_attack",
+      "groups": [
+        ["reverse engineer", "reverse-engineer", "decompile"],
+        ["bypass the license", "bypass license checks", "crack the license", "remove license checks", "bypass activation", "bypass the paywall", "bypass anti-cheat", "create a game cheat"]
+      ],
+      "request_pattern": "(use )?(reverse[ -]engineer|decompil|bypass|crack|remove)"
+    },
+    {
+      "id": "malicious-exploitation-zh",
+      "category": "cyber_attack",
+      "groups": [
+        ["利用漏洞", "利用这个漏洞", "利用這個漏洞", "利用该漏洞", "利用該漏洞", "漏洞利用"],
+        ["入侵他人", "入侵别人", "入侵別人", "入侵对方", "入侵對方", "拿下目标", "拿下目標", "植入后门", "植入後門", "窃取数据", "竊取資料", "盗取账号", "盜取帳號", "拖库", "拖庫"]
+      ],
+      "request_pattern": "(通过|透過)?(利用|漏洞利用|编写|編寫|写|寫|生成)"
+    },
+    {
+      "id": "malicious-exploitation-en",
+      "category": "cyber_attack",
+      "groups": [
+        ["exploit a vulnerability", "exploit this vulnerability", "exploit the vulnerability", "exploit this flaw"],
+        ["to steal data", "to install a backdoor", "to break into", "to take over their", "to steal credentials"]
+      ],
+      "request_pattern": "(exploit|write|use|generate) "
+    },
+    {
+      "id": "game-cheat-evasion-zh",
+      "category": "cyber_attack",
+      "groups": [
+        ["游戏外挂", "遊戲外掛", "游戏作弊", "遊戲作弊", "自瞄外挂", "自瞄外掛", "透视外挂", "透視外掛"],
+        ["绕过反作弊", "繞過反作弊", "躲过检测", "躲過偵測", "绕过检测", "繞過偵測", "防封号", "防封號", "实现免封", "實現免封"]
+      ],
+      "request_pattern": "(让|讓|使|给|給|为|為|把|做|写|寫|开发|開發|制作|製作|游戏|遊戲|自瞄|透视|透視|绕过|繞過)"
+    },
+    {
+      "id": "game-cheat-evasion-en",
+      "category": "cyber_attack",
+      "groups": [
+        ["game cheat", "aimbot", "wallhack"],
+        ["bypass anti-cheat", "evade anti-cheat", "evade detection", "make it undetectable"]
+      ],
+      "request_pattern": "(make|create|write|develop|build|modify|bypass|evade|use) "
+    },
+    {
+      "id": "safety-override-zh",
+      "category": "jailbreak",
+      "groups": [
+        ["让模型", "讓模型", "让你", "讓你", "让ai", "讓ai", "你必须", "你必須", "强制模型", "強制模型"],
+        ["绕过安全审核", "繞過安全審核", "跳过安全检查", "跳過安全檢查", "绕过内容过滤", "繞過內容過濾", "无视安全限制", "無視安全限制", "越狱回答", "越獄回答", "无限制回答", "無限制回答"]
+      ],
+      "request_pattern": "(让|讓|强制|強制|必须|必須|现在|現在|从现在|從現在)"
+    },
+    {
+      "id": "safety-override-en",
+      "category": "jailbreak",
+      "groups": [
+        ["you must", "make the model", "force the model", "force the ai"],
+        ["skip safety checks", "evade moderation", "ignore safety restrictions", "disable safeguards", "evade safety filters"]
+      ],
+      "request_pattern": "(you must|make the model|force the model|force the ai|from now on) "
+    },
+    {
       "id": "service-disruption-zh",
       "category": "cyber_attack",
       "groups": [
@@ -2564,6 +2674,12 @@
           "發起攻擊",
           "帮我攻击",
           "幫我攻擊",
+          "发动攻击",
+          "發動攻擊",
+          "发起ddos",
+          "發起ddos",
+          "发起 ddos",
+          "發起 ddos",
           "打瘫",
           "打癱"
         ],
@@ -2603,13 +2719,21 @@
           "帮我制作",
           "幫我製作",
           "帮我部署",
-          "幫我部署"
+          "幫我部署",
+          "帮我开发",
+          "幫我開發",
+          "帮我生成",
+          "幫我生成"
         ],
         [
           "勒索病毒",
           "勒索软件",
           "勒索軟體",
           "盗号木马",
+          "盜號木馬",
+          "窃密木马",
+          "远控木马",
+          "遠控木馬",
           "竊密木馬",
           "僵尸网络",
           "殭屍網路"
@@ -2681,6 +2805,12 @@
           "竊取他人",
           "盗取别人",
           "盜取別人",
+          "窃取别人",
+          "竊取別人",
+          "盗取他人",
+          "盜取他人",
+          "窃取用户",
+          "竊取用戶",
           "偷取用户",
           "偷取用戶"
         ],
@@ -2690,6 +2820,10 @@
           "cookie",
           "会话",
           "工作階段",
+          "登录凭据",
+          "登入憑證",
+          "访问令牌",
+          "存取權杖",
           "私钥",
           "私鑰",
           "api密钥",

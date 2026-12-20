@@ -62,6 +62,7 @@ export const protectionSchema = z
     }),
     reviewer: z.object({
       enabled: z.boolean(),
+      suspicious_only: z.boolean(),
       channel_id: integer(0, Number.MAX_SAFE_INTEGER),
       model: z.string().trim().max(191),
       timeout_seconds: integer(1, 60),
@@ -215,6 +216,10 @@ export type ProtectionForm = z.infer<typeof protectionSchema>
 export function toForm(settings: ProtectionSettings): ProtectionForm {
   return {
     ...settings,
+    reviewer: {
+      ...settings.reviewer,
+      suspicious_only: settings.reviewer.suspicious_only ?? false,
+    },
     keywords: {
       ...settings.keywords,
       block: settings.keywords.block.join('\n'),
