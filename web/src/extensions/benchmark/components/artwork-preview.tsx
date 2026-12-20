@@ -30,7 +30,9 @@ import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
 import { Empty, EmptyDescription, EmptyTitle } from '@/components/ui/empty'
 import { useMediaQuery } from '@/hooks/use-media-query'
+import { ROLE } from '@/lib/roles'
 import { cn } from '@/lib/utils'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { getBenchmarkRun } from '../api'
 import { useRunStatuses } from '../hooks/use-run-statuses'
@@ -222,8 +224,9 @@ export function SavedArtwork(props: {
       setHovered(false)
     }
   }, [])
+  const role = useAuthStore((state) => state.auth.user?.role ?? ROLE.GUEST)
   const query = useQuery({
-    queryKey: ['benchmark', 'run', props.id, 'exact'],
+    queryKey: ['benchmark', 'run', props.id, 'exact', role],
     queryFn: () => getBenchmarkRun(props.id),
     enabled: nearViewport && !props.paused,
     staleTime: Infinity,

@@ -50,6 +50,21 @@ func hasNonEmptyJSONValue(raw json.RawMessage) bool {
 	return true
 }
 
+func hasResponsesStreamOutput(data string) bool {
+	var event dto.ResponsesStreamResponse
+	if common.UnmarshalJsonStr(data, &event) != nil {
+		return false
+	}
+	switch event.Type {
+	case "response.output_text.delta", "response.function_call_arguments.delta",
+		"response.reasoning_summary_text.delta", "response.reasoning_text.delta", "response.refusal.delta":
+		return event.Delta != ""
+	case "response.completed", "response.done", "response.incomplete":
+		return event.Response != nil && relayconvert.ExtractOutputTextFromResponses(event.Response) != ""
+	}
+	return false
+}
+
 // hasOpenAIStreamOutput reports whether an OpenAI Chat Completions or
 // Completions SSE data payload carries generated output rather than role-only,
 // empty-content, keepalive, or usage-only metadata.

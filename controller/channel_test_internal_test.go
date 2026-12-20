@@ -562,7 +562,7 @@ func TestBenchmarkProbeUsesGroupRoutingAndPreservesPromptLimitsAndWallet(t *test
 					text = "<svg><text>" + strings.Repeat("x", 12000) + "</text></svg>"
 				}
 				encoded, _ := common.Marshal(text)
-				if protocol == "chat" {
+				if r.URL.Path == "/v1/chat/completions" {
 					_, _ = fmt.Fprintf(w, "data: {\"id\":\"chat-test\",\"model\":\"upstream-model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":%s,\"reasoning_content\":\"not the answer\"}}]}\n\n", encoded)
 					w.(http.Flusher).Flush()
 					if broken.Load() {
@@ -572,7 +572,11 @@ func TestBenchmarkProbeUsesGroupRoutingAndPreservesPromptLimitsAndWallet(t *test
 					if incomplete.Load() {
 						finish = "length"
 					}
-					_, _ = fmt.Fprintf(w, "data: {\"id\":\"chat-test\",\"model\":\"upstream-model\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":%q}],\"usage\":{\"prompt_tokens\":30,\"completion_tokens\":8,\"total_tokens\":38}}\n\ndata: [DONE]\n\n", finish)
+					details := `,"prompt_tokens_details":{"cached_tokens":0}`
+					if longOutput.Load() {
+						details = ""
+					}
+					_, _ = fmt.Fprintf(w, "data: {\"id\":\"chat-test\",\"model\":\"upstream-model\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":%q}],\"usage\":{\"prompt_tokens\":30,\"completion_tokens\":8,\"total_tokens\":38%s}}\n\ndata: [DONE]\n\n", finish, details)
 					return
 				}
 				_, _ = fmt.Fprintf(w, "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":%s}\n\n", encoded)
@@ -584,7 +588,7 @@ func TestBenchmarkProbeUsesGroupRoutingAndPreservesPromptLimitsAndWallet(t *test
 				if incomplete.Load() {
 					status = "incomplete"
 				}
-				_, _ = fmt.Fprintf(w, "event: response.%s\ndata: {\"type\":\"response.%s\",\"response\":{\"id\":\"resp-test\",\"object\":\"response\",\"status\":%q,\"model\":\"upstream-model\",\"output\":[{\"type\":\"reasoning\",\"content\":[{\"type\":\"output_text\",\"text\":\"not the answer\"}]},{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":%s}]}],\"usage\":{\"input_tokens\":30,\"output_tokens\":8,\"total_tokens\":38}}}\n\n", status, status, status, encoded)
+				_, _ = fmt.Fprintf(w, "event: response.%s\ndata: {\"type\":\"response.%s\",\"response\":{\"id\":\"resp-test\",\"object\":\"response\",\"status\":%q,\"model\":\"upstream-model\",\"output\":[{\"type\":\"reasoning\",\"content\":[{\"type\":\"output_text\",\"text\":\"not the answer\"}]},{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":%s}]}],\"usage\":{\"input_tokens\":30,\"output_tokens\":8,\"total_tokens\":38,\"input_tokens_details\":{\"cached_tokens\":20}}}}\n\n", status, status, status, encoded)
 			}))
 			t.Cleanup(func() {
 				close(release)
@@ -594,14 +598,23 @@ func TestBenchmarkProbeUsesGroupRoutingAndPreservesPromptLimitsAndWallet(t *test
 			require.NoError(t, err)
 			override := `{"messages":[{"role":"user","content":"replace prompt"}],"input":"replace prompt","stream":false,"max_tokens":999999,"max_completion_tokens":999999,"max_output_tokens":999999,"n":12,"reasoning_effort":"low"}`
 			channel := model.Channel{Type: constant.ChannelTypeOpenAI, Key: "benchmark-test-key", Name: protocol, Models: modelName, Group: "benchmark", BaseURL: &upstream.URL, ModelMapping: common.GetPointer(string(mapping)), ParamOverride: &override, Status: common.ChannelStatusEnabled}
+			channel.Setting = common.GetPointer(`{"force_format":true}`)
 			require.NoError(t, channel.Insert())
-			result, err := RunBenchmarkProbe(context.Background(), "benchmark", modelName, "Configured candy prompt", 4096)
+			result, err := RunBenchmarkProbe(context.Background(), "benchmark", modelName, "Configured candy prompt", 4096, "auto")
 			require.NoError(t, err)
 			assert.Equal(t, channel.Id, result.ChannelID)
 			assert.Equal(t, "21", result.Output)
 			assert.False(t, result.Truncated)
 			assert.Equal(t, 30, result.InputTokens)
 			assert.Equal(t, 8, result.OutputTokens)
+			assert.Equal(t, protocol, result.Protocol)
+			require.NotNil(t, result.TTFTMS)
+			require.NotNil(t, result.CachedTokens)
+			if protocol == "chat" {
+				assert.Zero(t, *result.CachedTokens)
+			} else {
+				assert.Equal(t, 20, *result.CachedTokens)
+			}
 			request := <-requests
 			assert.Equal(t, "Bearer benchmark-test-key", request.authorization)
 			var body map[string]any
@@ -629,6 +642,8 @@ func TestBenchmarkProbeUsesGroupRoutingAndPreservesPromptLimitsAndWallet(t *test
 			var log model.Log
 			require.NoError(t, db.Where("channel_id = ?", channel.Id).First(&log).Error)
 			assert.Equal(t, "Model test", log.TokenName)
+			require.NotNil(t, result.Quota)
+			assert.Equal(t, log.Quota, *result.Quota)
 			assert.Equal(t, "benchmark", log.Group)
 			assert.Equal(t, modelName, log.ModelName)
 			assert.True(t, log.IsStream)
@@ -656,20 +671,36 @@ func TestBenchmarkProbeUsesGroupRoutingAndPreservesPromptLimitsAndWallet(t *test
 			assert.Equal(t, root.Quota, user.Quota)
 			assert.Zero(t, user.UsedQuota)
 
+			for _, forced := range []string{"responses", "chat"} {
+				fixed, err := RunBenchmarkProbe(context.Background(), "benchmark", modelName, "Configured SVG prompt", 16384, forced)
+				require.NoError(t, err)
+				assert.Equal(t, forced, fixed.Protocol)
+				sent := <-requests
+				assert.Contains(t, sent.body, "Configured SVG prompt")
+				assert.NotContains(t, sent.body, "prompt_cache_key")
+				if forced == "responses" {
+					assert.Equal(t, "/v1/responses", sent.path)
+				} else {
+					assert.Equal(t, "/v1/chat/completions", sent.path)
+				}
+			}
 			incomplete.Store(true)
-			result, err = RunBenchmarkProbe(context.Background(), "benchmark", modelName, "Configured candy prompt", 4096)
+			result, err = RunBenchmarkProbe(context.Background(), "benchmark", modelName, "Configured candy prompt", 4096, "auto")
 			require.NoError(t, err)
 			assert.True(t, result.Truncated)
 			<-requests
 
 			incomplete.Store(false)
 			longOutput.Store(true)
-			result, err = RunBenchmarkProbe(context.Background(), "benchmark", modelName, "Configured SVG prompt", 16384)
+			result, err = RunBenchmarkProbe(context.Background(), "benchmark", modelName, "Configured SVG prompt", 16384, "auto")
 			require.NoError(t, err)
 			assert.Equal(t, "<svg><text>"+strings.Repeat("x", 12000)+"</text></svg>", result.Output)
+			if protocol == "chat" {
+				assert.Nil(t, result.CachedTokens, "an omitted cache count must stay unknown even with force_format enabled")
+			}
 			<-requests
 			broken.Store(true)
-			_, err = RunBenchmarkProbe(context.Background(), "benchmark", modelName, "Configured SVG prompt", 16384)
+			_, err = RunBenchmarkProbe(context.Background(), "benchmark", modelName, "Configured SVG prompt", 16384, "auto")
 			require.Error(t, err, "EOF without a terminal must not pass")
 			<-requests
 			waitForCancel.Store(true)
@@ -677,7 +708,7 @@ func TestBenchmarkProbeUsesGroupRoutingAndPreservesPromptLimitsAndWallet(t *test
 			defer cancel()
 			done := make(chan error, 1)
 			go func() {
-				_, err := RunBenchmarkProbe(ctx, "benchmark", modelName, "Configured candy prompt", 4096)
+				_, err := RunBenchmarkProbe(ctx, "benchmark", modelName, "Configured candy prompt", 4096, "auto")
 				done <- err
 			}()
 			select {
@@ -694,6 +725,6 @@ func TestBenchmarkProbeUsesGroupRoutingAndPreservesPromptLimitsAndWallet(t *test
 			}
 		})
 	}
-	_, err := RunBenchmarkProbe(context.Background(), "missing", "gpt-benchmark", "Question", 4096)
+	_, err := RunBenchmarkProbe(context.Background(), "missing", "gpt-benchmark", "Question", 4096, "auto")
 	require.ErrorContains(t, err, "route unavailable")
 }

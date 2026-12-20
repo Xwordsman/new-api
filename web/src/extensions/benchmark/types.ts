@@ -16,7 +16,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+export type BenchmarkProtocol = 'auto' | 'chat' | 'responses' | 'alternate'
+
 export type BenchmarkGroupSettings = {
+  protocol?: BenchmarkProtocol | ''
   group: string
   model: string
   enabled: boolean
@@ -26,6 +29,7 @@ export type BenchmarkGroupSettings = {
 }
 
 export type BenchmarkSettings = {
+  protocol: BenchmarkProtocol
   revision: number
   enabled: boolean
   admin_only: boolean
@@ -73,6 +77,13 @@ export type RunSummary = {
 }
 
 export type BenchmarkRun = RunSummary & {
+  admin_metrics?: {
+    channel_id: number
+    protocol: 'chat' | 'responses' | ''
+    cached_tokens: number | null
+    quota: number | null
+    ttft_ms: number | null
+  }
   group: string
   model: string
   prompt: string
@@ -84,6 +95,23 @@ export type BenchmarkRun = RunSummary & {
   output_tokens: number
   manual: boolean
   versions?: RunSummary[]
+}
+
+export type ProtocolStats = {
+  channel_id: number
+  model: string
+  prompt_name: string
+  prompt_id: number
+  protocol: 'chat' | 'responses'
+  attempts: number
+  passed: number
+  cache_samples: number
+  input_tokens: number
+  cached_tokens: number
+  billed: number
+  quota: number
+  timed: number
+  ttft_ms: number
 }
 
 export type Totals = {

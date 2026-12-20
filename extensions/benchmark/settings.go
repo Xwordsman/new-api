@@ -15,12 +15,24 @@ import (
 
 const settingsKey = "BenchmarkExtensionSettings"
 
+const (
+	ProtocolAuto      = "auto"
+	ProtocolChat      = "chat"
+	ProtocolResponses = "responses"
+	ProtocolAlternate = "alternate"
+)
+
+func validProtocol(protocol string) bool {
+	return protocol == ProtocolAuto || protocol == ProtocolChat || protocol == ProtocolResponses || protocol == ProtocolAlternate
+}
+
 var (
 	errInvalid  = common.NewMessage("Invalid benchmark settings")
 	errConflict = common.NewMessage("Benchmark settings changed. Reload before saving.")
 )
 
 type GroupSettings struct {
+	Protocol        string `json:"protocol,omitempty"`
 	Group           string `json:"group"`
 	Model           string `json:"model"`
 	Enabled         bool   `json:"enabled"`
@@ -36,6 +48,7 @@ type SVGPrompt struct {
 }
 
 type Settings struct {
+	Protocol        string          `json:"protocol"`
 	Revision        int64           `json:"revision"`
 	Enabled         bool            `json:"enabled"`
 	AdminOnly       bool            `json:"admin_only"`
@@ -54,6 +67,7 @@ type Settings struct {
 
 func defaultSettings() Settings {
 	return Settings{
+		Protocol:        ProtocolAuto,
 		IntervalMinutes: 60, HistoryHours: 48, TimeoutSeconds: 300, CandyMaxTokens: 4096, SVGMaxTokens: 16384, RetentionDays: 30,
 		CandyPrompt: "在一个黑色的袋子里放有三种口味的糖果，每种糖果有两种不同的形状（圆形和五角星形）。摸取前可以用手感辨别形状并选择要取出的形状，但不能辨别口味；取出的糖果不放回。参赛者需要事先分别决定取多少颗圆形糖、多少颗五角星形糖。现已知数量如下表。最少取出多少颗糖果（两种形状的合计），才能保证手中有圆形苹果味和五角星桃子味的组合，或者圆形桃子味和五角星苹果味的组合？\n\n| 形状 | 苹果味 | 桃子味 | 西瓜味 |\n| 圆形 | 7 | 9 | 8 |\n| 五角星形 | 7 | 6 | 4 |\n\n请只返回最少糖果数，用一个阿拉伯数字回答，不要解释。",
 		CandyAnswer: "21",
@@ -83,6 +97,12 @@ func getSettings(db *gorm.DB) (Settings, string, error) {
 }
 
 func saveSettings(db *gorm.DB, settings Settings) (Settings, error) {
+	if settings.Protocol == "" {
+		settings.Protocol = ProtocolAuto
+	}
+	if !validProtocol(settings.Protocol) {
+		return settings, errInvalid
+	}
 	if settings.HistoryHours == 0 {
 		settings.HistoryHours = 48 // Clients predating the display setting omit this field.
 	}
@@ -102,6 +122,9 @@ func saveSettings(db *gorm.DB, settings Settings) (Settings, error) {
 	seen := make(map[string]bool)
 	for i := range settings.Groups {
 		g := &settings.Groups[i]
+		if g.Protocol != "" && !validProtocol(g.Protocol) {
+			return settings, errInvalid
+		}
 		g.Model = strings.TrimSpace(g.Model)
 		if g.Group == "" || utf8.RuneCountInString(g.Group) > 191 || g.Group == "auto" || seen[g.Group] || !ratio_setting.ContainsGroupRatio(g.Group) ||
 			g.Model == "" || utf8.RuneCountInString(g.Model) > 200 || g.IntervalMinutes < 0 || g.IntervalMinutes > 10080 || (g.IntervalMinutes > 0 && g.IntervalMinutes < 5) ||
@@ -163,6 +186,13 @@ func saveSettings(db *gorm.DB, settings Settings) (Settings, error) {
 		return nil
 	})
 	return settings, err
+}
+
+func (g GroupSettings) protocol(s Settings) string {
+	if g.Protocol != "" {
+		return g.Protocol
+	}
+	return s.Protocol
 }
 
 func (g GroupSettings) interval(s Settings) int64 {

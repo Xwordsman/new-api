@@ -28,6 +28,7 @@ func RegisterRoutes(api *gin.RouterGroup) {
 	admin.GET("/settings", adminSettings)
 	admin.PUT("/settings", middleware.SessionCookieOriginGuard(), middleware.UserCriticalRateLimit("benchmark-admin"), updateSettings)
 	actions := api.Group("/extensions/benchmark/admin", middleware.AdminAuth(), middleware.DisableCache(), queryTimeout())
+	actions.GET("/comparison", compareProtocols)
 	actions.POST("/runs/:id/regenerate", middleware.StrictSessionCookieOriginGuard(), middleware.UserCriticalRateLimit("benchmark-regenerate"), regenerateRun)
 	actions.PUT("/runs/:id/quality", middleware.StrictSessionCookieOriginGuard(), middleware.UserCriticalRateLimit("benchmark-history"), reviewRun)
 	actions.DELETE("/runs/:id", middleware.StrictSessionCookieOriginGuard(), middleware.UserCriticalRateLimit("benchmark-history"), deleteRun)
@@ -66,6 +67,13 @@ func regenerateRun(c *gin.Context) {
 		respond(c, nil, errRegenerationDisabled)
 		return
 	}
+	// A manual replay follows fixed settings. In alternating mode, repeat the
+	// original protocol without consuming the next scheduled turn.
+	for _, g := range s.Groups {
+		if g.Group == source.GroupName && g.protocol(s) != ProtocolAlternate {
+			source.Protocol = g.protocol(s)
+		}
+	}
 	run, err := enqueueRegeneration(db, source, c.GetInt("id"))
 	respond(c, run, err)
 }
@@ -78,7 +86,7 @@ func enqueueRegeneration(db *gorm.DB, source Run, administrator int) (Run, error
 		return Run{}, err
 	}
 	run := Run{GroupName: source.GroupName, Model: source.Model, Kind: source.Kind, PromptName: source.PromptName,
-		Prompt: source.Prompt, Expected: source.Expected, Status: "running", Manual: true,
+		Prompt: source.Prompt, Expected: source.Expected, Protocol: source.Protocol, Status: "running", Manual: true,
 		SourceRunID: source.ID, RootRunID: source.seriesID(), RequestedBy: administrator, TaskID: taskID, CreatedAt: time.Now().Unix()}
 	key := regenerationTaskType
 	err = db.Transaction(func(tx *gorm.DB) error {
@@ -181,14 +189,27 @@ func updateSettings(c *gin.Context) {
 	s := request.Settings
 	if request.StartAt != nil {
 		s.StartAt = *request.StartAt
-	} else {
-		// Older clients omit the start time. An explicit zero clears it.
+	}
+	if request.StartAt == nil || s.Protocol == "" {
+		// Preserve fields omitted by older settings forms.
 		current, _, err := getSettings(db)
 		if err != nil {
 			respond(c, nil, err)
 			return
 		}
-		s.StartAt = current.StartAt
+		if request.StartAt == nil {
+			s.StartAt = current.StartAt
+		}
+		if s.Protocol == "" {
+			s.Protocol = current.Protocol
+			previous := make(map[string]string, len(current.Groups))
+			for _, g := range current.Groups {
+				previous[g.Group] = g.Protocol
+			}
+			for i, g := range s.Groups {
+				s.Groups[i].Protocol = previous[g.Group]
+			}
+		}
 	}
 	saved, err := saveSettings(db, s)
 	saved.Groups = orderGroups(saved.Groups)
@@ -259,6 +280,7 @@ func getSnapshot(c *gin.Context) {
 func buildSnapshot(db *gorm.DB, s Settings, userGroup string, now int64) (snapshot, error) {
 	data := snapshot{Enabled: s.Enabled, UpdatedAt: now, RefreshSeconds: 15, HistoryHours: s.HistoryHours, Groups: []publicGroup{}}
 	for _, config := range orderGroups(visibleGroups(s, userGroup)) {
+		config.Protocol = ""
 		g := publicGroup{GroupSettings: config, IntervalSeconds: config.interval(s), Runs: []RunSummary{}}
 		var latest GroupState
 		err := db.Where("group_name = ?", config.Group).Take(&latest).Error
@@ -366,10 +388,15 @@ func getRun(c *gin.Context) {
 			return
 		}
 	}
+	var metrics gin.H
+	if c.GetInt("role") >= common.RoleAdminUser && run.Status != "running" && run.ChannelID > 0 {
+		metrics = gin.H{"channel_id": run.ChannelID, "protocol": run.Protocol, "cached_tokens": run.CachedTokens, "quota": run.Quota, "ttft_ms": run.TTFTMS}
+	}
 	respond(c, struct {
 		Run
-		Versions []RunSummary `json:"versions"`
-	}{run, versions}, nil)
+		Versions     []RunSummary `json:"versions"`
+		AdminMetrics gin.H        `json:"admin_metrics,omitempty"`
+	}{run, versions, metrics}, nil)
 }
 
 func getArtworks(c *gin.Context) {

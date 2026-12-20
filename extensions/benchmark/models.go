@@ -19,6 +19,10 @@ type Run struct {
 	Status        string         `gorm:"size:24;index:idx_benchmark_status" json:"status"`
 	ErrorCode     string         `gorm:"size:40" json:"error_code"`
 	ChannelID     int            `json:"-"`
+	Protocol      string         `gorm:"size:16" json:"-"`
+	CachedTokens  *int           `json:"-"`
+	Quota         *int           `json:"-"`
+	TTFTMS        *int64         `gorm:"column:ttft_ms" json:"-"`
 	TaskID        string         `gorm:"size:64" json:"-"`
 	Manual        bool           `json:"manual"`
 	SourceRunID   int64          `gorm:"index:idx_benchmark_source" json:"source_run_id"`
@@ -44,13 +48,14 @@ type Run struct {
 // GroupState keeps scheduling and the SVG check count independent of history
 // retention. The system-task lease serializes updates to these cursors.
 type GroupState struct {
-	GroupName   string `gorm:"size:191;primaryKey"`
-	LastAutoAt  int64
-	SVGSequence int64
-	SyncSource  string `gorm:"size:64"`
-	LastSyncAt  int64
-	SyncError   string `gorm:"size:40"`
-	UpstreamAt  int64
+	GroupName     string `gorm:"size:191;primaryKey"`
+	LastAutoAt    int64
+	LastAlternate string `gorm:"size:16"`
+	SVGSequence   int64
+	SyncSource    string `gorm:"size:64"`
+	LastSyncAt    int64
+	SyncError     string `gorm:"size:40"`
+	UpstreamAt    int64
 }
 
 func (GroupState) TableName() string { return "extension_benchmark_group_states" }

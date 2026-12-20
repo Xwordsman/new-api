@@ -18,6 +18,16 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestHasResponsesStreamOutput(t *testing.T) {
+	t.Parallel()
+	assert.False(t, hasResponsesStreamOutput(`{"type":"response.created","response":{"status":"in_progress"}}`))
+	assert.False(t, hasResponsesStreamOutput(`{"type":"response.output_text.delta","delta":""}`))
+	assert.False(t, hasResponsesStreamOutput(`{"type":"response.completed","response":{"output":[]}}`))
+	assert.True(t, hasResponsesStreamOutput(`{"type":"response.reasoning_summary_text.delta","delta":"Thinking"}`))
+	assert.True(t, hasResponsesStreamOutput(`{"type":"response.output_text.delta","delta":"<svg"}`))
+	assert.True(t, hasResponsesStreamOutput(`{"type":"response.done","response":{"output":[{"type":"message","content":[{"type":"output_text","text":"21"}]}]}}`))
+}
+
 func TestHasOpenAIStreamOutput(t *testing.T) {
 	t.Parallel()
 

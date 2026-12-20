@@ -43,6 +43,7 @@ type testResult struct {
 	newAPIError *types.NewAPIError
 	body        []byte
 	usage       *dto.Usage
+	quota       *int
 	ttftMS      *int64
 }
 
@@ -328,6 +329,11 @@ func executeChannelTest(ctx context.Context, channel *model.Channel, testUserID 
 		// visible answer used for grading, regardless of channel UI settings.
 		info.ShouldIncludeUsage = true
 		info.ChannelSetting.ThinkingToContent = false
+		if !probe.monitor {
+			info.IsBenchmarkProbe = true
+			// Re-encoding usage would turn missing cache counters into zeros.
+			info.ChannelSetting.ForceFormat = false
+		}
 	}
 
 	err = attachTestBillingRequestInput(info, request)
@@ -621,12 +627,12 @@ func executeChannelTest(ctx context.Context, channel *model.Channel, testUserID 
 		}
 	}
 	info.SetEstimatePromptTokens(usage.PromptTokens)
+	var ttft *int64
+	if probe != nil && !info.FirstResponseTime.Before(info.StartTime) {
+		ms := info.FirstResponseTime.Sub(info.StartTime).Milliseconds()
+		ttft = &ms
+	}
 	if probe != nil && probe.monitor {
-		var ttft *int64
-		if !info.FirstResponseTime.Before(info.StartTime) {
-			ms := info.FirstResponseTime.Sub(info.StartTime).Milliseconds()
-			ttft = &ms
-		}
 		// Monitor probes have their own history. Never count platform tests as
 		// member consumption, request success rate, throughput or cache samples.
 		return testResult{context: c, body: respBody, usage: usage, ttftMS: ttft}
@@ -659,6 +665,8 @@ func executeChannelTest(ctx context.Context, channel *model.Channel, testUserID 
 		newAPIError: nil,
 		body:        respBody,
 		usage:       usage,
+		quota:       &quota,
+		ttftMS:      ttft,
 	}
 }
 

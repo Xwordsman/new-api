@@ -75,7 +75,7 @@ func TestBenchmarkLegacySourceUsesLocalChecks(t *testing.T) {
 			require.NoError(t, err)
 			assert.False(t, s.AdminOnly)
 			now := time.Date(2026, time.November, 16, 12, 0, 15, 0, time.Local).Unix()
-			h := taskHandler{execute: func(_ context.Context, group, name, prompt string, limit int) (ProbeResult, error) {
+			h := taskHandler{execute: func(_ context.Context, group, name, prompt string, limit int, _ string) (ProbeResult, error) {
 				assert.Equal(t, "public", group)
 				assert.Equal(t, "gpt-4o", name)
 				assert.Equal(t, s.CandyPrompt, prompt)
@@ -411,7 +411,7 @@ func TestBenchmarkSettingsAndScheduleMatrix(t *testing.T) {
 
 			// Longer than MySQL TEXT's 64 KiB limit; no artwork truncation at rest.
 			artwork := "<svg><text>" + strings.Repeat("绘", 30000) + "</text></svg>"
-			h := taskHandler{execute: func(_ context.Context, group, name, prompt string, limit int) (ProbeResult, error) {
+			h := taskHandler{execute: func(_ context.Context, group, name, prompt string, limit int, _ string) (ProbeResult, error) {
 				assert.Equal(t, "public", group)
 				assert.Equal(t, "gpt-4o", name)
 				if prompt == s.CandyPrompt {
@@ -566,7 +566,7 @@ func TestBenchmarkSVGPromptBatch(t *testing.T) {
 			require.NoError(t, err)
 			now := time.Date(2026, time.November, 16, 12, 0, 15, 0, time.Local).Unix()
 			require.NoError(t, db.Create(&GroupState{GroupName: "later", LastAutoAt: now - 10}).Error)
-			h := taskHandler{execute: func(_ context.Context, _, _, prompt string, _ int) (ProbeResult, error) {
+			h := taskHandler{execute: func(_ context.Context, _, _, prompt string, _ int, _ string) (ProbeResult, error) {
 				if prompt == s.CandyPrompt {
 					return ProbeResult{Output: s.CandyAnswer}, nil
 				}
@@ -603,6 +603,97 @@ func TestBenchmarkSVGPromptBatch(t *testing.T) {
 	}
 }
 
+func TestBenchmarkProtocolMatrix(t *testing.T) {
+	dialects := []string{"sqlite"}
+	if os.Getenv("BENCHMARK_TEST_EXTERNAL") == "1" {
+		dialects = append(dialects, "mysql", "postgres")
+	}
+	for _, dialect := range dialects {
+		t.Run(dialect, func(t *testing.T) {
+			db := benchmarkTestDB(t, dialect)
+			now := time.Now().Unix()
+			legacy := Run{GroupName: "public", Model: "gpt-4o", Kind: "svg", Status: "passed", ChannelID: 9, CreatedAt: now - 60, Output: "<svg/>"}
+			require.NoError(t, db.Create(&legacy).Error)
+			state := GroupState{GroupName: "public", LastAutoAt: now - 3600, SVGSequence: 9}
+			require.NoError(t, db.Create(&state).Error)
+			for _, field := range []string{"Protocol", "CachedTokens", "TTFTMS", "Quota"} {
+				require.NoError(t, db.Migrator().DropColumn(&Run{}, field))
+			}
+			require.NoError(t, db.Migrator().DropColumn(&GroupState{}, "LastAlternate"))
+			for range 2 {
+				require.NoError(t, Migrate(db))
+			}
+			var old Run
+			require.NoError(t, db.First(&old, legacy.ID).Error)
+			assert.Equal(t, legacy, old)
+			var cursor GroupState
+			require.NoError(t, db.Take(&cursor).Error)
+			assert.Equal(t, state, cursor)
+			for _, index := range []string{"idx_benchmark_group_time", "idx_benchmark_created", "idx_benchmark_status", "idx_benchmark_source", "idx_benchmark_root"} {
+				assert.True(t, db.Migrator().HasIndex(&Run{}, index), index)
+			}
+			s := benchmarkTestSettings(t)
+			s.StartAt, s.Protocol = now, ProtocolAlternate
+			s.Groups[1].Protocol = ProtocolResponses
+			s.SVGPrompts = s.SVGPrompts[:1]
+			_, err := saveSettings(db, s)
+			require.NoError(t, err)
+			h := taskHandler{execute: func(_ context.Context, group, model, prompt string, limit int, protocol string) (ProbeResult, error) {
+				output := "21"
+				if prompt != s.CandyPrompt {
+					output = "<svg><circle/></svg>"
+				}
+				cached := 0
+				if protocol == ProtocolResponses {
+					cached = 80
+				}
+				return ProbeResult{Output: output, ChannelID: 9, Protocol: protocol, InputTokens: 100, CachedTokens: &cached, Quota: common.GetPointer(7), TTFTMS: common.GetPointer(int64(41))}, nil
+			}}
+			for i, task := range []model.SystemTask{{TaskID: "first"}, {TaskID: "manual", Payload: `{"group":"public"}`}, {TaskID: "second"}, {TaskID: "third"}} {
+				at := now + int64(max(i-1, 0))*3600
+				require.NoError(t, h.run(context.Background(), db, &task, at))
+				var runs []Run
+				require.NoError(t, db.Where("task_id = ?", task.TaskID).Find(&runs).Error)
+				want := 2
+				if i == 0 || i == 3 {
+					want++
+				}
+				require.Len(t, runs, want)
+				for _, run := range runs {
+					if run.GroupName == "fast" || i == 2 || i == 1 {
+						assert.Equal(t, ProtocolResponses, run.Protocol)
+					} else {
+						assert.Equal(t, ProtocolChat, run.Protocol)
+					}
+				}
+			}
+			extra := Run{GroupName: "public", Model: "gpt-4o", Kind: "svg", Prompt: s.SVGPrompts[0].Prompt, PromptName: "First", ChannelID: 9, Protocol: ProtocolChat, CreatedAt: now + 100, InputTokens: 300, CachedTokens: common.GetPointer(200), Status: "passed"}
+			require.NoError(t, db.Create(&extra).Error)
+			extra.ID, extra.CachedTokens = 0, common.GetPointer(400)
+			require.NoError(t, db.Create(&extra).Error)
+			extra.ID, extra.Prompt = 0, "Different prompt, same label"
+			require.NoError(t, db.Create(&extra).Error)
+			extra.ID, extra.ChannelID = 0, 39
+			require.NoError(t, db.Create(&extra).Error)
+			stats, err := protocolComparison(db, "public", "svg", now+7200)
+			require.NoError(t, err)
+			require.Len(t, stats, 4)
+			assert.Equal(t, ProtocolChat, stats[0].Protocol)
+			assert.Equal(t, 4, stats[0].Attempts)
+			assert.Equal(t, 3, stats[0].CacheSamples)
+			assert.Equal(t, int64(500), stats[0].InputTokens)
+			assert.Equal(t, int64(200), stats[0].CachedTokens)
+			assert.Equal(t, int64(14), stats[0].Quota)
+			assert.Equal(t, int64(82), stats[0].TTFTMS)
+			assert.Equal(t, ProtocolResponses, stats[1].Protocol)
+			assert.Equal(t, 1, stats[1].Attempts)
+			assert.Equal(t, stats[0].PromptID, stats[1].PromptID)
+			assert.NotEqual(t, stats[0].PromptID, stats[2].PromptID)
+			assert.Equal(t, 39, stats[3].ChannelID)
+		})
+	}
+}
+
 func TestBenchmarkRejectsInvalidConfiguration(t *testing.T) {
 	db := benchmarkTestDB(t, "sqlite")
 	base := benchmarkTestSettings(t)
@@ -611,6 +702,8 @@ func TestBenchmarkRejectsInvalidConfiguration(t *testing.T) {
 		edit func(*Settings)
 	}{
 		{"too frequent", func(s *Settings) { s.IntervalMinutes = 1 }},
+		{"invalid protocol", func(s *Settings) { s.Protocol = "other" }},
+		{"invalid override", func(s *Settings) { s.Groups[0].Protocol = "other" }},
 		{"negative start time", func(s *Settings) { s.StartAt = -1 }},
 		{"unsupported history range", func(s *Settings) { s.HistoryHours = 36 }},
 		{"unbounded timeout", func(s *Settings) { s.TimeoutSeconds = 601 }},
@@ -694,7 +787,7 @@ func TestBenchmarkCancellationAndWorkerFailurePersistInterruption(t *testing.T) 
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			var once sync.Once
-			h := taskHandler{execute: func(ctx context.Context, _, _, _ string, _ int) (ProbeResult, error) {
+			h := taskHandler{execute: func(ctx context.Context, _, _, _ string, _ int, _ string) (ProbeResult, error) {
 				if fail == "panic" {
 					panic("provider panic")
 				}
@@ -899,7 +992,7 @@ func TestBenchmarkRegenerationMatrix(t *testing.T) {
 					require.NoError(t, db.First(&saved, regenerated.ID).Error)
 					assert.Equal(t, "running", saved.Status)
 					calls := 0
-					h := regenerationHandler{execute: func(_ context.Context, group, model, prompt string, limit int) (ProbeResult, error) {
+					h := regenerationHandler{execute: func(_ context.Context, group, model, prompt string, limit int, _ string) (ProbeResult, error) {
 						calls++
 						assert.Equal(t, source.GroupName, group)
 						assert.Equal(t, source.Model, model)
@@ -964,7 +1057,7 @@ func TestBenchmarkRegenerationInterruptedOrDisabled(t *testing.T) {
 				require.NoError(t, err)
 			}
 			calls := 0
-			handler := regenerationHandler{execute: func(ctx context.Context, _, _, _ string, _ int) (ProbeResult, error) {
+			handler := regenerationHandler{execute: func(ctx context.Context, _, _, _ string, _ int, _ string) (ProbeResult, error) {
 				calls++
 				if failure == "panic" {
 					panic("provider credentials must never leak")
@@ -993,9 +1086,10 @@ func TestBenchmarkViewerAndAdminAuthorization(t *testing.T) {
 	db := benchmarkTestDB(t, "sqlite")
 	require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserSession{}, &model.UserAccessToken{}, &model.AuditLog{}))
 	s := benchmarkTestSettings(t)
+	s.Groups[0].Protocol = ProtocolAlternate
 	s, err := saveSettings(db, s)
 	require.NoError(t, err)
-	source := Run{GroupName: "public", Kind: "candy", Model: "gpt-4o", Prompt: "saved", Expected: "21", Status: "wrong_answer"}
+	source := Run{GroupName: "public", Kind: "candy", Model: "gpt-4o", Prompt: "saved", Expected: "21", Status: "wrong_answer", ChannelID: 39, Protocol: ProtocolChat, CreatedAt: time.Now().Unix(), CachedTokens: common.GetPointer(0)}
 	require.NoError(t, db.Create(&source).Error)
 	previousDB, previousLogs := model.DB, model.LOG_DB
 	previousRedis, previousRate, previousSecret := common.RedisEnabled, common.CriticalRateLimitEnable, common.SessionSecret
@@ -1038,6 +1132,10 @@ func TestBenchmarkViewerAndAdminAuthorization(t *testing.T) {
 		router.ServeHTTP(response, req)
 		return response
 	}
+	comparison := "/admin/comparison?group=public&kind=candy"
+	assert.Equal(t, http.StatusForbidden, requestOperation(common.RoleCommonUser, "", http.MethodGet, comparison, nil).Code)
+	assert.Contains(t, requestOperation(common.RoleAdminUser, "", http.MethodGet, comparison, nil).Body.String(), `"channel_id":39`)
+	assert.Equal(t, http.StatusNotFound, requestOperation(common.RoleAdminUser, "", http.MethodGet, "/admin/comparison?group=private&kind=candy", nil).Code)
 	for _, adminOnly := range []bool{false, true, false} {
 		s.AdminOnly = adminOnly
 		s, err = saveSettings(db, s)
@@ -1053,6 +1151,14 @@ func TestBenchmarkViewerAndAdminAuthorization(t *testing.T) {
 				}
 				assert.Equal(t, http.StatusOK, response.Code, path)
 				assert.Contains(t, response.Body.String(), `"success":true`)
+				if role >= common.RoleAdminUser && strings.HasPrefix(path, "/runs/") {
+					assert.Contains(t, response.Body.String(), `"admin_metrics"`)
+					assert.Contains(t, response.Body.String(), `"cached_tokens":0`)
+				} else {
+					for _, field := range []string{"admin_metrics", "channel_id", "protocol", "cached_tokens", "ttft_ms", "quota"} {
+						assert.NotContains(t, response.Body.String(), field)
+					}
+				}
 			}
 		}
 	}

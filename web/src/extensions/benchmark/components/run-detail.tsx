@@ -44,17 +44,20 @@ import {
 import type { BenchmarkRun, RunSelection } from '../types'
 import { ArtworkDetail } from './artwork-detail'
 import { ArtworkResult, ArtworkZoom } from './artwork-preview'
+import { ProbeMetrics } from './protocol-comparison'
 import { RegenerateResult } from './regenerate-result'
 import { ResultActions } from './result-actions'
 
 function useBenchmarkRun(id: number, version: number | null) {
   const runId = version ?? id
+  const role = useAuthStore((state) => state.auth.user?.role ?? ROLE.GUEST)
   return useQuery({
     queryKey: [
       'benchmark',
       'run',
       runId,
       version === null ? 'latest' : 'exact',
+      role,
     ],
     queryFn: () => getBenchmarkRun(runId, version === null),
     refetchInterval: (q) => (q.state.data?.status === 'running' ? 5000 : false),
@@ -226,6 +229,7 @@ function ResultContent(props: {
           )}
         </div>
       )}
+      {role >= ROLE.ADMIN && <ProbeMetrics run={run} inline={props.inline} />}
       {role >= ROLE.ADMIN && (
         <ResultActions
           key={`${run.id}-${run.reviewed_at ?? 0}`}

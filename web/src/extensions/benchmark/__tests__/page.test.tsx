@@ -45,7 +45,12 @@ import { useAuthStore } from '@/stores/auth-store'
 
 import { groupStatus } from '../hooks/use-run-statuses'
 import { BenchmarkPage } from '../index'
-import type { BenchmarkGroup, BenchmarkRun, Snapshot } from '../types'
+import type {
+  BenchmarkGroup,
+  BenchmarkRun,
+  ProtocolStats,
+  Snapshot,
+} from '../types'
 
 const clients: QueryClient[] = []
 let stylesheet: HTMLStyleElement
@@ -161,9 +166,11 @@ function renderPage(
   {
     translations = i18next,
     details = [run],
+    comparison = [],
   }: {
     translations?: i18n
     details?: BenchmarkRun[]
+    comparison?: ProtocolStats[]
   } = {}
 ) {
   const client = createAppQueryClient()
@@ -174,6 +181,9 @@ function renderPage(
   clients.push(client)
   const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
     if (url.endsWith('/snapshot')) return { data: { success: true, data } }
+    if (url.endsWith('/admin/comparison')) {
+      return { data: { success: true, data: comparison } }
+    }
     const detail = details.find((item) => url.endsWith(`/runs/${item.id}`))
     if (detail) return { data: { success: true, data: detail } }
     if (url.endsWith('/artworks')) {
@@ -848,17 +858,107 @@ it('offers retry after an API failure and explains when the feature is disabled'
   ).toBeVisible()
 })
 
-it('hides regeneration from ordinary users even when an original result is open', async () => {
+it('loads the selected protocol comparison on demand and distinguishes zero cache hits from missing data', async () => {
+  const user = userEvent.setup()
+  useAuthStore
+    .getState()
+    .auth.setUser({ id: 1, username: 'admin', role: ROLE.ADMIN })
+  const sample: ProtocolStats = {
+    channel_id: 9,
+    model: group.model,
+    prompt_id: 20,
+    prompt_name: 'Octopus',
+    protocol: 'chat',
+    attempts: 3,
+    passed: 2,
+    cache_samples: 2,
+    input_tokens: 500,
+    cached_tokens: 0,
+    billed: 2,
+    quota: 5000,
+    timed: 2,
+    ttft_ms: 620,
+  }
+  const get = renderPage(
+    {
+      ...snapshot,
+      groups: [{ ...group, svg_enabled: true }, snapshot.groups[1]],
+    },
+    {
+      comparison: [
+        sample,
+        { ...sample, protocol: 'responses', cache_samples: 0, input_tokens: 0 },
+      ],
+    }
+  )
+  const button = await screen.findByRole('button', {
+    name: 'Compare protocols',
+  })
+  await waitFor(() => expect(button).toBeEnabled())
+  const endpoint = '/api/extensions/benchmark/admin/comparison'
+  expect(get).not.toHaveBeenCalledWith(endpoint, expect.anything())
+  await user.click(button)
+  const dialog = within(
+    await screen.findByRole('dialog', { name: 'Compare protocols' })
+  )
+  expect(await dialog.findByText('0%')).toBeVisible()
+  expect(dialog.getByText('250')).toBeVisible()
+  expect(dialog.getAllByText('310 ms')).toHaveLength(2)
+  expect(dialog.getAllByText('—')).toHaveLength(2)
+  expect(get).toHaveBeenCalledWith(endpoint, {
+    params: { group: group.group, kind: 'svg' },
+  })
+  await user.selectOptions(dialog.getByLabelText('Group'), 'gpt-fast')
+  await user.selectOptions(dialog.getByLabelText('Type'), 'candy')
+  await waitFor(() =>
+    expect(get).toHaveBeenCalledWith(endpoint, {
+      params: { group: 'gpt-fast', kind: 'candy' },
+    })
+  )
+})
+
+const reportedRun: BenchmarkRun = {
+  ...run,
+  admin_metrics: {
+    channel_id: 39,
+    protocol: 'responses',
+    cached_tokens: 24,
+    quota: 500,
+    ttft_ms: 92,
+  },
+}
+
+it('shows cache reads, missed input and first token timing in administrator details', async () => {
+  const user = userEvent.setup()
+  useAuthStore
+    .getState()
+    .auth.setUser({ id: 1, username: 'admin', role: ROLE.ADMIN })
+  renderPage(snapshot, { details: [reportedRun] })
+  await user.click(await screen.findByRole('button', { name: 'gpt-public' }))
+  expect(await screen.findByText('Responses')).toBeVisible()
+  expect(screen.getByText('#39')).toBeVisible()
+  expect(screen.getByText('80%')).toBeVisible()
+  expect(
+    screen.getByText('Uncached input tokens').nextElementSibling
+  ).toHaveTextContent('6')
+  expect(screen.getByText('92 ms')).toBeVisible()
+})
+
+it('hides regeneration and protocol metrics from ordinary users even when an original result is open', async () => {
   const user = userEvent.setup()
   useAuthStore
     .getState()
     .auth.setUser({ id: 2, username: 'member', role: ROLE.USER })
-  renderPage()
+  renderPage(snapshot, { details: [reportedRun] })
   expect(
     screen.queryByRole('button', { name: 'Clean up history' })
   ).not.toBeInTheDocument()
   await user.click(await screen.findByRole('button', { name: 'gpt-public' }))
   expect(await screen.findByText('The saved candy question')).toBeVisible()
+  expect(screen.queryByText('Cache hit rate')).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('button', { name: 'Compare protocols' })
+  ).not.toBeInTheDocument()
   expect(
     screen.queryByRole('button', { name: 'Regenerate result' })
   ).not.toBeInTheDocument()

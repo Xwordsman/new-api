@@ -3,7 +3,9 @@ package controller
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -19,15 +21,23 @@ import (
 
 // RunBenchmarkProbe samples the same group routing pool as an API request and
 // uses the channel-test executor (platform expense; no user wallet deduction).
-func RunBenchmarkProbe(ctx context.Context, group, modelName, prompt string, maxTokens int) (benchmark.ProbeResult, error) {
+func RunBenchmarkProbe(ctx context.Context, group, modelName, prompt string, maxTokens int, protocol string) (benchmark.ProbeResult, error) {
 	result := benchmark.ProbeResult{}
 	if maxTokens < 16 || maxTokens > 32768 {
 		return result, errors.New("invalid benchmark token limit")
 	}
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	path := "/v1/chat/completions"
-	if strings.Contains(strings.ToLower(modelName), "codex") {
+	switch protocol {
+	case "", benchmark.ProtocolAuto:
+		if strings.Contains(strings.ToLower(modelName), "codex") {
+			path = "/v1/responses"
+		}
+	case benchmark.ProtocolResponses:
 		path = "/v1/responses"
+	case benchmark.ProtocolChat:
+	default:
+		return result, errors.New("invalid benchmark protocol")
 	}
 	c.Request = httptest.NewRequestWithContext(ctx, http.MethodPost, path, nil)
 	common.SetContextKey(c, constant.ContextKeyUsingGroup, group)
@@ -41,8 +51,10 @@ func RunBenchmarkProbe(ctx context.Context, group, modelName, prompt string, max
 		return result, err
 	}
 	endpoint := string(constant.EndpointTypeOpenAI)
+	result.Protocol = benchmark.ProtocolChat
 	if path == "/v1/responses" || channel.Type == constant.ChannelTypeCodex {
 		endpoint = string(constant.EndpointTypeOpenAIResponse)
+		result.Protocol = benchmark.ProtocolResponses
 	}
 	response := executeChannelTest(ctx, channel, userID, modelName, endpoint, true, &channelProbeOptions{group: group, prompt: prompt, maxTokens: uint(maxTokens)})
 	if response.localErr != nil {
@@ -51,12 +63,18 @@ func RunBenchmarkProbe(ctx context.Context, group, modelName, prompt string, max
 	if response.newAPIError != nil {
 		return result, errors.New("benchmark upstream response failed")
 	}
+	result.Quota, result.TTFTMS = response.quota, response.ttftMS
+	stream, err := benchmarkStreamOutput(response.body, result.Protocol == benchmark.ProtocolResponses)
 	if response.usage != nil {
 		result.InputTokens = response.usage.PromptTokens
 		result.OutputTokens = response.usage.CompletionTokens
+		if cached := response.usage.PromptTokensDetails.CachedTokens; cached > 0 {
+			result.CachedTokens = &cached
+		} else if !common.GetContextKeyBool(response.context, constant.ContextKeyLocalCountTokens) {
+			result.CachedTokens = stream.cachedTokens
+		}
 	}
-	output, truncated, err := benchmarkStreamOutput(response.body, endpoint == string(constant.EndpointTypeOpenAIResponse))
-	result.Output, result.Truncated = output, truncated
+	result.Output, result.Truncated = stream.output, stream.truncated
 	return result, err
 }
 
@@ -90,8 +108,8 @@ func RunChannelMonitorProbe(ctx context.Context, group, modelName string) (chann
 	if response.localErr != nil || response.newAPIError != nil {
 		return result, errors.New("monitor upstream request failed")
 	}
-	output, _, err := benchmarkStreamOutput(response.body, endpoint == string(constant.EndpointTypeOpenAIResponse))
-	if err != nil || strings.TrimSpace(output) == "" {
+	stream, err := benchmarkStreamOutput(response.body, endpoint == string(constant.EndpointTypeOpenAIResponse))
+	if err != nil || strings.TrimSpace(stream.output) == "" {
 		return result, errors.New("monitor empty or interrupted response")
 	}
 	if response.usage != nil {
@@ -102,13 +120,32 @@ func RunChannelMonitorProbe(ctx context.Context, group, modelName string) (chann
 	return result, nil
 }
 
+type benchmarkStream struct {
+	output       string
+	truncated    bool
+	cachedTokens *int
+}
+
+// The normalized usage uses an int for cache reads. Preserve the distinction
+// between an explicit zero and a stream with no cache reporting.
+type benchmarkUsage struct {
+	Prompt struct {
+		Cached *int `json:"cached_tokens"`
+	} `json:"prompt_tokens_details"`
+	Input struct {
+		Cached *int `json:"cached_tokens"`
+	} `json:"input_tokens_details"`
+	Hits *int `json:"prompt_cache_hit_tokens"`
+}
+
 // benchmarkStreamOutput grades only user-visible output, never reasoning or
 // tool deltas. A protocol terminal is required even if an adaptor emitted DONE
 // after an interrupted stream. Responses terminal output replaces deltas so
 // the same answer is not concatenated twice.
-func benchmarkStreamOutput(body []byte, responses bool) (string, bool, error) {
+func benchmarkStreamOutput(body []byte, responses bool) (benchmarkStream, error) {
+	var stream benchmarkStream
 	var output strings.Builder
-	terminal, truncated := false, false
+	terminal := false
 	scanner := bufio.NewScanner(bytes.NewReader(body))
 	scanner.Buffer(make([]byte, 4096), 8<<20)
 	for scanner.Scan() {
@@ -121,9 +158,10 @@ func benchmarkStreamOutput(body []byte, responses bool) (string, bool, error) {
 			continue
 		}
 		var event struct {
-			Type    string `json:"type"`
-			Delta   string `json:"delta"`
-			Error   any    `json:"error"`
+			Usage   json.RawMessage `json:"usage"`
+			Type    string          `json:"type"`
+			Delta   string          `json:"delta"`
+			Error   any             `json:"error"`
 			Choices []struct {
 				Index int `json:"index"`
 				Delta struct {
@@ -132,7 +170,8 @@ func benchmarkStreamOutput(body []byte, responses bool) (string, bool, error) {
 				FinishReason *string `json:"finish_reason"`
 			} `json:"choices"`
 			Response *struct {
-				Status string `json:"status"`
+				Usage  json.RawMessage `json:"usage"`
+				Status string          `json:"status"`
 				Output []struct {
 					Type    string `json:"type"`
 					Content []struct {
@@ -143,15 +182,21 @@ func benchmarkStreamOutput(body []byte, responses bool) (string, bool, error) {
 			} `json:"response"`
 		}
 		if common.UnmarshalJsonStr(line, &event) != nil || event.Error != nil || event.Type == "error" || event.Type == "response.failed" || event.Type == "response.cancelled" {
-			return "", false, errors.New("benchmark stream failed")
+			return stream, errors.New("benchmark stream failed")
 		}
 		if responses {
 			switch event.Type {
 			case "response.output_text.delta":
 				output.WriteString(event.Delta)
-			case "response.completed", "response.incomplete":
+			case "response.completed", "response.incomplete", "response.done":
 				terminal = true
-				truncated = event.Type == "response.incomplete"
+				stream.truncated = event.Type == "response.incomplete" || (event.Response != nil && event.Response.Status == "incomplete")
+				if event.Response != nil {
+					var usage benchmarkUsage
+					if common.Unmarshal(event.Response.Usage, &usage) == nil {
+						stream.cachedTokens = cmp.Or(usage.Input.Cached, usage.Prompt.Cached, usage.Hits)
+					}
+				}
 				if event.Response != nil && event.Response.Output != nil {
 					output.Reset()
 					for _, item := range event.Response.Output {
@@ -167,6 +212,12 @@ func benchmarkStreamOutput(body []byte, responses bool) (string, bool, error) {
 				}
 			}
 		} else {
+			if len(event.Usage) > 0 {
+				var usage benchmarkUsage
+				if common.Unmarshal(event.Usage, &usage) == nil {
+					stream.cachedTokens = cmp.Or(usage.Prompt.Cached, usage.Input.Cached, usage.Hits, stream.cachedTokens)
+				}
+			}
 			for _, choice := range event.Choices {
 				if choice.Index != 0 {
 					continue
@@ -174,16 +225,17 @@ func benchmarkStreamOutput(body []byte, responses bool) (string, bool, error) {
 				output.WriteString(choice.Delta.Content)
 				if choice.FinishReason != nil && *choice.FinishReason != "" {
 					terminal = true
-					truncated = *choice.FinishReason != "stop"
+					stream.truncated = *choice.FinishReason != "stop"
 				}
 			}
 		}
 		if output.Len() > 512<<10 {
-			return "", false, errors.New("benchmark output too large")
+			return stream, errors.New("benchmark output too large")
 		}
 	}
 	if scanner.Err() != nil || !terminal {
-		return "", false, errors.New("benchmark stream interrupted")
+		return stream, errors.New("benchmark stream interrupted")
 	}
-	return output.String(), truncated, nil
+	stream.output = output.String()
+	return stream, nil
 }

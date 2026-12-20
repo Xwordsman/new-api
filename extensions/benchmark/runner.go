@@ -21,12 +21,16 @@ const maxOutputBytes = 512 << 10
 
 // ProbeExecutor is supplied by the gateway so probes share the existing
 // provider adapters, model mapping and channel parameter overrides.
-type ProbeExecutor func(context.Context, string, string, string, int) (ProbeResult, error)
+type ProbeExecutor func(ctx context.Context, group, model, prompt string, maxTokens int, protocol string) (ProbeResult, error)
 
 type ProbeResult struct {
 	Output       string
 	Truncated    bool
 	ChannelID    int
+	Protocol     string
+	CachedTokens *int
+	Quota        *int
+	TTFTMS       *int64
 	InputTokens  int
 	OutputTokens int
 }
@@ -219,6 +223,16 @@ func (h taskHandler) run(ctx context.Context, db *gorm.DB, task *model.SystemTas
 		}
 		state.GroupName = g.Group
 		base := Run{GroupName: g.Group, Model: g.Model, Status: "running", CreatedAt: now, TaskID: task.TaskID, Manual: payload.Group != ""}
+		base.Protocol = g.protocol(s)
+		if base.Protocol == ProtocolAlternate {
+			base.Protocol = ProtocolChat
+			if state.LastAlternate == ProtocolChat {
+				base.Protocol = ProtocolResponses
+			}
+			if !base.Manual {
+				state.LastAlternate = base.Protocol
+			}
+		}
 		if g.CandyEnabled {
 			r := base
 			r.Kind, r.Prompt, r.Expected = "candy", s.CandyPrompt, s.CandyAnswer
@@ -246,7 +260,7 @@ func (h taskHandler) run(ctx context.Context, db *gorm.DB, task *model.SystemTas
 		}
 		return tx.Clauses(clause.OnConflict{
 			Columns:   []clause.Column{{Name: "group_name"}},
-			DoUpdates: clause.AssignmentColumns([]string{"last_auto_at", "svg_sequence"}),
+			DoUpdates: clause.AssignmentColumns([]string{"last_auto_at", "svg_sequence", "last_alternate"}),
 		}).Create(&states).Error
 	}); err != nil {
 		return err
@@ -355,7 +369,7 @@ func (h taskHandler) probe(ctx context.Context, db *gorm.DB, s Settings, run Run
 	probeCtx, cancel := context.WithTimeout(ctx, time.Duration(s.TimeoutSeconds)*time.Second)
 	defer cancel()
 	start := time.Now()
-	result, err := h.execute(probeCtx, run.GroupName, run.Model, run.Prompt, maxTokens)
+	result, err := h.execute(probeCtx, run.GroupName, run.Model, run.Prompt, maxTokens, run.Protocol)
 	grade := evaluate(run, result, err)
 	if errors.Is(probeCtx.Err(), context.DeadlineExceeded) {
 		grade = evaluation{status: "timeout", code: "timeout"}
@@ -374,6 +388,7 @@ func (h taskHandler) probe(ctx context.Context, db *gorm.DB, s Settings, run Run
 		"status": grade.status, "error_code": grade.code, "output": result.Output, "channel_id": result.ChannelID,
 		"quality": grade.quality, "quality_reason": grade.reason,
 		"input_tokens": result.InputTokens, "output_tokens": result.OutputTokens,
+		"protocol": result.Protocol, "cached_tokens": result.CachedTokens, "quota": result.Quota, "ttft_ms": result.TTFTMS,
 		"latency_ms": time.Since(start).Milliseconds(), "finished_at": time.Now().Unix(),
 	}).Error
 }

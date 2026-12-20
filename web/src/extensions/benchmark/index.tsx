@@ -53,6 +53,7 @@ import { getBenchmarkSnapshot } from './api'
 import { ArtworkGallery } from './components/artwork-gallery'
 import { GroupCard } from './components/group-card'
 import { HistoryCleanup } from './components/history-cleanup'
+import { ProtocolComparison } from './components/protocol-comparison'
 import { RunDetail } from './components/run-detail'
 import { groupStatus, useRunStatuses } from './hooks/use-run-statuses'
 import type { RunSelection } from './types'
@@ -206,7 +207,10 @@ export function BenchmarkPage() {
         actions={
           <div className='monitor-controls flex flex-wrap items-center gap-3'>
             {role >= ROLE.ADMIN && (
-              <HistoryCleanup groups={groups.map((item) => item.group)} />
+              <>
+                <ProtocolComparison groups={groups} selected={group} />
+                <HistoryCleanup groups={groups.map((item) => item.group)} />
+              </>
             )}
             <div className='flex items-center gap-2'>
               <Switch

@@ -64,6 +64,12 @@ export function BenchmarkSettingsForm(props: { data: SettingsResponse }) {
   })
   const prompts = useFieldArray({ control: form.control, name: 'svg_prompts' })
   const groups = useWatch({ control: form.control, name: 'groups' })
+  const protocols = [
+    { value: 'auto', label: t('Auto') },
+    { value: 'chat', label: 'Chat Completions · /v1/chat/completions' },
+    { value: 'responses', label: 'Responses · /v1/responses' },
+    { value: 'alternate', label: t('Alternate Chat and Responses') },
+  ]
   const save = useMutation({
     mutationFn: saveBenchmarkSettings,
     onSuccess: async (settings) => {
@@ -144,6 +150,30 @@ export function BenchmarkSettingsForm(props: { data: SettingsResponse }) {
               ))}
             </div>
             <div className='grid gap-5 sm:grid-cols-2 lg:grid-cols-3'>
+              <FormField
+                control={form.control}
+                name='protocol'
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>{t('Default request protocol')}</FormLabel>
+                    <FormControl>
+                      <NativeSelect {...field} className='w-full'>
+                        {protocols.map(({ value, label }) => (
+                          <NativeSelectOption key={value} value={value}>
+                            {label}
+                          </NativeSelectOption>
+                        ))}
+                      </NativeSelect>
+                    </FormControl>
+                    <FormDescription>
+                      {t(
+                        'Alternate protocols on scheduled checks, starting with Chat. Each group switches independently. Codex channels always use Responses.'
+                      )}
+                    </FormDescription>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
               <FormField
                 control={form.control}
                 name='start_at'
@@ -312,7 +342,7 @@ export function BenchmarkSettingsForm(props: { data: SettingsResponse }) {
                   <span className='min-w-0 break-all'>{group.group}</span>
                 </AccordionTrigger>
                 <AccordionContent className='space-y-5 border-t p-5'>
-                  <div className='grid gap-5 sm:grid-cols-2'>
+                  <div className='grid gap-5 sm:grid-cols-2 lg:grid-cols-3'>
                     <FormField
                       control={form.control}
                       name={`groups.${index}.model`}
@@ -327,6 +357,32 @@ export function BenchmarkSettingsForm(props: { data: SettingsResponse }) {
                               .find((g) => g.group === group.group)
                               ?.models.join(' · ')}
                           </FormDescription>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                    <FormField
+                      control={form.control}
+                      name={`groups.${index}.protocol`}
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel>{t('Group request protocol')}</FormLabel>
+                          <FormControl>
+                            <NativeSelect
+                              {...field}
+                              value={field.value ?? ''}
+                              className='w-full'
+                            >
+                              <NativeSelectOption value=''>
+                                {t('Inherit global default')}
+                              </NativeSelectOption>
+                              {protocols.map(({ value, label }) => (
+                                <NativeSelectOption key={value} value={value}>
+                                  {label}
+                                </NativeSelectOption>
+                              ))}
+                            </NativeSelect>
+                          </FormControl>
                           <FormMessage />
                         </FormItem>
                       )}

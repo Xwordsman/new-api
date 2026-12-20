@@ -31,6 +31,7 @@ import type { SettingsResponse } from '../types'
 const fixture: SettingsResponse = {
   settings: {
     revision: 2,
+    protocol: 'auto',
     enabled: false,
     admin_only: false,
     start_at: 0,
@@ -150,6 +151,35 @@ it('inserts a newly selected group in pricing order and keeps the existing model
   await user.click(groups[0])
   expect(screen.getAllByRole('textbox', { name: 'Model' })[0]).toHaveValue(
     'gpt-5'
+  )
+  client.clear()
+})
+
+it('saves the default rotation and a fixed protocol for a single group', async () => {
+  const user = userEvent.setup()
+  const client = renderSettings()
+  const settings = {
+    ...fixture.settings,
+    protocol: 'alternate',
+    groups: [{ ...fixture.settings.groups[0], protocol: 'responses' }],
+  }
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true, data: settings } })
+  await user.selectOptions(
+    await screen.findByLabelText('Default request protocol'),
+    'alternate'
+  )
+  await user.click(screen.getByRole('button', { name: 'gpt-public' }))
+  const override = screen.getByLabelText('Group request protocol')
+  expect(override).toHaveValue('')
+  await user.selectOptions(override, 'responses')
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  await waitFor(() =>
+    expect(put).toHaveBeenCalledWith(
+      '/api/extensions/benchmark/admin/settings',
+      settings
+    )
   )
   client.clear()
 })

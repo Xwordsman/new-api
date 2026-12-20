@@ -19,6 +19,9 @@ For commercial licensing, please contact support@quantumnous.com
 import { z } from 'zod'
 
 const invalid = 'Invalid benchmark settings'
+const protocol = z.enum(['auto', 'chat', 'responses', 'alternate'], {
+  error: invalid,
+})
 const integer = (min: number, max: number) =>
   z.number({ error: invalid }).int(invalid).min(min, invalid).max(max, invalid)
 const text = (max: number) =>
@@ -36,6 +39,7 @@ const prompt = z
 export const benchmarkSettingsSchema = z
   .object({
     revision: integer(0, Number.MAX_SAFE_INTEGER),
+    protocol,
     enabled: z.boolean(),
     admin_only: z.boolean(),
     start_at: integer(0, 253402300799),
@@ -65,6 +69,7 @@ export const benchmarkSettingsSchema = z
         z
           .object({
             group: text(191),
+            protocol: protocol.or(z.literal('')).optional(),
             model: text(200),
             enabled: z.boolean(),
             interval_minutes: integer(0, 10080).refine(

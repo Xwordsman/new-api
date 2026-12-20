@@ -28,6 +28,7 @@ import type {
   RunSummary,
   HistorySelection,
   CleanupPreview,
+  ProtocolStats,
 } from './types'
 
 type Envelope<T> = { success: boolean; message: string; data: T }
@@ -55,6 +56,19 @@ export async function saveBenchmarkSettings(
 export async function getBenchmarkSnapshot(): Promise<Snapshot> {
   return requireServerSuccess(
     (await api.get<Envelope<Snapshot>>(`${base}/snapshot`)).data
+  ).data
+}
+
+export async function getProtocolComparison(
+  group: string,
+  kind: BenchmarkRun['kind']
+) {
+  return requireServerSuccess(
+    (
+      await api.get<Envelope<ProtocolStats[]>>(`${base}/admin/comparison`, {
+        params: { group, kind },
+      })
+    ).data
   ).data
 }
 
