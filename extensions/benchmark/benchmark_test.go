@@ -60,12 +60,16 @@ func benchmarkTestDB(t *testing.T, dialect string) *gorm.DB {
 	return db
 }
 
-func TestBenchmarkLegacySourceUsesLocalChecks(t *testing.T) {
+func benchmarkDialects() []string {
 	dialects := []string{"sqlite"}
 	if os.Getenv("BENCHMARK_TEST_EXTERNAL") == "1" {
 		dialects = append(dialects, "mysql", "postgres")
 	}
-	for _, dialect := range dialects {
+	return dialects
+}
+
+func TestBenchmarkLegacySourceUsesLocalChecks(t *testing.T) {
+	for _, dialect := range benchmarkDialects() {
 		t.Run(dialect, func(t *testing.T) {
 			db := benchmarkTestDB(t, dialect)
 			benchmarkTestSettings(t)
@@ -74,6 +78,8 @@ func TestBenchmarkLegacySourceUsesLocalChecks(t *testing.T) {
 			s, _, err := getSettings(db)
 			require.NoError(t, err)
 			assert.False(t, s.AdminOnly)
+			assert.True(t, s.CandyEnabled)
+			assert.True(t, s.SVGEnabled)
 			now := time.Date(2026, time.November, 16, 12, 0, 15, 0, time.Local).Unix()
 			h := taskHandler{execute: func(_ context.Context, group, name, prompt string, limit int, _ string) (ProbeResult, error) {
 				assert.Equal(t, "public", group)
@@ -214,7 +220,7 @@ func TestBenchmarkHistoryMatrix(t *testing.T) {
 			assert.Equal(t, before.Groups[0].NextAt, after.Groups[0].NextAt)
 			// Auditing is atomic: losing the audit store must preserve the result.
 			require.NoError(t, db.Migrator().DropTable(&HistoryAudit{}))
-			_, err = deleteHistory(db, []int64{first.ID}, 42)
+			_, err = deleteHistory(db, []int64{first.ID}, 42, "delete")
 			require.Error(t, err)
 			var count int64
 			require.NoError(t, db.Model(&Run{}).Where("id = ?", first.ID).Count(&count).Error)
@@ -223,6 +229,11 @@ func TestBenchmarkHistoryMatrix(t *testing.T) {
 			response = request(http.MethodDelete, path, nil)
 			assert.Contains(t, response.Body.String(), `"deleted_count":1`)
 			assert.Contains(t, response.Body.String(), `"next_run_id":`+strconv.FormatInt(second.ID, 10))
+			afterDelete, err := buildSnapshot(db, s, "member", now)
+			require.NoError(t, err)
+			assert.Equal(t, []deletedSlot{{Kind: "svg", CreatedAt: original.CreatedAt}}, afterDelete.Groups[0].DeletedSlots)
+			assert.Empty(t, afterDelete.Groups[0].Runs)
+			assert.Equal(t, totals{ManualTotal: 2}, afterDelete.Summary)
 			response = request(http.MethodGet, "/runs/"+strconv.FormatInt(second.ID, 10), nil)
 			assert.NotContains(t, response.Body.String(), `"output":"<svg><circle/></svg>"`)
 			assert.Contains(t, response.Body.String(), `"root_run_id":`+strconv.FormatInt(original.ID, 10))
@@ -281,6 +292,49 @@ func TestBenchmarkHistoryMatrix(t *testing.T) {
 				require.Len(t, gallery.Data.Items, page.count)
 				assert.Equal(t, page.firstID, gallery.Data.Items[0].ID)
 			}
+		})
+	}
+}
+
+func TestBenchmarkDeletedSlots(t *testing.T) {
+	for _, dialect := range benchmarkDialects() {
+		t.Run(dialect, func(t *testing.T) {
+			db := benchmarkTestDB(t, dialect)
+			s := benchmarkTestSettings(t)
+			now := time.Now().Unix()
+			candy := Run{GroupName: "public", Model: "gpt-4o", Kind: "candy", Status: "passed", CreatedAt: now - 3600}
+			require.NoError(t, db.Create(&candy).Error)
+			legacyID := candy.ID + 1
+			require.NoError(t, db.Create(&HistoryAudit{Action: "delete", RunID: legacyID, RootRunID: legacyID, GroupName: candy.GroupName, OldQuality: "normal", CreatedAt: now}).Error)
+			rows := []Run{
+				{ID: legacyID + 1, GroupName: "public", Model: "gpt-4o", Kind: "candy", Status: "passed", CreatedAt: now - 60},
+				{ID: legacyID + 2, GroupName: "public", Model: "other", Kind: "svg", Status: "passed", CreatedAt: now - 90},
+				{ID: legacyID + 3, GroupName: "public", Kind: "svg", Status: "passed", Manual: true, CreatedAt: now - 120},
+				{ID: legacyID + 4, GroupName: "public", Kind: "svg", Status: "passed", CreatedAt: now - 180},
+				{ID: legacyID + 5, GroupName: "public", Kind: "candy", Status: "passed", CreatedAt: now - 72*3600},
+			}
+			require.NoError(t, db.Create(&rows).Error)
+			for i, row := range rows {
+				action := "delete"
+				if i == 3 {
+					action = "cleanup"
+				}
+				_, err := deleteHistory(db, []int64{row.ID}, 42, action)
+				require.NoError(t, err)
+			}
+			data, err := buildSnapshot(db, s, "member", now)
+			require.NoError(t, err)
+			assert.ElementsMatch(t, []deletedSlot{{Kind: "svg", CreatedAt: candy.CreatedAt}, {Kind: "candy", CreatedAt: now - 60}}, data.Groups[0].DeletedSlots)
+			assert.Empty(t, data.Groups[1].DeletedSlots)
+			assert.Equal(t, totals{CandyTotal: 1, CandyPassed: 1}, data.Summary)
+
+			// Legacy SVG positions depend on the paired record even when candy is paused.
+			s.CandyEnabled = false
+			data, err = buildSnapshot(db, s, "member", now)
+			require.NoError(t, err)
+			assert.Equal(t, []deletedSlot{{Kind: "svg", CreatedAt: candy.CreatedAt}}, data.Groups[0].DeletedSlots)
+			assert.Empty(t, data.Groups[0].Runs)
+			assert.Empty(t, data.Summary)
 		})
 	}
 }
@@ -540,6 +594,84 @@ func TestBenchmarkSettingsAndScheduleMatrix(t *testing.T) {
 			for _, group := range data.Groups {
 				assert.Zero(t, group.NextAt, "disabled checks have no next detection time")
 			}
+		})
+	}
+}
+
+func TestBenchmarkGlobalSwitches(t *testing.T) {
+	for _, dialect := range benchmarkDialects() {
+		t.Run(dialect, func(t *testing.T) {
+			db := benchmarkTestDB(t, dialect)
+			s := benchmarkTestSettings(t)
+			s.Groups = s.Groups[:1]
+			previousDB := model.DB
+			model.DB = db
+			t.Cleanup(func() { model.DB = previousDB })
+			submit := func(form any) Settings {
+				t.Helper()
+				body, err := common.Marshal(form)
+				require.NoError(t, err)
+				recorder := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(recorder)
+				c.Request = httptest.NewRequest(http.MethodPut, "/settings", strings.NewReader(string(body)))
+				updateSettings(c)
+				require.Contains(t, recorder.Body.String(), `"success":true`)
+				stored, _, err := getSettings(db)
+				require.NoError(t, err)
+				return stored
+			}
+			now := time.Date(2026, time.November, 16, 12, 0, 15, 0, time.Local).Unix()
+			var mu sync.Mutex
+			var calls []string
+			h := taskHandler{execute: func(_ context.Context, _, _, prompt string, _ int, _ string) (ProbeResult, error) {
+				mu.Lock()
+				calls = append(calls, prompt)
+				mu.Unlock()
+				if prompt == s.CandyPrompt {
+					return ProbeResult{Output: "21"}, nil
+				}
+				return ProbeResult{Output: "<svg><circle/></svg>"}, nil
+			}}
+			for i, tc := range []struct {
+				candy, svg bool
+				want       []string
+			}{
+				{true, false, []string{s.CandyPrompt}},
+				{false, true, []string{"Draw first"}},
+				{false, false, nil},
+			} {
+				s.CandyEnabled, s.SVGEnabled = tc.candy, tc.svg
+				s.SVGPrompts = nil
+				if tc.svg {
+					s.SVGPrompts = []SVGPrompt{{Name: "First", Prompt: "Draw first", Enabled: true}}
+				}
+				s = submit(s)
+				assert.True(t, s.Groups[0].CandyEnabled && s.Groups[0].SVGEnabled)
+				calls = nil
+				require.NoError(t, h.run(context.Background(), db, &model.SystemTask{TaskID: strconv.Itoa(i)}, now))
+				assert.Equal(t, tc.want, calls)
+				data, err := buildSnapshot(db, s, "member", now)
+				require.NoError(t, err)
+				require.Len(t, data.Groups, 1)
+				group := data.Groups[0]
+				assert.Equal(t, tc.candy, group.CandyEnabled)
+				assert.Equal(t, tc.svg, group.SVGEnabled)
+				assert.Equal(t, tc.candy || tc.svg, group.NextAt > 0)
+				assert.Len(t, group.Runs, len(tc.want))
+				assert.Equal(t, tc.candy, data.Summary.CandyTotal == 1)
+				assert.Equal(t, tc.svg, data.Summary.SVGTotal == 1)
+				now += 3600
+			}
+			// A settings page left open before the upgrade must preserve both switches.
+			body, err := common.Marshal(s)
+			require.NoError(t, err)
+			var oldForm map[string]any
+			require.NoError(t, common.Unmarshal(body, &oldForm))
+			delete(oldForm, "candy_enabled")
+			delete(oldForm, "svg_enabled")
+			stored := submit(oldForm)
+			assert.False(t, stored.CandyEnabled)
+			assert.False(t, stored.SVGEnabled)
 		})
 	}
 }
@@ -1039,7 +1171,7 @@ func TestBenchmarkRegenerationMatrix(t *testing.T) {
 }
 
 func TestBenchmarkRegenerationInterruptedOrDisabled(t *testing.T) {
-	for _, failure := range []string{"cancel", "panic", "disabled"} {
+	for _, failure := range []string{"cancel", "panic", "disabled", "candy disabled"} {
 		t.Run(failure, func(t *testing.T) {
 			db := benchmarkTestDB(t, "sqlite")
 			s := benchmarkTestSettings(t)
@@ -1051,8 +1183,10 @@ func TestBenchmarkRegenerationInterruptedOrDisabled(t *testing.T) {
 			require.NoError(t, err)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			if failure == "disabled" {
-				s.Enabled = false
+			disabled := failure == "disabled" || failure == "candy disabled"
+			if disabled {
+				s.Enabled = failure != "disabled"
+				s.CandyEnabled = failure != "candy disabled"
 				_, err = saveSettings(db, s)
 				require.NoError(t, err)
 			}
@@ -1067,7 +1201,7 @@ func TestBenchmarkRegenerationInterruptedOrDisabled(t *testing.T) {
 				return ProbeResult{}, ctx.Err()
 			}}
 			err = handler.run(ctx, db, &model.SystemTask{TaskID: run.TaskID})
-			if failure == "disabled" {
+			if disabled {
 				require.NoError(t, err)
 				assert.Zero(t, calls)
 			} else {
@@ -1152,6 +1286,7 @@ func TestBenchmarkViewerAndAdminAuthorization(t *testing.T) {
 				assert.Equal(t, http.StatusOK, response.Code, path)
 				assert.Contains(t, response.Body.String(), `"success":true`)
 				if role >= common.RoleAdminUser && strings.HasPrefix(path, "/runs/") {
+					assert.Contains(t, response.Body.String(), `"can_regenerate":true`)
 					assert.Contains(t, response.Body.String(), `"admin_metrics"`)
 					assert.Contains(t, response.Body.String(), `"cached_tokens":0`)
 				} else {
@@ -1184,7 +1319,7 @@ func TestBenchmarkViewerAndAdminAuthorization(t *testing.T) {
 		assert.NotContains(t, response.Body.String(), credentials[role])
 		require.NoError(t, db.Session(&gorm.Session{AllowGlobalUpdate: true}).Delete(&model.SystemTask{}).Error)
 	}
-	for _, edit := range []string{"running", "plugin", "group", "kind"} {
+	for _, edit := range []string{"running", "plugin", "group", "kind", "global candy"} {
 		t.Run(edit, func(t *testing.T) {
 			modified := s
 			modified.Groups = append([]GroupSettings(nil), s.Groups...)
@@ -1199,6 +1334,9 @@ func TestBenchmarkViewerAndAdminAuthorization(t *testing.T) {
 			}
 			if edit == "kind" {
 				modified.Groups[0].CandyEnabled = false
+			}
+			if edit == "global candy" {
+				modified.CandyEnabled = false
 			}
 			_, err = saveSettings(db, modified)
 			require.NoError(t, err)

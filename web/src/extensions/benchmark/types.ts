@@ -33,6 +33,8 @@ export type BenchmarkSettings = {
   revision: number
   enabled: boolean
   admin_only: boolean
+  candy_enabled: boolean
+  svg_enabled: boolean
   start_at: number
   interval_minutes: number
   timeout_seconds: number
@@ -77,6 +79,7 @@ export type RunSummary = {
 }
 
 export type BenchmarkRun = RunSummary & {
+  can_regenerate?: boolean
   admin_metrics?: {
     channel_id: number
     protocol: 'chat' | 'responses' | ''
@@ -127,10 +130,13 @@ export type Totals = {
 export type HistorySelection = { group: string; after: number; before: number }
 export type CleanupPreview = { ids: number[]; count: number }
 
+export type DeletedSlot = Pick<RunSummary, 'kind' | 'created_at'>
+
 export type BenchmarkGroup = BenchmarkGroupSettings & {
   interval_seconds: number
   next_at: number
   runs: RunSummary[]
+  deleted_slots?: DeletedSlot[]
   totals: Totals
 }
 

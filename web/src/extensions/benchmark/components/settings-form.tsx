@@ -129,6 +129,8 @@ export function BenchmarkSettingsForm(props: { data: SettingsResponse }) {
                 [
                   ['enabled', t('Enable benchmark')],
                   ['admin_only', t('Visible to administrators only')],
+                  ['candy_enabled', t('Enable candy logic checks')],
+                  ['svg_enabled', t('Enable SVG drawing checks')],
                 ] as const
               ).map(([name, label]) => (
                 <FormField
@@ -149,6 +151,11 @@ export function BenchmarkSettingsForm(props: { data: SettingsResponse }) {
                 />
               ))}
             </div>
+            <p className='text-muted-foreground text-sm'>
+              {t(
+                'Turning off a check pauses it for all groups. Turning it back on restores each group’s settings.'
+              )}
+            </p>
             <div className='grid gap-5 sm:grid-cols-2 lg:grid-cols-3'>
               <FormField
                 control={form.control}

@@ -407,6 +407,37 @@ it('keeps empty hourly slots visible instead of stretching a single result acros
   }
 })
 
+it('marks deleted slots in yellow without opening a missing run or counting a timeout', async () => {
+  const user = userEvent.setup()
+  const get = renderPage({
+    ...snapshot,
+    groups: [
+      {
+        ...group,
+        svg_enabled: true,
+        deleted_slots: [
+          { kind: 'svg', created_at: run.created_at },
+          { kind: 'candy', created_at: run.created_at },
+        ],
+      },
+    ],
+  })
+  const svg = within(await screen.findByRole('region', { name: 'SVG drawing' }))
+  const cell = svg.getByRole('button', { name: / · Timed out$/ })
+  expect(cell).toHaveAttribute('data-status', 'timeout')
+  expect(cell).toHaveAttribute('aria-disabled', 'true')
+  expect(svg.getByText('0/0')).toBeVisible()
+  expect(svg.getAllByRole('button', { name: /No checks yet/ })).toHaveLength(23)
+  await user.hover(cell)
+  expect(await screen.findByText(/ · Timed out$/)).toBeVisible()
+  await user.click(cell)
+  expect(cell).toHaveAttribute('aria-expanded', 'false')
+  expect(get.mock.calls.some(([url]) => url.includes('/runs/'))).toBe(false)
+  expect(
+    screen.getByRole('button', { name: /Answer mismatch/ })
+  ).toHaveAttribute('data-status', 'wrong_answer')
+})
+
 it('uses the configured 72-hour range with local scrolling and keeps detection frequency unchanged', async () => {
   renderPage({ ...snapshot, history_hours: 72, groups: [group] })
   const lane = await screen.findByRole('region', { name: 'Candy logic' })
@@ -942,6 +973,19 @@ it('shows cache reads, missed input and first token timing in administrator deta
     screen.getByText('Uncached input tokens').nextElementSibling
   ).toHaveTextContent('6')
   expect(screen.getByText('92 ms')).toBeVisible()
+})
+
+it('keeps saved output readable but hides regeneration for a paused check', async () => {
+  const user = userEvent.setup()
+  useAuthStore
+    .getState()
+    .auth.setUser({ id: 1, username: 'admin', role: ROLE.ADMIN })
+  renderPage(snapshot, { details: [{ ...run, can_regenerate: false }] })
+  await user.click(await screen.findByRole('button', { name: 'gpt-public' }))
+  expect(await screen.findByText('The saved candy question')).toBeVisible()
+  expect(
+    screen.queryByRole('button', { name: 'Regenerate result' })
+  ).not.toBeInTheDocument()
 })
 
 it('hides regeneration and protocol metrics from ordinary users even when an original result is open', async () => {

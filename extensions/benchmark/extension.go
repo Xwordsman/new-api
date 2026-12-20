@@ -178,7 +178,9 @@ func adminSettings(c *gin.Context) {
 func updateSettings(c *gin.Context) {
 	var request struct {
 		Settings
-		StartAt *int64 `json:"start_at"`
+		StartAt      *int64 `json:"start_at"`
+		CandyEnabled *bool  `json:"candy_enabled"`
+		SVGEnabled   *bool  `json:"svg_enabled"`
 	}
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
 	if common.DecodeJson(c.Request.Body, &request) != nil {
@@ -187,10 +189,7 @@ func updateSettings(c *gin.Context) {
 	}
 	db := model.DB.WithContext(c.Request.Context())
 	s := request.Settings
-	if request.StartAt != nil {
-		s.StartAt = *request.StartAt
-	}
-	if request.StartAt == nil || s.Protocol == "" {
+	if request.StartAt == nil || request.CandyEnabled == nil || request.SVGEnabled == nil || s.Protocol == "" {
 		// Preserve fields omitted by older settings forms.
 		current, _, err := getSettings(db)
 		if err != nil {
@@ -198,7 +197,13 @@ func updateSettings(c *gin.Context) {
 			return
 		}
 		if request.StartAt == nil {
-			s.StartAt = current.StartAt
+			request.StartAt = &current.StartAt
+		}
+		if request.CandyEnabled == nil {
+			request.CandyEnabled = &current.CandyEnabled
+		}
+		if request.SVGEnabled == nil {
+			request.SVGEnabled = &current.SVGEnabled
 		}
 		if s.Protocol == "" {
 			s.Protocol = current.Protocol
@@ -211,6 +216,9 @@ func updateSettings(c *gin.Context) {
 			}
 		}
 	}
+	s.StartAt = *request.StartAt
+	s.CandyEnabled = *request.CandyEnabled
+	s.SVGEnabled = *request.SVGEnabled
 	saved, err := saveSettings(db, s)
 	saved.Groups = orderGroups(saved.Groups)
 	respond(c, saved, err)
@@ -228,10 +236,11 @@ type totals struct {
 
 type publicGroup struct {
 	GroupSettings
-	IntervalSeconds int64        `json:"interval_seconds"`
-	NextAt          int64        `json:"next_at"`
-	Runs            []RunSummary `json:"runs"`
-	Totals          totals       `json:"totals"`
+	IntervalSeconds int64         `json:"interval_seconds"`
+	NextAt          int64         `json:"next_at"`
+	Runs            []RunSummary  `json:"runs"`
+	DeletedSlots    []deletedSlot `json:"deleted_slots,omitempty"`
+	Totals          totals        `json:"totals"`
 }
 
 type snapshot struct {
@@ -280,14 +289,19 @@ func getSnapshot(c *gin.Context) {
 func buildSnapshot(db *gorm.DB, s Settings, userGroup string, now int64) (snapshot, error) {
 	data := snapshot{Enabled: s.Enabled, UpdatedAt: now, RefreshSeconds: 15, HistoryHours: s.HistoryHours, Groups: []publicGroup{}}
 	for _, config := range orderGroups(visibleGroups(s, userGroup)) {
+		config = config.effective(s)
 		config.Protocol = ""
 		g := publicGroup{GroupSettings: config, IntervalSeconds: config.interval(s), Runs: []RunSummary{}}
+		if !config.Enabled {
+			data.Groups = append(data.Groups, g)
+			continue
+		}
 		var latest GroupState
 		err := db.Where("group_name = ?", config.Group).Take(&latest).Error
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return data, err
 		}
-		if s.Enabled && config.Enabled {
+		if s.Enabled {
 			g.NextAt = nextAutomaticAt(latest.LastAutoAt, g.IntervalSeconds, now, s.StartAt)
 		}
 		var runs []Run
@@ -341,11 +355,17 @@ func buildSnapshot(db *gorm.DB, s Settings, userGroup string, now int64) (snapsh
 		data.Summary.ManualTotal += g.Totals.ManualTotal
 		data.Groups = append(data.Groups, g)
 	}
-	return data, nil
+	err := addDeletedSlots(db, data.Groups, now-int64(s.HistoryHours)*3600)
+	return data, err
 }
 
 func currentRuns(g GroupSettings) func(*gorm.DB) *gorm.DB {
 	return func(db *gorm.DB) *gorm.DB {
+		if !g.CandyEnabled {
+			db = db.Where("kind = ?", "svg")
+		} else if !g.SVGEnabled {
+			db = db.Where("kind = ?", "candy")
+		}
 		return localRuns(db).Where("group_name = ? AND (model = ? OR model = '' OR model IS NULL)", g.Group, g.Model)
 	}
 }
@@ -394,9 +414,10 @@ func getRun(c *gin.Context) {
 	}
 	respond(c, struct {
 		Run
-		Versions     []RunSummary `json:"versions"`
-		AdminMetrics gin.H        `json:"admin_metrics,omitempty"`
-	}{run, versions, metrics}, nil)
+		Versions      []RunSummary `json:"versions"`
+		AdminMetrics  gin.H        `json:"admin_metrics,omitempty"`
+		CanRegenerate bool         `json:"can_regenerate"`
+	}{run, versions, metrics, c.GetInt("role") >= common.RoleAdminUser && regenerationEnabled(s, run)}, nil)
 }
 
 func getArtworks(c *gin.Context) {

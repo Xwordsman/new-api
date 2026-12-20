@@ -110,6 +110,7 @@ func scheduledGroups(db *gorm.DB, s Settings, now int64, manualGroup string) ([]
 		return groups, nil
 	}
 	for _, g := range s.Groups {
+		g = g.effective(s)
 		if g.Enabled && (manualGroup == "" || manualGroup == g.Group) {
 			groups = append(groups, g)
 		}
@@ -354,8 +355,8 @@ func regenerationEnabled(s Settings, run Run) bool {
 		return false
 	}
 	for _, g := range s.Groups {
-		if g.Group == run.GroupName && g.Enabled {
-			return run.Kind == "candy" && g.CandyEnabled || run.Kind == "svg" && g.SVGEnabled
+		if g.Group == run.GroupName {
+			return g.effective(s).allows(run.Kind)
 		}
 	}
 	return false

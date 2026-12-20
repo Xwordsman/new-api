@@ -34,6 +34,8 @@ const fixture: SettingsResponse = {
     protocol: 'auto',
     enabled: false,
     admin_only: false,
+    candy_enabled: true,
+    svg_enabled: true,
     start_at: 0,
     interval_minutes: 60,
     history_hours: 48,
@@ -77,6 +79,33 @@ function renderSettings(data = fixture) {
   )
   return client
 }
+
+it.each([
+  ['Enable candy logic checks', 'candy_enabled'],
+  ['Enable SVG drawing checks', 'svg_enabled'],
+] as const)(
+  'saves %s without changing group preferences',
+  async (label, key) => {
+    const user = userEvent.setup()
+    const client = renderSettings()
+    const toggle = await screen.findByRole('switch', { name: label })
+    expect(toggle).toBeChecked()
+    await user.click(toggle)
+    const settings = { ...fixture.settings, [key]: false }
+    const put = vi.spyOn(api, 'put').mockResolvedValue({
+      data: { success: true, data: settings },
+    })
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() =>
+      expect(put).toHaveBeenCalledWith(
+        '/api/extensions/benchmark/admin/settings',
+        settings
+      )
+    )
+    expect(toggle).not.toBeChecked()
+    client.clear()
+  }
+)
 
 it('allows clearing a scheduled start without changing the intervals', async () => {
   const user = userEvent.setup()
@@ -235,6 +264,13 @@ it('requires a local prompt for every enabled SVG check, including older configu
   expect(
     benchmarkSettingsSchema.safeParse({ ...settings, svg_prompts: [] }).success
   ).toBe(false)
+  expect(
+    benchmarkSettingsSchema.safeParse({
+      ...settings,
+      svg_enabled: false,
+      svg_prompts: [],
+    }).success
+  ).toBe(true)
 })
 
 it('starts at 60 minutes with group settings collapsed and preserves edits across collapse and save', async () => {

@@ -16,9 +16,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import type { RunSummary } from '../types'
+import type { DeletedSlot, RunSummary } from '../types'
 
-export type TimelineSlot = { start: number; runs: RunSummary[] }
+export type TimelineSlot = {
+  start: number
+  runs: RunSummary[]
+  deleted: Partial<Record<DeletedSlot['kind'], number>>
+}
 
 // Display range is independent of how often a group is checked.
 // Preserve every retest in its window so a later pass cannot hide a failure.
@@ -27,7 +31,8 @@ export function buildTimeline(
   intervalSeconds: number,
   nextAt: number,
   now: number,
-  historyHours = 48
+  historyHours = 48,
+  deletedSlots: DeletedSlot[] = []
 ): TimelineSlot[] {
   const interval = Math.max(60, intervalSeconds || 3600)
   const rangeSeconds = historyHours * 3600
@@ -38,14 +43,18 @@ export function buildTimeline(
   const slots: TimelineSlot[] = Array.from({ length: count }, (_, i) => ({
     start: firstStart + i * interval,
     runs: [],
+    deleted: {},
   }))
+  function slotAt(time: number) {
+    if (time <= now - rangeSeconds || time > now) return
+    return slots[Math.max(0, Math.floor((time - firstStart) / interval))]
+  }
   for (const run of runs) {
-    if (run.created_at <= now - rangeSeconds || run.created_at > now) continue
-    const index = Math.min(
-      count - 1,
-      Math.max(0, Math.floor((run.created_at - firstStart) / interval))
-    )
-    slots[index].runs.push(run)
+    slotAt(run.created_at)?.runs.push(run)
+  }
+  for (const { kind, created_at } of deletedSlots) {
+    const slot = slotAt(created_at)
+    if (slot) slot.deleted[kind] = Math.max(slot.deleted[kind] ?? 0, created_at)
   }
   for (const slot of slots) {
     slot.runs.sort((a, b) => b.created_at - a.created_at || b.id - a.id)

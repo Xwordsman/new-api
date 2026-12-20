@@ -42,6 +42,8 @@ export const benchmarkSettingsSchema = z
     protocol,
     enabled: z.boolean(),
     admin_only: z.boolean(),
+    candy_enabled: z.boolean(),
+    svg_enabled: z.boolean(),
     start_at: integer(0, 253402300799),
     interval_minutes: integer(5, 10080),
     history_hours: integer(24, 72).refine(
@@ -99,6 +101,7 @@ export const benchmarkSettingsSchema = z
       seen.add(g.group)
     })
     if (
+      s.svg_enabled &&
       s.groups.some((g) => g.enabled && g.svg_enabled) &&
       !s.svg_prompts.some((p) => p.enabled)
     ) {

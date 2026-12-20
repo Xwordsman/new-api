@@ -2,7 +2,9 @@ package benchmark
 
 import (
 	"errors"
+	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -87,12 +89,84 @@ func reviewRun(c *gin.Context) {
 	respond(c, gin.H{"reviewed_at": reviewedAt}, err)
 }
 
+type deletedSlot struct {
+	Kind      string `json:"kind"`
+	CreatedAt int64  `json:"created_at"`
+}
+
+// Single deletions keep only the timeline coordinates in the audit reason.
+// The model is used for filtering and is never part of the public marker.
+type deletionDetails struct {
+	deletedSlot
+	Model string `json:"model"`
+}
+
+func addDeletedSlots(db *gorm.DB, groups []publicGroup, since int64) error {
+	visible := make(map[string]*publicGroup)
+	for i := range groups {
+		if groups[i].Enabled {
+			visible[groups[i].Group] = &groups[i]
+		}
+	}
+	if len(visible) == 0 {
+		return nil
+	}
+	var audits []HistoryAudit
+	err := db.Select("group_name", "run_id", "reason", "created_at", "old_quality").
+		Where("action = ? AND created_at >= ? AND root_run_id = run_id AND group_name IN ?", "delete", since, slices.Collect(maps.Keys(visible))).
+		Find(&audits).Error
+	if err != nil {
+		return err
+	}
+	legacyPairs := make(map[int64]HistoryAudit)
+	for _, audit := range audits {
+		group := visible[audit.GroupName]
+		if group == nil {
+			continue
+		}
+		if audit.Reason == "" {
+			// Legacy audits lack check times. Only SVGs have a quality grade,
+			// and paired batches insert candy immediately before SVG.
+			if audit.OldQuality != "" && group.SVGEnabled {
+				legacyPairs[audit.RunID-1] = audit
+			}
+			continue
+		}
+		var details deletionDetails
+		if common.UnmarshalJsonStr(audit.Reason, &details) != nil {
+			continue
+		}
+		if details.CreatedAt >= since && group.allows(details.Kind) && (details.Model == "" || details.Model == group.Model) {
+			group.DeletedSlots = append(group.DeletedSlots, details.deletedSlot)
+		}
+	}
+	if len(legacyPairs) == 0 {
+		return nil
+	}
+	// Read the paired timestamps independently of whether candy is currently visible.
+	var pairedRuns []Run
+	err = localRuns(db).Select("id", "group_name", "model", "created_at").
+		Where("id IN ? AND kind = ? AND created_at >= ? AND (manual = ? OR manual IS NULL)", slices.Collect(maps.Keys(legacyPairs)), "candy", since, false).
+		Find(&pairedRuns).Error
+	if err != nil {
+		return err
+	}
+	for _, run := range pairedRuns {
+		audit := legacyPairs[run.ID]
+		group := visible[audit.GroupName]
+		if run.GroupName == audit.GroupName && run.CreatedAt <= audit.CreatedAt && (run.Model == "" || run.Model == group.Model) {
+			group.DeletedSlots = append(group.DeletedSlots, deletedSlot{Kind: "svg", CreatedAt: run.CreatedAt})
+		}
+	}
+	return nil
+}
+
 // Deletes and audit rows commit together; no task or schedule state is touched.
-func deleteHistory(db *gorm.DB, ids []int64, actor int) (int64, error) {
+func deleteHistory(db *gorm.DB, ids []int64, actor int, action string) (int64, error) {
 	var deleted int64
 	err := db.Transaction(func(tx *gorm.DB) error {
 		var runs []Run
-		if err := localRuns(tx).Model(&Run{}).Select("id", "root_run_id", "group_name", "quality").Where("id IN ? AND status <> ?", ids, "running").Find(&runs).Error; err != nil {
+		if err := localRuns(tx).Model(&Run{}).Select("id", "root_run_id", "group_name", "quality", "manual", "model", "kind", "created_at").Where("id IN ? AND status <> ?", ids, "running").Find(&runs).Error; err != nil {
 			return err
 		}
 		if len(runs) != len(ids) {
@@ -100,7 +174,15 @@ func deleteHistory(db *gorm.DB, ids []int64, actor int) (int64, error) {
 		}
 		audits := make([]HistoryAudit, 0, len(runs))
 		for _, run := range runs {
-			audits = append(audits, HistoryAudit{ActorID: actor, RunID: run.ID, RootRunID: run.seriesID(), GroupName: run.GroupName, Action: "delete", OldQuality: run.Quality, CreatedAt: time.Now().Unix()})
+			audit := HistoryAudit{ActorID: actor, RunID: run.ID, RootRunID: run.seriesID(), GroupName: run.GroupName, Action: action, OldQuality: run.Quality, CreatedAt: time.Now().Unix()}
+			if action == "delete" && !run.Manual {
+				metadata, err := common.Marshal(deletionDetails{deletedSlot{Kind: run.Kind, CreatedAt: run.CreatedAt}, run.Model})
+				if err != nil {
+					return err
+				}
+				audit.Reason = string(metadata)
+			}
+			audits = append(audits, audit)
 		}
 		if err := tx.Model(&HistoryAudit{}).CreateInBatches(&audits, 100).Error; err != nil {
 			return err
@@ -139,7 +221,7 @@ func deleteRun(c *gin.Context) {
 		respond(c, nil, err)
 		return
 	}
-	deleted, err := deleteHistory(model.DB.WithContext(c.Request.Context()), []int64{id}, c.GetInt("id"))
+	deleted, err := deleteHistory(model.DB.WithContext(c.Request.Context()), []int64{id}, c.GetInt("id"), "delete")
 	if err != nil {
 		respond(c, nil, err)
 		return
@@ -189,6 +271,6 @@ func cleanupRuns(c *gin.Context) {
 		respond(c, gin.H{"ids": ids, "count": len(ids)}, nil)
 		return
 	}
-	deleted, err := deleteHistory(model.DB.WithContext(c.Request.Context()), ids, c.GetInt("id"))
+	deleted, err := deleteHistory(model.DB.WithContext(c.Request.Context()), ids, c.GetInt("id"), "cleanup")
 	respond(c, gin.H{"deleted_count": deleted}, err)
 }

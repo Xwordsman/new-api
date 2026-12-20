@@ -130,7 +130,8 @@ export const GroupCard = memo(function GroupCard(props: {
     g.interval_seconds,
     g.next_at,
     props.now,
-    props.historyHours
+    props.historyHours,
+    g.deleted_slots
   )
   const selected = timeline.find((slot) => slot.start === selectedStart)
   const columns = (['candy', 'svg'] as const)
@@ -265,6 +266,7 @@ export const GroupCard = memo(function GroupCard(props: {
                               : worst,
                           undefined
                         )
+                        const deletedAt = slot.deleted[kind]
                         let state = 'empty'
                         let description = t('No checks yet')
                         if (!enabled) {
@@ -274,8 +276,12 @@ export const GroupCard = memo(function GroupCard(props: {
                           state = runDisplayStatus(representative)
                           description =
                             statuses[runDisplayStatus(representative)].label
+                        } else if (deletedAt) {
+                          state = 'timeout'
+                          description = statuses.timeout.label
                         }
-                        const time = representative?.created_at ?? slot.start
+                        const time =
+                          representative?.created_at ?? deletedAt ?? slot.start
                         const active =
                           enabled &&
                           !!representative &&
@@ -290,6 +296,7 @@ export const GroupCard = memo(function GroupCard(props: {
                                   className='benchmark-lane-cell'
                                   data-status={state}
                                   disabled={!enabled || !representative}
+                                  focusableWhenDisabled={enabled && !!deletedAt}
                                   aria-label={`${label} · ${formatTimestamp(time)} · ${description}`}
                                   aria-pressed={active}
                                   aria-expanded={active}

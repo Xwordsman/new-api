@@ -72,7 +72,7 @@ export function RegenerateResult(props: {
           {t('View original result')}
         </Button>
       )}
-      {role >= ROLE.ADMIN && (
+      {role >= ROLE.ADMIN && props.run.can_regenerate !== false && (
         <>
           <Button
             variant='outline'
