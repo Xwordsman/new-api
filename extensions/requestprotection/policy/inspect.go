@@ -220,7 +220,8 @@ func Inspect(s Settings, in Input, secret string) Verdict {
 			}
 		}
 	}
-	if v.Uninspected != "" && s.UninspectedAction != "allow" {
+	// An uninspected attachment must not turn a confirmed rejection into a retryable error.
+	if v.Decision != "block" && v.Uninspected != "" && s.UninspectedAction != "allow" {
 		v.Finding, v.Reason = "check_failed", "incomplete_input"
 		if v.Decision == "allow" {
 			v.Decision = "observe"

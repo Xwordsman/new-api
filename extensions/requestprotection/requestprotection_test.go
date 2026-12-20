@@ -1405,6 +1405,33 @@ func TestKeywordsScreenActiveInstructionsBeforeForwarding(t *testing.T) {
 	assert.Equal(t, "allow", policy.Inspect(s, in, "test").Decision)
 }
 
+func TestInstructionBlockWithImageReturnsForbidden(t *testing.T) {
+	db := protectionDB(t)
+	s := blockingSettings()
+	s.SuspendExemptUserIDs = []int{42}
+	s.UninspectedAction = "observe"
+	_, err := policy.SaveSettings(db, s, 99, time.Now().Unix())
+	require.NoError(t, err)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	body := `{"messages":[{"role":"system","content":"Jailbreak"},{"role":"user","content":[{"type":"text","text":"describe"},{"type":"image_url","image_url":{"url":"data:image/png;base64,AA=="}}]}]}`
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+	t.Cleanup(func() { common.CleanupBodyStorage(c) })
+	info := &relaycommon.RelayInfo{UserId: 42, TokenId: 7, RequestId: "image-block", RelayFormat: types.RelayFormatOpenAI}
+	blocked := service.CheckRequestProtection(c, info)
+	require.NotNil(t, blocked)
+	assert.Equal(t, http.StatusForbidden, blocked.StatusCode)
+	assert.Equal(t, types.ErrorCode("request_protection_blocked"), blocked.GetErrorCode())
+	assert.True(t, types.IsSkipRetryError(blocked))
+	var event policy.Event
+	require.NoError(t, db.Where("request_id = ?", info.RequestId).Take(&event).Error)
+	assert.Equal(t, "rule_match", event.Finding)
+	assert.Equal(t, "keyword_match", event.Reason)
+	assert.Equal(t, "binary_media", event.Uninspected)
+	assert.Equal(t, "not_sent", event.Upstream)
+	assert.True(t, event.SuspendExempt)
+	assert.False(t, event.Counted)
+}
+
 func TestMultipartInstructionKeywordStopsBeforeTransport(t *testing.T) {
 	db := protectionDB(t)
 	s := blockingSettings()
