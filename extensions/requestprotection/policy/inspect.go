@@ -158,8 +158,12 @@ func Inspect(s Settings, in Input, secret string) Verdict {
 	if !s.Enabled || !InScope(s, in) {
 		return v
 	}
-	if s.Keywords.Enabled && builders["current"] != nil {
-		inspectKeywords(s, builders["current"].String(), texts["current"], &v)
+	if s.Keywords.Enabled {
+		for _, source := range []string{"current", "system"} {
+			if texts[source] != "" {
+				inspectKeywords(s, source, builders[source].String(), texts[source], &v)
+			}
+		}
 	}
 	for _, r := range s.Rules {
 		if !r.Enabled {
@@ -233,7 +237,7 @@ func Inspect(s Settings, in Input, secret string) Verdict {
 	}
 	// Bound persisted matching evidence independently of the request text.
 	if len(v.Hits) > 40 {
-		v.Hits = append(v.Hits[:40], Hit{RuleID: "more-matches", Name: "Additional matches omitted", Source: "current", Action: "observe"})
+		v.Hits = append(v.Hits[:40], Hit{RuleID: "more-matches", Name: "Additional matches omitted", Source: v.Hits[40].Source, Action: "observe"})
 	}
 	return v
 }
@@ -247,95 +251,18 @@ func Extract(body []byte, protocol string) ([]Segment, string) {
 	}
 	segments := []Segment{}
 	partial := ""
-	if system, ok := root["system"]; ok {
-		segments, partial = appendContent(segments, "system", system, partial, 0)
-	}
-	if system, ok := root["systemInstruction"].(map[string]any); ok {
-		segments, partial = appendContent(segments, "system", system["parts"], partial, 0)
-	}
-	if system, ok := root["system_instruction"].(map[string]any); ok {
-		segments, partial = appendContent(segments, "system", system["parts"], partial, 0)
-	}
-	if instruction, ok := root["instructions"]; ok {
-		segments, partial = appendContent(segments, "system", instruction, partial, 0)
-	}
-	var messages []any
-	if values, ok := root["messages"].([]any); ok {
-		messages = values
-	}
-	if values, ok := root["contents"].([]any); ok {
-		messages = values
-	}
-	if input, ok := root["input"]; ok {
-		if values, ok := input.([]any); ok {
-			messages = values
-		} else {
-			segments, partial = appendContent(segments, "current", input, partial, 0)
+	for _, key := range []string{"system", "systemInstruction", "system_instruction", "instructions"} {
+		if value, ok := root[key]; ok {
+			segments, partial = appendContent(segments, "system", value, partial, 0)
 		}
 	}
-	lastUser := -1
-	for i, value := range messages {
-		if message, ok := value.(map[string]any); ok {
-			role, _ := message["role"].(string)
-			kind, _ := message["type"].(string)
-			if role == "user" || (role == "" && slices.Contains([]string{"", "message", "input_text", "input_image", "input_file"}, kind)) {
-				lastUser = i
-			}
-		}
-	}
-	for i, value := range messages {
-		message, ok := value.(map[string]any)
-		if !ok {
-			segments, partial = appendContent(segments, "current", value, partial, 0)
-			continue
-		}
-		role, _ := message["role"].(string)
-		source := "history"
-		switch role {
-		case "system", "developer":
-			source = "system"
-		case "tool", "function":
-			source = "tool"
-		default:
-			if i == lastUser {
-				source = "current"
-			}
-		}
-		kind, _ := message["type"].(string)
-		if isMediaContent(message) && partial == "" {
-			partial = "binary_media"
-		}
-		if slices.Contains([]string{"function_call", "function_call_output", "custom_tool_call", "custom_tool_call_output", "tool_result"}, kind) {
-			source = "tool"
-		}
-		if content, ok := message["content"]; ok {
-			segments, partial = appendContent(segments, source, content, partial, 0)
-		}
-		if parts, ok := message["parts"]; ok {
-			segments, partial = appendContent(segments, source, parts, partial, 0)
-		}
-		if output, ok := message["output"]; ok {
-			segments, partial = appendToolData(segments, "tool", output, partial, false, 0)
-		}
-		if text, ok := message["text"]; ok {
-			segments, partial = appendContent(segments, source, text, partial, 0)
-		}
-		if calls, ok := message["tool_calls"]; ok {
-			segments, partial = appendContent(segments, "tool", calls, partial, 0)
-		}
-		if call, ok := message["function_call"]; ok {
-			segments, partial = appendContent(segments, "tool", call, partial, 0)
-		}
-		if kind == "function_call" {
-			segments, partial = appendToolData(segments, "tool", message["arguments"], partial, false, 0)
-		}
-		if kind == "custom_tool_call" {
-			segments, partial = appendToolData(segments, "tool", message["input"], partial, false, 0)
-		}
-		if kind == "reasoning" {
-			// Summaries are readable history; encrypted provider state is not
-			// user-authored text and must not replace the latest user turn.
-			segments, partial = appendContent(segments, "history", message["summary"], partial, 0)
+	// Each message list has its own latest user turn. An additional input
+	// field must not displace the instructions in a different list.
+	for _, key := range []string{"messages", "contents", "input"} {
+		if messages, ok := root[key].([]any); ok {
+			segments, partial = appendMessages(segments, messages, partial)
+		} else if key == "input" {
+			segments, partial = appendContent(segments, "current", root[key], partial, 0)
 		}
 	}
 	for _, key := range []string{"tools", "functions"} {
@@ -397,6 +324,76 @@ func Extract(body []byte, protocol string) ([]Segment, string) {
 	return segments, partial
 }
 
+func appendMessages(segments []Segment, messages []any, partial string) ([]Segment, string) {
+	lastUser := -1
+	for i, value := range messages {
+		if message, ok := value.(map[string]any); ok {
+			role, _ := message["role"].(string)
+			kind, _ := message["type"].(string)
+			if role == "user" || (role == "" && (kind == "" || kind == "message")) {
+				lastUser = i
+			}
+		}
+	}
+	for i, value := range messages {
+		message, ok := value.(map[string]any)
+		if !ok {
+			segments, partial = appendContent(segments, "current", value, partial, 0)
+			continue
+		}
+		role, _ := message["role"].(string)
+		kind, _ := message["type"].(string)
+		source := "history"
+		switch role {
+		case "system", "developer":
+			source = "system"
+		case "tool", "function":
+			source = "tool"
+		default:
+			// Standalone input parts belong to the same turn, including text before media.
+			if i == lastUser || (role == "" && i > lastUser && kind == "input_text") {
+				source = "current"
+			}
+		}
+		if isMediaContent(message) && partial == "" {
+			partial = "binary_media"
+		}
+		if slices.Contains([]string{"function_call", "function_call_output", "custom_tool_call", "custom_tool_call_output", "tool_result"}, kind) {
+			source = "tool"
+		}
+		if content, ok := message["content"]; ok {
+			segments, partial = appendContent(segments, source, content, partial, 0)
+		}
+		if parts, ok := message["parts"]; ok {
+			segments, partial = appendContent(segments, source, parts, partial, 0)
+		}
+		if output, ok := message["output"]; ok {
+			segments, partial = appendToolData(segments, "tool", output, partial, false, 0)
+		}
+		if text, ok := message["text"]; ok {
+			segments, partial = appendContent(segments, source, text, partial, 0)
+		}
+		if calls, ok := message["tool_calls"]; ok {
+			segments, partial = appendContent(segments, "tool", calls, partial, 0)
+		}
+		if call, ok := message["function_call"]; ok {
+			segments, partial = appendContent(segments, "tool", call, partial, 0)
+		}
+		if kind == "function_call" {
+			segments, partial = appendToolData(segments, "tool", message["arguments"], partial, false, 0)
+		}
+		if kind == "custom_tool_call" {
+			segments, partial = appendToolData(segments, "tool", message["input"], partial, false, 0)
+		}
+		if kind == "reasoning" {
+			// Summaries are readable history; encrypted provider state is not
+			// user-authored text and must not replace the latest user turn.
+			segments, partial = appendContent(segments, "history", message["summary"], partial, 0)
+		}
+	}
+	return segments, partial
+}
+
 func appendContent(out []Segment, source string, content any, partial string, depth int) ([]Segment, string) {
 	if depth > 12 {
 		return out, "nested_content_limit"
@@ -432,7 +429,7 @@ func appendContent(out []Segment, source string, content any, partial string, de
 			out, partial = appendToolData(out, "tool", v["input"], partial, false, depth+1)
 			textFound = true
 		}
-		for _, key := range []string{"text", "content", "output", "description", "arguments"} {
+		for _, key := range []string{"text", "content", "parts", "output", "description", "arguments"} {
 			if value, ok := v[key]; ok {
 				if key == "arguments" || key == "output" {
 					out, partial = appendToolData(out, source, value, partial, false, depth+1)

@@ -24,16 +24,25 @@ type KeywordLibrary struct {
 	Keywords []struct {
 		ID, Keyword, Category, Action, Origin string
 	} `json:"keywords"`
-	Combinations []struct {
-		ID, Category string
-		Groups       [][]string
-	} `json:"combinations"`
+	Combinations []keywordCombination `json:"combinations"`
+}
+
+type keywordCombination struct {
+	ID, Category string
+	Groups       [][]string
 }
 
 var library = func() KeywordLibrary {
 	var result KeywordLibrary
 	if err := common.Unmarshal(keywordData, &result); err != nil {
 		panic(err)
+	}
+	for _, rule := range result.Combinations {
+		for _, group := range rule.Groups {
+			for i, term := range group {
+				group[i] = Normalize(term)
+			}
+		}
 	}
 	return result
 }()
@@ -77,9 +86,11 @@ func (s KeywordSettings) Validate() error {
 	return nil
 }
 
-// Keywords apply only to the latest user input. Historical quotations and tool
-// output must not turn an otherwise ordinary follow-up into a new offence.
-func inspectKeywords(s Settings, text, normalized string, v *Verdict) {
+// Clients replay the same instructions on every turn. Screen them before
+// transport, but only attribute keyword penalties to the latest user input.
+func inspectKeywords(s Settings, source, text, normalized string, v *Verdict) {
+	before := len(v.Hits)
+	countPenalty := source == "current"
 	var safeText string
 	for listIndex, list := range [][]string{s.Keywords.Block, s.Keywords.Suspend} {
 		for index, word := range list {
@@ -99,46 +110,73 @@ func inspectKeywords(s Settings, text, normalized string, v *Verdict) {
 			if safePosition := strings.Index(safeText, match); safePosition >= 0 {
 				evidence = bounded(safeText[safePosition:], min(240, len(match)+160))
 			}
-			v.Hits = append(v.Hits, Hit{RuleID: info.id, Name: "Keyword match", Source: "current", Action: "block", Category: info.category, Matched: bounded(Redact(word), 400), Evidence: Redact(evidence), CountPenalty: true})
-			if listIndex == 1 {
+			v.Hits = append(v.Hits, Hit{
+				RuleID: info.id, Name: "Keyword match", Source: source, Action: "block", Category: info.category,
+				Matched: bounded(Redact(word), 400), Evidence: Redact(evidence), CountPenalty: countPenalty,
+			})
+			if countPenalty && listIndex == 1 {
 				v.ImmediateSuspend = s.Mode == "enforce"
 			}
 		}
 	}
 	if s.Keywords.Combinations {
-		// Normalize each sentence once and keep the first hit in rule order.
-		hits := make([]Hit, len(library.Combinations))
-		for sentence := range strings.FieldsFuncSeq(text, func(r rune) bool { return strings.ContainsRune("。！？.!?;；\r\n", r) }) {
-			sentence = Normalize(sentence)
-			for i, rule := range library.Combinations {
-				if hits[i].RuleID != "" {
-					continue
-				}
-				matches := []string{}
-				for _, group := range rule.Groups {
-					found := slices.IndexFunc(group, func(term string) bool { return strings.Contains(sentence, Normalize(term)) })
-					if found < 0 {
-						break
-					}
-					matches = append(matches, group[found])
-				}
-				if len(matches) != len(rule.Groups) {
-					continue
-				}
-				hits[i] = Hit{RuleID: rule.ID, Name: "Combined keyword match", Source: "current", Action: "block", Category: rule.Category, Matched: Redact(strings.Join(matches, " · ")), Evidence: bounded(Redact(sentence), 600), CountPenalty: true}
-			}
-		}
-		for _, hit := range hits {
-			if hit.RuleID != "" {
-				v.Hits = append(v.Hits, hit)
-			}
-		}
+		v.Hits = append(v.Hits, combinationHits(source, text, normalized)...)
 	}
-	if len(v.Hits) == 0 {
+	if len(v.Hits) == before {
 		return
 	}
 	v.Finding, v.Reason, v.Decision = "rule_match", "keyword_match", "observe"
 	if s.Mode == "enforce" {
-		v.Decision, v.Eligible = "block", true
+		v.Decision = "block"
+		v.Eligible = v.Eligible || countPenalty
 	}
+}
+
+func (rule keywordCombination) matchingTerms(text string) []string {
+	var matches []string
+	for _, group := range rule.Groups {
+		found := slices.IndexFunc(group, func(term string) bool { return strings.Contains(text, term) })
+		if found < 0 {
+			return nil
+		}
+		matches = append(matches, group[found])
+	}
+	return matches
+}
+
+func combinationHits(source, text, normalized string) []Hit {
+	// Skip sentence parsing for long presets missing any required group.
+	var candidates []keywordCombination
+	for _, rule := range library.Combinations {
+		if rule.matchingTerms(normalized) != nil {
+			candidates = append(candidates, rule)
+		}
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+	// Match within original sentence boundaries and report in library order.
+	hits := make([]Hit, len(candidates))
+	remaining := len(candidates)
+	for sentence := range strings.FieldsFuncSeq(text, func(r rune) bool { return strings.ContainsRune("。！？.!?;；\r\n", r) }) {
+		sentence = Normalize(sentence)
+		for i, rule := range candidates {
+			if hits[i].RuleID != "" {
+				continue
+			}
+			matches := rule.matchingTerms(sentence)
+			if matches == nil {
+				continue
+			}
+			hits[i] = Hit{
+				RuleID: rule.ID, Name: "Combined keyword match", Source: source, Action: "block", Category: rule.Category,
+				Matched: Redact(strings.Join(matches, " · ")), Evidence: bounded(Redact(sentence), 600), CountPenalty: source == "current",
+			}
+			remaining--
+		}
+		if remaining == 0 {
+			break
+		}
+	}
+	return slices.DeleteFunc(hits, func(hit Hit) bool { return hit.RuleID == "" })
 }

@@ -63,7 +63,7 @@ export function KeywordControls(props: { disabled: boolean }) {
       </div>
       <p className='text-muted-foreground text-sm'>
         {t(
-          'Built-in library: 119 original terms, 229 supplementary terms and 22 combination rules. Edit one keyword per line; changes take effect after saving.'
+          'Enter one keyword per line and save to apply changes. In enforcement mode, keyword matches in instructions block the request and are logged. Only matches in the latest user input count toward automatic suspension.'
         )}
       </p>
       <PolicyField
@@ -88,7 +88,7 @@ export function KeywordControls(props: { disabled: boolean }) {
           kind='lines'
           disabled={props.disabled}
           description={t(
-            'Matching blocks the request and pauses the user if automatic suspension is enabled. Entries: {{count}}',
+            'With automatic suspension enabled, a match in the latest user input immediately pauses the user. Entries: {{count}}',
             { count: formatNumber(lines(keywords.suspend).length, locale) }
           )}
         />
@@ -99,7 +99,7 @@ export function KeywordControls(props: { disabled: boolean }) {
         kind='switch'
         disabled={props.disabled}
         description={t(
-          'Requires multiple terms in the same sentence of the latest user input. Conversation history and tool output do not trigger keyword penalties.'
+          'All required terms must appear in the same sentence from the same source.'
         )}
       />
       <p className='text-muted-foreground text-sm'>

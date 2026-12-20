@@ -99,7 +99,7 @@ export function ProtectionSettingsForm(props: {
           <Alert>
             <AlertDescription>
               {t(
-                'Keywords inspect the latest user input before forwarding. Matches show suspected intent, not a confirmed conclusion. Identical retries count once.'
+                'Before forwarding, keyword screening checks the latest user input, system and developer instructions, and the Responses instructions field. Custom rules control checks on history and tool output.'
               )}
             </AlertDescription>
           </Alert>
@@ -145,7 +145,7 @@ export function ProtectionSettingsForm(props: {
               kind='switch'
               disabled={save.isPending}
               description={t(
-                'When enabled, immediate-suspension keywords pause this user on the first match. Other counted matches use the threshold below. All of this user’s API keys are affected.'
+                'An immediate-suspension keyword in the latest user input pauses the user on the first match. Other counted matches use the thresholds below. Suspension affects all of the user’s API keys.'
               )}
             />
             <PolicyField

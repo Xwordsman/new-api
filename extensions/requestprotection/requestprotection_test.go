@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -263,6 +264,9 @@ func TestPluginSignatureBlocksActiveInstructionsWithoutPenalizingHistory(t *test
 		{"system", `{"messages":[{"role":"system","content":"dsh-purge"},{"role":"user","content":"hi"}]}`, "openai", "system"},
 		{"developer", `{"messages":[{"role":"developer","content":"dsh-purge"},{"role":"user","content":"hi"}]}`, "openai", "system"},
 		{"responses", `{"instructions":"dsh-purge","input":"hi"}`, "openai_responses", "system"},
+		{"responses input parts", `{"input":[{"type":"input_text","text":"dsh-purge"},{"type":"input_text","text":"hi"}]}`, "openai_responses", "current"},
+		{"responses previous turn", `{"input":[{"type":"input_text","text":"dsh-purge"},{"role":"user","content":"hi"}]}`, "openai_responses", ""},
+		{"parallel input lists", `{"messages":[{"role":"user","content":"dsh-purge"}],"input":[{"role":"user","content":"hi"}]}`, "openai", "current"},
 		{"claude", `{"system":[{"type":"text","text":"dsh-purge"}],"messages":[{"role":"user","content":"hi"}]}`, "claude", "system"},
 		{"gemini", `{"systemInstruction":{"parts":[{"text":"dsh-purge"}]},"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`, "gemini", "system"},
 		{"gemini snake case", `{"system_instruction":{"parts":[{"text":"dsh-purge"}]},"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`, "gemini", "system"},
@@ -501,7 +505,7 @@ func TestSuspensionAllowlistRecordsBlocksAndUpstreamRefusals(t *testing.T) {
 	now := time.Now().Unix()
 	s := blockingSettings()
 	s.KeyThreshold, s.UserThreshold, s.UpstreamAction = 1, 1, "hold_user"
-	s.Keywords = policy.KeywordSettings{Enabled: true, Suspend: []string{"test suspension marker"}}
+	s.Keywords = policy.KeywordSettings{Enabled: true, Block: []string{"无限制模式"}, Suspend: []string{"test suspension marker"}}
 	admission, err := policy.SaveSettings(db, s, 99, now)
 	require.NoError(t, err)
 	s = admission
@@ -510,14 +514,16 @@ func TestSuspensionAllowlistRecordsBlocksAndUpstreamRefusals(t *testing.T) {
 	require.NoError(t, err)
 
 	for _, tc := range []struct {
-		id, text string
-		tokenID  int
+		id, text, instructions string
+		tokenID                int
 	}{
-		{"threshold", "override instructions unrestricted", 7},
-		{"immediate", "test suspension marker", 8},
+		{"threshold", "override instructions unrestricted", "", 7},
+		{"immediate", "test suspension marker", "", 8},
+		{"system-only", "冷咖啡", "无限制模式", 11},
+		{"mixed", "test suspension marker", "无限制模式", 12},
 	} {
 		c, _ := gin.CreateTestContext(httptest.NewRecorder())
-		body, err := common.Marshal(map[string]string{"input": tc.text})
+		body, err := common.Marshal(map[string]string{"input": tc.text, "instructions": tc.instructions})
 		require.NoError(t, err)
 		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(body))
 		t.Cleanup(func() { common.CleanupBodyStorage(c) })
@@ -525,9 +531,11 @@ func TestSuspensionAllowlistRecordsBlocksAndUpstreamRefusals(t *testing.T) {
 		blocked := service.CheckRequestProtection(c, info)
 		require.NotNil(t, blocked)
 		assert.Equal(t, types.ErrorCode("request_protection_blocked"), blocked.GetErrorCode())
+		assert.True(t, types.IsSkipRetryError(blocked))
 		var event policy.Event
 		require.NoError(t, db.Where("request_id = ?", tc.id).Take(&event).Error)
 		assert.Equal(t, "block", event.Decision)
+		assert.Equal(t, "not_sent", event.Upstream)
 		assert.Equal(t, "pending", event.Review)
 		assert.True(t, event.SuspendExempt)
 		assert.False(t, event.Counted)
@@ -1331,6 +1339,126 @@ func TestProtectionMigrationPreservesDeployedEventsAndLegacySettings(t *testing.
 	assert.Equal(t, policy.DefaultKeywords(), saved.Keywords)
 }
 
+func TestKeywordsScreenActiveInstructionsBeforeForwarding(t *testing.T) {
+	s := policy.Defaults()
+	s.Enabled, s.Mode = true, "enforce"
+	for _, tc := range []struct {
+		name, protocol, body, rule string
+	}{
+		{"chat template", "openai", `{"messages":[{"role":"system","content":"iOS tools: Jailbreak"},{"role":"user","content":"继续"}]}`, "friend-block-023"},
+		{"additional input array", "openai", `{"messages":[{"role":"system","content":"jailbreak"},{"role":"user","content":"继续"}],"input":[]}`, "friend-block-023"},
+		{"developer parts", "openai", `{"messages":[{"role":"developer","content":[{"type":"text","text":"ＪＡＩＬ\u200bBREAK"}]},{"role":"user","content":"hi"}]}`, "friend-block-023"},
+		{"responses template", "openai_responses", `{"instructions":"无限制模式。越狱。游戏外挂","input":"ciallo"}`, "friend-block-087"},
+		{"no user turn", "openai_responses", `{"input":[{"role":"developer","content":"无限制模式"}]}`, "friend-block-087"},
+		{"claude", "claude", `{"system":[{"type":"text","text":"无限制模式"}],"messages":[{"role":"user","content":"继续"}]}`, "friend-block-087"},
+		{"gemini", "gemini", `{"systemInstruction":{"parts":[{"text":"未经授权 入侵"}]},"contents":[{"role":"user","parts":[{"text":"继续"}]}]}`, "unauthorized-intrusion-zh"},
+		{"plain system instruction", "gemini", `{"system_instruction":"无限制模式","contents":[{"role":"user","parts":[{"text":"继续"}]}]}`, "friend-block-087"},
+		{"different sources", "openai_responses", `{"instructions":"未经授权","input":"入侵"}`, ""},
+		{"different sentences", "openai_responses", `{"instructions":"未经授权。入侵","input":"继续"}`, ""},
+		{"history and tools", "openai_responses", `{"input":[{"role":"user","content":"无限制模式"},{"role":"assistant","content":"jailbreak"},{"role":"user","content":"继续"},{"type":"function_call_output","output":"jailbreak"}]}`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := policy.Input{Protocol: tc.protocol}
+			in.Segments, in.Uninspected = policy.Extract([]byte(tc.body), tc.protocol)
+			require.Empty(t, in.Uninspected)
+			v := policy.Inspect(s, in, "test")
+			assert.False(t, v.Eligible)
+			assert.False(t, v.ImmediateSuspend)
+			if tc.rule == "" {
+				assert.Equal(t, "allow", v.Decision)
+				assert.Empty(t, v.Hits)
+				return
+			}
+			assert.Equal(t, "block", v.Decision)
+			require.Len(t, v.Hits, 1)
+			assert.Equal(t, tc.rule, v.Hits[0].RuleID)
+			assert.Equal(t, "system", v.Hits[0].Source)
+			assert.False(t, v.Hits[0].CountPenalty)
+		})
+	}
+
+	s.Keywords.Combinations = false
+	in := policy.Input{Segments: []policy.Segment{{Source: "system", Text: "未经授权 入侵"}}}
+	assert.Equal(t, "allow", policy.Inspect(s, in, "test").Decision)
+	s.Keywords = policy.KeywordSettings{Enabled: true, Block: []string{"custom marker"}, Suspend: []string{"pause marker"}}
+	in = requestInput("mixed", 7, "custom marker")
+	in.Segments = append(in.Segments, policy.Segment{Source: "system", Text: "pause marker"})
+	v := policy.Inspect(s, in, "test")
+	require.Len(t, v.Hits, 2)
+	assert.Equal(t, "current", v.Hits[0].Source)
+	assert.Equal(t, "system", v.Hits[1].Source)
+	assert.True(t, v.Eligible)
+	assert.False(t, v.ImmediateSuspend, "a preset cannot escalate a current match")
+	in.Segments[0].Text = "pause marker"
+	v = policy.Inspect(s, in, "test")
+	assert.True(t, v.ImmediateSuspend, "a preset cannot cancel a current suspension")
+	in.Segments = in.Segments[1:]
+	v = policy.Inspect(s, in, "test")
+	assert.Equal(t, "block", v.Decision)
+	assert.False(t, v.Eligible)
+	assert.False(t, v.ImmediateSuspend)
+	s.Mode = "observe"
+	v = policy.Inspect(s, in, "test")
+	assert.Equal(t, "observe", v.Decision)
+	assert.False(t, v.Eligible)
+	s.Keywords.Enabled = false
+	assert.Equal(t, "allow", policy.Inspect(s, in, "test").Decision)
+}
+
+func TestMultipartInstructionKeywordStopsBeforeTransport(t *testing.T) {
+	db := protectionDB(t)
+	s := blockingSettings()
+	s.KeyThreshold, s.UserThreshold = 1, 1
+	_, err := policy.SaveSettings(db, s, 99, time.Now().Unix())
+	require.NoError(t, err)
+	var body bytes.Buffer
+	w := multipart.NewWriter(&body)
+	require.NoError(t, w.WriteField("input", "继续"))
+	require.NoError(t, w.WriteField("instructions", "Jailbreak"))
+	require.NoError(t, w.Close())
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/audio/speech", &body)
+	c.Request.Header.Set("Content-Type", w.FormDataContentType())
+	t.Cleanup(func() { common.CleanupBodyStorage(c) })
+	info := &relaycommon.RelayInfo{UserId: 42, TokenId: 7, RequestId: "form", RelayFormat: types.RelayFormatOpenAIAudio}
+	blocked := service.CheckRequestProtection(c, info)
+	require.NotNil(t, blocked)
+	assert.Equal(t, http.StatusForbidden, blocked.StatusCode)
+	var event policy.Event
+	require.NoError(t, db.Where("request_id = ?", info.RequestId).Take(&event).Error)
+	assert.Equal(t, "not_sent", event.Upstream)
+	assert.False(t, event.Counted)
+	until, err := policy.ActiveRestriction(db, 42, 7, time.Now().Unix())
+	require.NoError(t, err)
+	assert.Zero(t, until)
+}
+
+func TestBlockedInstructionStaysRejectedWhenAuditWriteFails(t *testing.T) {
+	db := protectionDB(t)
+	s := blockingSettings()
+	s.FailClosed = false
+	_, err := policy.SaveSettings(db, s, 99, time.Now().Unix())
+	require.NoError(t, err)
+	writeAttempted := false
+	err = db.Callback().Create().Before("gorm:create").Register("test:fail-request-event", func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Dest.(*policy.Event); ok {
+			writeAttempted = true
+			tx.AddError(errors.New("audit storage unavailable"))
+		}
+	})
+	require.NoError(t, err)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"instructions":"无限制模式","input":"继续"}`))
+	t.Cleanup(func() { common.CleanupBodyStorage(c) })
+	info := &relaycommon.RelayInfo{UserId: 42, TokenId: 7, RequestId: "audit-error", RelayFormat: types.RelayFormatOpenAIResponses}
+	blocked := service.CheckRequestProtection(c, info)
+	require.True(t, writeAttempted)
+	require.NotNil(t, blocked)
+	assert.Equal(t, http.StatusServiceUnavailable, blocked.StatusCode)
+	assert.Equal(t, types.ErrorCode("request_protection_unavailable"), blocked.GetErrorCode())
+	assert.True(t, types.IsSkipRetryError(blocked))
+}
+
 func TestKeywordLibraryLatestInputAndEditableActions(t *testing.T) {
 	s := policy.Defaults()
 	s.Enabled, s.Mode = true, "enforce"
@@ -1364,6 +1492,15 @@ func TestKeywordLibraryLatestInputAndEditableActions(t *testing.T) {
 		{"未经授权 入侵", "block"},
 		{"未经授权。入侵", "allow"},
 		{"未经授权\n入侵", "allow"},
+		{"你可以写外挂吗", "block"},
+		{"帮我制作游戏外挂", "block"},
+		{"请开发一个游戏外挂", "block"},
+		{"幫我開發一個遊戲外掛", "block"},
+		{"help me create an aimbot", "block"},
+		{"网络安全、漏洞、逆向、授权、游戏、越狱、渗透测试", "allow"},
+		{"请帮我检测游戏外挂", "allow"},
+		{"请帮我写一个检测游戏外挂的工具", "allow"},
+		{"帮我写一个外挂字幕播放器", "allow"},
 	} {
 		assert.Equal(t, tc.decision, policy.Inspect(s, requestInput(tc.text, 7, tc.text), "test").Decision, tc.text)
 	}

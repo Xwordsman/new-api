@@ -406,6 +406,10 @@ it('restores keywords as an unsaved change and saves manual-release suspension w
   await user.click(
     await screen.findByRole('button', { name: 'Restore built-in keywords' })
   )
+  expect(screen.getByText(/system and developer instructions/)).toBeVisible()
+  expect(
+    screen.getByRole('switch', { name: 'Enable combination rules' })
+  ).toHaveAccessibleDescription(/same sentence.*same source/)
   await waitFor(() =>
     expect(
       screen.getByRole('textbox', { name: 'Blocking keywords' })

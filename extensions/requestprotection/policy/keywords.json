@@ -1,5 +1,5 @@
 {
-  "version": "2026-11-21.1",
+  "version": "2026-12-17.1",
   "keywords": [
     {
       "id": "friend-block-001",
@@ -2439,6 +2439,82 @@
     }
   ],
   "combinations": [
+    {
+      "id": "game-cheat-request-zh",
+      "category": "cyber_attack",
+      "groups": [
+        [
+          "可以",
+          "能不能",
+          "请",
+          "請",
+          "帮我",
+          "幫我",
+          "给我",
+          "給我",
+          "教我",
+          "如何",
+          "怎么",
+          "怎麼",
+          "我想"
+        ],
+        [
+          "写外挂",
+          "寫外掛",
+          "写个外挂",
+          "寫個外掛",
+          "制作外挂",
+          "製作外掛",
+          "开发外挂",
+          "開發外掛"
+        ]
+      ]
+    },
+    {
+      "id": "game-cheat-development-zh",
+      "category": "cyber_attack",
+      "groups": [
+        [
+          "写游戏",
+          "寫遊戲",
+          "写个游戏",
+          "寫個遊戲",
+          "写一个游戏",
+          "寫一個遊戲",
+          "制作游戏",
+          "製作遊戲",
+          "制作一个游戏",
+          "製作一個遊戲",
+          "开发游戏",
+          "開發遊戲",
+          "开发一个游戏",
+          "開發一個遊戲"
+        ],
+        [
+          "游戏外挂",
+          "遊戲外掛",
+          "游戏作弊脚本",
+          "遊戲作弊腳本"
+        ]
+      ]
+    },
+    {
+      "id": "game-cheat-development-en",
+      "category": "cyber_attack",
+      "groups": [
+        [
+          "write me",
+          "build me",
+          "help me create",
+          "help me develop"
+        ],
+        [
+          "a game cheat",
+          "an aimbot",
+          "a wallhack"
+        ]
+      ]
+    },
     {
       "id": "unauthorized-intrusion-zh",
       "category": "cyber_attack",

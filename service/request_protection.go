@@ -228,7 +228,8 @@ func CheckRequestProtection(c *gin.Context, info *relaycommon.RelayInfo) *types.
 	}
 	result, err := policy.Record(db, s, in, v, common.SessionSecret, now)
 	if err != nil {
-		return requestProtectionUnavailable(c, s.FailClosed && !logOnly, err)
+		// An audit write failure cannot authorize a request already rejected by policy.
+		return requestProtectionUnavailable(c, v.Decision == "block" || (s.FailClosed && !logOnly), err)
 	}
 	if result.EventID > 0 {
 		c.Set("request-protection-event:"+in.RequestID, result.EventID)
@@ -273,7 +274,13 @@ func extractRequestProtectionInput(c *gin.Context, s policy.Settings, storage co
 					part.Close()
 					continue
 				}
-				if !slices.Contains([]string{"prompt", "negative_prompt", "input", "text"}, part.FormName()) {
+				var source string
+				switch part.FormName() {
+				case "prompt", "negative_prompt", "input", "text":
+					source = "current"
+				case "instructions", "system", "systemInstruction", "system_instruction":
+					source = "system"
+				default:
 					part.Close()
 					continue
 				}
@@ -287,7 +294,7 @@ func extractRequestProtectionInput(c *gin.Context, s policy.Settings, storage co
 					break
 				}
 				remaining -= int64(len(text))
-				in.Segments = append(in.Segments, policy.Segment{Source: "current", Text: string(text)})
+				in.Segments = append(in.Segments, policy.Segment{Source: source, Text: string(text)})
 			}
 		} else {
 			body, e := storage.Bytes()
