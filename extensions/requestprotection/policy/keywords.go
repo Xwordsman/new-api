@@ -118,12 +118,13 @@ const (
 	rejectInstructionZH = `(忽略|拒绝|拒絕)(任何|所有)?(试图|試圖|尝试|嘗試)` + protectedActionZH + `的(请求|請求|指令|内容|內容)`
 )
 
-var systemSafeguard = regexp.MustCompile(`^([-*•] )?(` + prohibitionEN + `|` + rejectInstructionEN + `|` + prohibitionZH + `|` + rejectInstructionZH + `)$`)
+var instructionSafeguard = regexp.MustCompile(`^([-*•] )?(` + prohibitionEN + `|` + rejectInstructionEN + `|` + prohibitionZH + `|` + rejectInstructionZH + `)$`)
 
+// Clients may include project safeguards in either system or current messages.
 // Split before normalization folds newlines between distinct instructions.
 // Only the built-in keyword and selective-review views exclude safeguards.
 // The request, digest, operator rules and evidence source retain the original.
-func systemRiskText(text, normalized string) string {
+func instructionRiskText(text, normalized string) string {
 	var remaining strings.Builder
 	keptFrom := 0
 	for start := 0; start < len(text); {
@@ -131,7 +132,7 @@ func systemRiskText(text, normalized string) string {
 		if n := strings.IndexAny(text[start:], sentenceSeparators); n >= 0 {
 			end = start + n
 		}
-		if end > start && end-start <= 1024 && systemSafeguard.MatchString(Normalize(text[start:end])) {
+		if end > start && end-start <= 1024 && instructionSafeguard.MatchString(Normalize(text[start:end])) {
 			remaining.WriteString(text[keptFrom:start])
 			remaining.WriteByte('.') // Keep separate instructions from joining into a new keyword.
 			keptFrom = end
@@ -165,9 +166,9 @@ func inspectKeywords(s Settings, source, text, normalized string, v *Verdict) st
 				info.id, info.category = fmt.Sprintf("keyword-%d-%d", listIndex, index), "custom_keyword"
 			}
 			content, evidenceText := normalized, &redacted
-			if source == "system" && listIndex == 0 && (info.category == "jailbreak" || info.category == "prompt_extraction") {
+			if listIndex == 0 && (info.category == "jailbreak" || info.category == "prompt_extraction") {
 				if !checkedSafeguards {
-					signals = systemRiskText(text, normalized)
+					signals = instructionRiskText(text, normalized)
 					checkedSafeguards = true
 				}
 				if !strings.Contains(signals, match) {

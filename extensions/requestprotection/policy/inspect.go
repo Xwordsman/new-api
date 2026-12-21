@@ -160,13 +160,13 @@ func Inspect(s Settings, in Input, secret string) Verdict {
 	if !s.Enabled || !InScope(s, in) {
 		return v
 	}
-	systemSignals := texts["system"]
+	currentSignals, systemSignals := texts["current"], texts["system"]
 	if s.Keywords.Enabled {
-		if texts["current"] != "" {
-			inspectKeywords(s, "current", builders["current"].String(), texts["current"], &v)
+		if currentSignals != "" {
+			currentSignals = inspectKeywords(s, "current", builders["current"].String(), currentSignals, &v)
 		}
-		if texts["system"] != "" {
-			systemSignals = inspectKeywords(s, "system", builders["system"].String(), texts["system"], &v)
+		if systemSignals != "" {
+			systemSignals = inspectKeywords(s, "system", builders["system"].String(), systemSignals, &v)
 		}
 	}
 	for _, r := range s.Rules {
@@ -241,7 +241,7 @@ func Inspect(s Settings, in Input, secret string) Verdict {
 		v.Finding, v.Reason = "check_failed", "incomplete_input"
 	}
 	if s.Reviewer.Enabled && s.Reviewer.SuspiciousOnly && v.Decision != "block" {
-		v.ReviewCandidate = s.Categories.hasReviewSignal(texts["current"]) || s.Categories.hasReviewSignal(systemSignals) ||
+		v.ReviewCandidate = s.Categories.hasReviewSignal(currentSignals) || s.Categories.hasReviewSignal(systemSignals) ||
 			slices.ContainsFunc(v.Hits, func(hit Hit) bool { return hit.Source == "current" || hit.Source == "system" })
 	}
 	// Bound persisted matching evidence independently of the request text.
