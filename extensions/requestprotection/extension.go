@@ -18,6 +18,7 @@ import (
 func RegisterRoutes(api *gin.RouterGroup) {
 	admin := api.Group("/extensions/request-protection/admin", middleware.RootAuth(), middleware.DisableCache())
 	admin.GET("/settings", getSettings)
+	admin.GET("/ip-blacklist", getIPBlacklist)
 	admin.GET("/events", events)
 	admin.GET("/events/:id", eventDetails)
 	admin.GET("/keywords", func(c *gin.Context) { respond(c, policy.DefaultKeywords(), nil) })
@@ -26,6 +27,7 @@ func RegisterRoutes(api *gin.RouterGroup) {
 	admin.GET("/channels", channels)
 	write := admin.Group("", middleware.StrictSessionCookieOriginGuard(), middleware.UserCriticalRateLimit("request-protection"))
 	write.PUT("/settings", putSettings)
+	write.PUT("/ip-blacklist", putIPBlacklist)
 	write.POST("/dry-run", dryRun)
 	write.POST("/review", review)
 	write.POST("/release", release)
@@ -316,6 +318,9 @@ func audit(c *gin.Context) {
 	page, _ := strconv.Atoi(c.Query("page"))
 	page = max(1, min(page, 100000))
 	q := model.DB.WithContext(c.Request.Context()).Model(&policy.Audit{})
+	if c.Query("scope") == "ip" {
+		q = q.Where("action IN ?", []string{"ip_block", "ip_unblock"})
+	}
 	var total int64
 	if err := q.Count(&total).Error; err != nil {
 		respond(c, nil, err)

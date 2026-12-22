@@ -40,6 +40,7 @@ import type { ReviewAction } from './review-dialog'
 export function EventDetailsDialog(props: {
   event: ProtectionEvent
   onClose: () => void
+  onBlockIP: () => void
   onAction: (action: ReviewAction) => void
 }) {
   const { t } = useTranslation()
@@ -53,7 +54,6 @@ export function EventDetailsDialog(props: {
   const metadata = [
     [t('User'), `${event.username || '—'} #${event.user_id}`],
     [t('Key ID'), `${event.token_name || '—'} #${event.token_id}`],
-    [t('IP address'), event.ip || '—'],
     [
       t('Model / Channel'),
       `${event.model} / ${event.channel_name || '—'} #${event.channel_id}`,
@@ -129,6 +129,17 @@ export function EventDetailsDialog(props: {
       }
     >
       <dl className='grid gap-3 sm:grid-cols-2'>
+        <div className='min-w-0'>
+          <dt className='text-muted-foreground text-sm'>{t('IP address')}</dt>
+          <dd className='flex flex-wrap items-center gap-2 break-all'>
+            {event.ip || '—'}
+            {event.ip && (
+              <Button size='sm' variant='outline' onClick={props.onBlockIP}>
+                {t('Block IP')}
+              </Button>
+            )}
+          </dd>
+        </div>
         {metadata.map(([label, value]) => (
           <div key={label} className='min-w-0'>
             <dt className='text-muted-foreground text-sm'>{label}</dt>

@@ -95,22 +95,21 @@ beforeEach(() => {
     queries: { retry: false, gcTime: 0 },
     mutations: { retry: false },
   })
-  vi.spyOn(api, 'get').mockImplementation(async (url) => ({
-    data: {
-      success: true,
-      data: url.endsWith('/channels')
-        ? [
-            { id: 5, name: 'Business provider', type: 1, models: 'gpt-4.1' },
-            {
-              id: 900,
-              name: 'Review provider',
-              type: 1,
-              models: 'review-model',
-            },
-          ]
-        : settings,
-    },
-  }))
+  vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url.endsWith('/ip-blacklist')) {
+      return { data: { success: true, data: { revision: 0, items: [] } } }
+    }
+    const channels = [
+      { id: 5, name: 'Business provider', type: 1, models: 'gpt-4.1' },
+      { id: 900, name: 'Review provider', type: 1, models: 'review-model' },
+    ]
+    return {
+      data: {
+        success: true,
+        data: url.endsWith('/channels') ? channels : settings,
+      },
+    }
+  })
 })
 afterEach(() => {
   client.clear()
@@ -124,6 +123,100 @@ function renderSettings() {
     </QueryClientProvider>
   )
 }
+
+it('validates a batch of IP blocks and removes a filtered entry after confirmation', async () => {
+  const user = userEvent.setup()
+  const addresses = ['192.0.2.12', '2001:db8::/48']
+  const items = addresses.map((address) => ({
+    address,
+    created_at: 1800000000,
+    expires_at: 1800604800,
+    reason: 'Repeated requests',
+    hits: 13,
+    last_hit: 1800000001,
+    last_route: '/api/user/login',
+  }))
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValueOnce({
+      data: { success: true, data: { revision: 1, items } },
+    })
+    .mockResolvedValueOnce({
+      data: { success: true, data: { revision: 2, items: items.slice(1) } },
+    })
+  renderSettings()
+  await user.click(await screen.findByRole('tab', { name: 'IP blacklist' }))
+  await screen.findByText('No active IP blocks')
+  await user.click(screen.getByRole('button', { name: 'Block IP' }))
+  const input = await screen.findByRole('textbox', {
+    name: 'IP addresses or CIDR ranges',
+  })
+  await user.type(input, '192.0.2.12\n::/0')
+  await user.click(screen.getByRole('button', { name: 'Block' }))
+  expect(await screen.findByText(/Enter a valid IP/)).toBeVisible()
+  expect(put).not.toHaveBeenCalled()
+  await user.clear(input)
+  await user.type(input, addresses.join('\n'))
+  await user.selectOptions(
+    screen.getByRole('combobox', { name: 'Block duration' }),
+    '7d'
+  )
+  await user.type(
+    screen.getByRole('textbox', { name: 'Reason' }),
+    'Repeated requests'
+  )
+  await user.click(screen.getByRole('button', { name: 'Block' }))
+  await screen.findByText('2001:db8::/48')
+  const url = '/api/extensions/request-protection/admin/ip-blacklist'
+  expect(put).toHaveBeenCalledWith(url, {
+    action: 'block',
+    addresses,
+    duration: '7d',
+    reason: 'Repeated requests',
+    revision: 0,
+  })
+  const search = screen.getByRole('searchbox', {
+    name: 'Search by IP or reason',
+  })
+  await user.type(search, '192.0.')
+  expect(screen.queryByText('2001:db8::/48')).not.toBeInTheDocument()
+  expect(screen.getByText('13')).toBeVisible()
+  expect(screen.getByText('/api/user/login')).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Unblock IP' }))
+  expect(put).toHaveBeenCalledTimes(1)
+  await user.click(await screen.findByRole('button', { name: 'Remove' }))
+  await screen.findByText('No results found')
+  expect(put).toHaveBeenLastCalledWith(url, {
+    action: 'unblock',
+    addresses: ['192.0.2.12'],
+    revision: 1,
+  })
+  await user.clear(search)
+  expect(screen.getByText('2001:db8::/48')).toBeVisible()
+})
+
+it('keeps the IP block form open for correction when the range includes the administrator', async () => {
+  const user = userEvent.setup()
+  const message = 'This rule would block your current IP address.'
+  const put = vi.spyOn(api, 'put').mockResolvedValueOnce({
+    data: { success: false, message_key: message, message },
+  })
+  renderSettings()
+  await user.click(await screen.findByRole('tab', { name: 'IP blacklist' }))
+  await screen.findByText('No active IP blocks')
+  await user.click(screen.getByRole('button', { name: 'Block IP' }))
+  const input = await screen.findByRole('textbox', {
+    name: 'IP addresses or CIDR ranges',
+  })
+  await user.type(input, '192.0.2.0/24')
+  await user.click(screen.getByRole('button', { name: 'Block' }))
+  expect(await screen.findByText(message)).toBeVisible()
+  expect(input).toBeInvalid()
+  expect(input).toHaveValue('192.0.2.0/24')
+  await user.click(screen.getByRole('button', { name: 'Cancel' }))
+  expect(await screen.findByText('No active IP blocks')).toBeVisible()
+  expect(put).toHaveBeenCalledTimes(1)
+})
 
 it('rejects invalid limits and saves the configured scope, restriction threshold and mode', async () => {
   const user = userEvent.setup()
@@ -308,6 +401,7 @@ it('keeps advanced rules hidden by default and opens them with the keyboard', as
   expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual([
     'Settings',
     'Protection logs',
+    'IP blacklist',
   ])
   expect(advanced).toHaveAttribute('aria-expanded', 'false')
   expect(

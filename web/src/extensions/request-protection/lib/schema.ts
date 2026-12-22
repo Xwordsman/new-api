@@ -28,6 +28,30 @@ export function lines(text: string): string[] {
 }
 
 const encoder = new TextEncoder()
+const ipOrNetwork = z.union([z.ipv4(), z.ipv6(), z.cidrv4(), z.cidrv6()])
+export const ipBlockSchema = z.object({
+  addresses: z
+    .string()
+    .trim()
+    .refine(
+      (value) => lines(value).length > 0 && lines(value).length <= 100,
+      'Enter up to 100 IP addresses or CIDR ranges.'
+    )
+    .refine(
+      (value) =>
+        lines(value).every(
+          (line) => ipOrNetwork.safeParse(line).success && !line.endsWith('/0')
+        ),
+      'Enter a valid IP or CIDR network address. A /0 range is not allowed.'
+    ),
+  duration: z.enum(['1h', '24h', '7d', 'permanent']),
+  reason: z
+    .string()
+    .trim()
+    .max(120, 'Check this value and the permitted limits'),
+})
+export type IPBlockForm = z.infer<typeof ipBlockSchema>
+
 const list = (max: number, length = 191) =>
   z
     .string()

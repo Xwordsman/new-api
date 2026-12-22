@@ -36,6 +36,7 @@ import type { EventFilters, ProtectionEvent } from '../types'
 import { useEventColumns } from './event-columns'
 import { EventDetailsDialog } from './event-details-dialog'
 import { EventsFilterToolbar } from './events-filter-toolbar'
+import { IPBlockDialog } from './ip-block-dialog'
 import { RestrictionsPanel } from './restrictions-panel'
 import { ProtectionReviewDialog, type ReviewAction } from './review-dialog'
 
@@ -55,6 +56,7 @@ export function EventsPanel() {
   const [filters, setFilters] = useState(EMPTY_FILTERS)
   const [applied, setApplied] = useState(EMPTY_FILTERS)
   const [detail, setDetail] = useState<ProtectionEvent | null>(null)
+  const [blockAddress, setBlockAddress] = useState('')
   const [action, setAction] = useState<ReviewAction | null>(null)
   const query = useQuery({
     queryKey: ['request-protection', 'events', view, page, applied],
@@ -192,10 +194,20 @@ export function EventsPanel() {
         <EventDetailsDialog
           event={detail}
           onClose={() => setDetail(null)}
+          onBlockIP={() => {
+            setBlockAddress(detail.ip)
+            setDetail(null)
+          }}
           onAction={(next) => {
             setAction(next)
             setDetail(null)
           }}
+        />
+      )}
+      {blockAddress && (
+        <IPBlockDialog
+          initialIP={blockAddress}
+          onClose={() => setBlockAddress('')}
         />
       )}
       {action && (

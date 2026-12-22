@@ -27,6 +27,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
 import { getSettings } from './api'
 import { EventsPanel } from './components/events-panel'
+import { IPBlacklistPanel } from './components/ip-blacklist-panel'
 import { ProtectionSettingsForm } from './components/settings-form'
 
 export function RequestProtectionSettingsPage() {
@@ -57,6 +58,9 @@ export function RequestProtectionSettingsPage() {
             <TabsList className='h-auto max-w-full flex-wrap justify-start'>
               <TabsTrigger value='settings'>{t('Settings')}</TabsTrigger>
               <TabsTrigger value='events'>{t('Protection logs')}</TabsTrigger>
+              <TabsTrigger value='ip-blacklist'>
+                {t('IP blacklist')}
+              </TabsTrigger>
             </TabsList>
             <TabsContent value='settings'>
               {settings.isPending && <LoadingState />}
@@ -69,6 +73,9 @@ export function RequestProtectionSettingsPage() {
             </TabsContent>
             <TabsContent value='events'>
               <EventsPanel />
+            </TabsContent>
+            <TabsContent value='ip-blacklist'>
+              <IPBlacklistPanel />
             </TabsContent>
           </Tabs>
         </div>

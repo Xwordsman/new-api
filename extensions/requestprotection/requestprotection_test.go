@@ -811,6 +811,168 @@ func protectionUser(t *testing.T, db *gorm.DB, name string, role int) (model.Use
 	return user, raw
 }
 
+func TestIPBlacklistRulesAndPersistence(t *testing.T) {
+	db := protectionDB(t)
+	const client = "192.0.2.41"
+	list := &policy.IPBlacklist{}
+	require.NoError(t, list.Refresh(db))
+	assert.Empty(t, list.View(100).Items)
+	add := policy.IPBlacklistChange{Action: "block", Duration: "1h", Reason: "重复异常访问"}
+	for _, tc := range []struct {
+		address string
+		err     error
+	}{
+		{"invalid", policy.ErrIPRange}, {"0.0.0.0/0", policy.ErrIPRange}, {"::/0", policy.ErrIPRange},
+		{"203.0.113.1/24", policy.ErrIPRange}, {"fe80::1%en0", policy.ErrIPRange},
+		{"::ffff:192.0.2.41", policy.ErrIPSelf}, {"192.0.2.0/24", policy.ErrIPSelf},
+	} {
+		add.Addresses = []string{"198.51.100.1", tc.address}
+		require.ErrorIs(t, list.Change(db, add, 5, client, 100), tc.err)
+	}
+	add.Addresses = []string{"198.51.100.1", "::ffff:198.51.100.1/128", "2001:db8::/48"}
+	require.NoError(t, list.Change(db, add, 5, client, 100))
+	assert.ErrorIs(t, list.Change(db, add, 5, client, 101), policy.ErrConflict)
+	add.Revision = 1
+	assert.ErrorIs(t, list.Change(db, add, 5, client, 101), policy.ErrIPExists)
+	assert.Len(t, list.View(100).Items, 2)
+	assert.True(t, list.Blocked("::ffff:198.51.100.1", "/", 3699))
+	assert.True(t, list.Blocked("2001:db8::2", "/", 3699))
+	assert.False(t, list.Blocked("2001:db8:1::2", "/", 3699))
+	assert.False(t, list.Blocked("198.51.100.1", "/", 3700))
+	assert.Empty(t, list.View(3700).Items)
+	add.Addresses = []string{"198.51.100.0/24"}
+	add.Duration = "permanent"
+	require.NoError(t, list.Change(db, add, 5, client, 200))
+	assert.True(t, list.Blocked("198.51.100.1", "/", 3700), "expired exact IP falls back to active subnet")
+	persisted := &policy.IPBlacklist{}
+	require.NoError(t, persisted.Refresh(db))
+	assert.True(t, persisted.Blocked("198.51.100.99", "/", 4000))
+	assert.False(t, persisted.Blocked("192.0.2.100", "/", 4000))
+	require.NoError(t, persisted.Load(`{"revision":1,"items":[]}`))
+	require.Error(t, persisted.Load(`{"revision":3,"items":[{"address":"invalid"}]}`))
+	assert.True(t, persisted.Blocked("198.51.100.1", "/", 4000))
+	release := policy.IPBlacklistChange{Revision: 2, Action: "unblock", Addresses: add.Addresses}
+	require.NoError(t, list.Change(db, release, 5, client, 4000))
+	require.NoError(t, persisted.Refresh(db))
+	assert.False(t, persisted.Blocked("198.51.100.1", "/", 4001))
+	var audits []policy.Audit
+	require.NoError(t, db.Order("id").Find(&audits).Error)
+	require.Len(t, audits, 4)
+	assert.Equal(t, "ip_unblock", audits[3].Action)
+	assert.Equal(t, "198.51.100.0/24", audits[3].SubjectID)
+	assert.Equal(t, 5, audits[3].ActorID)
+	// A failed audit must roll back both the database rule and the live snapshot.
+	require.NoError(t, db.Migrator().DropTable(&policy.Audit{}))
+	add.Revision = 3
+	require.Error(t, list.Change(db, add, 5, client, 4001))
+	require.NoError(t, persisted.Refresh(db))
+	assert.Empty(t, persisted.View(4001).Items)
+	assert.Empty(t, list.View(4001).Items)
+}
+
+func TestIPBlacklistConcurrentEdits(t *testing.T) {
+	db := protectionDB(t)
+	list := &policy.IPBlacklist{}
+	changes := []string{"192.0.2.1", "192.0.2.2"}
+	results := make([]error, len(changes))
+	var edits sync.WaitGroup
+	for i, address := range changes {
+		edits.Go(func() {
+			change := policy.IPBlacklistChange{Action: "block", Duration: "7d", Addresses: []string{address}}
+			results[i] = list.Change(db, change, i+1, "203.0.113.10", 100)
+		})
+	}
+	edits.Wait()
+	winner := 0
+	if results[0] != nil {
+		winner = 1
+	}
+	require.NoError(t, results[winner])
+	assert.ErrorIs(t, results[1-winner], policy.ErrConflict)
+	view := list.View(101)
+	require.Len(t, view.Items, 1)
+	assert.Equal(t, changes[winner], view.Items[0].Address)
+	assert.EqualValues(t, 100+7*86400, view.Items[0].ExpiresAt)
+	persisted := &policy.IPBlacklist{}
+	require.NoError(t, persisted.Refresh(db))
+	assert.Equal(t, view, persisted.View(101))
+	var audits []policy.Audit
+	require.NoError(t, db.Find(&audits).Error)
+	require.Len(t, audits, 1)
+	assert.Equal(t, winner+1, audits[0].ActorID)
+	assert.Equal(t, changes[winner], audits[0].SubjectID)
+}
+
+func TestIPBlacklistAdminAndIngress(t *testing.T) {
+	db := protectionDB(t)
+	require.NoError(t, db.AutoMigrate(&model.SystemTask{}))
+	require.NoError(t, model.EnsureLegacyAccessTokenRetireAt(time.Now().Unix()))
+	_, root := protectionUser(t, db, "root", common.RoleRootUser)
+	original := policy.SiteIPBlacklist
+	policy.SiteIPBlacklist = &policy.IPBlacklist{}
+	t.Cleanup(func() { policy.SiteIPBlacklist = original })
+	router := gin.New()
+	require.NoError(t, common.ConfigureTrustedProxies(router, []string{"127.0.0.1"}))
+	router.Use(requestprotection.EnforceIPBlacklist)
+	requestprotection.RegisterRoutes(router.Group("/api"))
+	reached := func(c *gin.Context) { c.Status(http.StatusNoContent) }
+	router.GET("/", reached)
+	router.POST("/api/user/login", reached)
+	router.POST("/v1/:endpoint", reached)
+	const path = "http://protection.example/api/extensions/request-protection/admin/ip-blacklist"
+	manage := func(method string, input any) *httptest.ResponseRecorder {
+		body, err := common.Marshal(input)
+		require.NoError(t, err)
+		r := httptest.NewRequest(method, path, bytes.NewReader(body))
+		r.Header.Set("Authorization", "Bearer "+root)
+		r.Header.Set("Origin", "http://protection.example")
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, r)
+		return w
+	}
+	assert.Error(t, model.UpdateOption(policy.IPBlacklistKey, "{}"))
+	assert.Error(t, model.UpdateOption(strings.ToLower(policy.IPBlacklistKey), "{}"))
+	assert.Error(t, model.UpdateOptionsBulk(map[string]string{policy.IPBlacklistKey: "{}"}))
+	add := policy.IPBlacklistChange{Action: "block", Addresses: []string{"203.0.113.8"}, Duration: "24h", Reason: "private note"}
+	w := manage("PUT", add)
+	require.Contains(t, w.Body.String(), `"success":true`)
+	assert.Contains(t, manage("PUT", add).Body.String(), `"success":false`)
+	// Rebuild from the same option sync path used at startup.
+	policy.SiteIPBlacklist = &policy.IPBlacklist{}
+	require.NoError(t, model.LoadOptionsFromDatabase())
+	assert.NotContains(t, common.OptionMap, policy.IPBlacklistKey)
+	for _, tc := range []struct {
+		method, path, remote, forwarded string
+		status                          int
+	}{
+		{"GET", "/", "203.0.113.8:1234", "192.0.2.1", 403},
+		{"GET", "/unknown", "203.0.113.8:1234", "", 403},
+		{"POST", "/api/user/login", "127.0.0.1:1234", "203.0.113.8", 403},
+		{"POST", "/v1/responses?test=private", "203.0.113.8:1234", "", 403},
+		{"GET", "/", "192.0.2.20:1234", "203.0.113.8", 204},
+	} {
+		r := httptest.NewRequest(tc.method, tc.path, nil)
+		r.RemoteAddr = tc.remote
+		r.Header.Set("X-Forwarded-For", tc.forwarded)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, r)
+		assert.Equal(t, tc.status, w.Code, tc.path)
+		if tc.status == 403 {
+			assert.Contains(t, w.Body.String(), "ip_blocked")
+			assert.NotContains(t, w.Body.String(), "private note")
+			assert.Contains(t, w.Header().Get("Cache-Control"), "no-store")
+		}
+	}
+	w = manage("GET", nil)
+	assert.Contains(t, w.Body.String(), `"hits":4`)
+	assert.Contains(t, w.Body.String(), `"last_route":"/v1/:endpoint"`)
+	assert.NotContains(t, w.Body.String(), "test=private")
+	w = manage("PUT", policy.IPBlacklistChange{Revision: 1, Action: "unblock", Addresses: add.Addresses})
+	require.Contains(t, w.Body.String(), `"success":true`)
+	assert.Empty(t, policy.SiteIPBlacklist.View(time.Now().Unix()).Items)
+}
+
 func TestAdminSessionOriginCASAndDryRunContracts(t *testing.T) {
 	db := protectionDB(t)
 	require.NoError(t, model.EnsureLegacyAccessTokenRetireAt(time.Now().Unix()))
@@ -845,6 +1007,11 @@ func TestAdminSessionOriginCASAndDryRunContracts(t *testing.T) {
 		{"GET", "/settings", "", "", 401},
 		{"GET", "/settings", admin, "", 403},
 		{"GET", "/settings", root, "", 200},
+		{"GET", "/ip-blacklist", "", "", 401},
+		{"GET", "/ip-blacklist", admin, "", 403},
+		{"PUT", "/ip-blacklist", admin, "http://protection.example", 403},
+		{"PUT", "/ip-blacklist", root, "http://evil.example", 403},
+		{"PUT", "/ip-blacklist", root, "", 403},
 		{"GET", "/events/1", "", "", 401},
 		{"GET", "/events/1", admin, "", 403},
 		{"GET", "/keywords", "", "", 401},
@@ -868,7 +1035,7 @@ func TestAdminSessionOriginCASAndDryRunContracts(t *testing.T) {
 	w = request("GET", "/settings", patRaw, "", nil)
 	assert.Equal(t, 403, w.Code)
 	assert.Contains(t, w.Body.String(), "AUTH_SESSION_REQUIRED")
-	for _, path := range []string{"/events/1", "/keywords"} {
+	for _, path := range []string{"/events/1", "/keywords", "/ip-blacklist"} {
 		w = request("GET", path, patRaw, "", nil)
 		assert.Equal(t, 403, w.Code)
 		assert.Contains(t, w.Body.String(), "AUTH_SESSION_REQUIRED")
@@ -878,6 +1045,11 @@ func TestAdminSessionOriginCASAndDryRunContracts(t *testing.T) {
 	assert.Contains(t, w.Body.String(), "AUTH_SESSION_REQUIRED")
 	legacy := "legacy_request_protection_test"
 	require.NoError(t, db.Model(&model.User{}).Where("id = ?", rootUser.Id).Update("access_token", legacy).Error)
+	for _, token := range []string{patRaw, legacy} {
+		w = request("PUT", "/ip-blacklist", token, "http://protection.example", nil)
+		assert.Equal(t, 403, w.Code)
+		assert.Contains(t, w.Body.String(), "AUTH_SESSION_REQUIRED")
+	}
 	w = request("GET", "/settings", legacy, "", nil)
 	assert.Equal(t, 403, w.Code)
 	assert.Contains(t, w.Body.String(), "AUTH_SESSION_REQUIRED")
@@ -966,6 +1138,7 @@ func TestAdminSessionOriginCASAndDryRunContracts(t *testing.T) {
 	}
 	require.NoError(t, db.Model(&model.UserSession{}).Where("user_id = ?", rootUser.Id).Update("expires_at", time.Now().Unix()-1).Error)
 	assert.Equal(t, 401, request("GET", fmt.Sprintf("/events/%d", event.ID), root, "", nil).Code)
+	assert.Equal(t, 401, request("PUT", "/ip-blacklist", root, "http://protection.example", nil).Code)
 }
 
 func TestProtectionRejectsBeforeBillingAndTransportAndPreservesBody(t *testing.T) {

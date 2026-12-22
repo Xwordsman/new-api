@@ -8,6 +8,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/extensions"
+	"github.com/QuantumNous/new-api/extensions/requestprotection"
 	"github.com/QuantumNous/new-api/middleware"
 
 	"github.com/gin-contrib/gzip"
@@ -15,6 +16,7 @@ import (
 )
 
 func SetRouter(router *gin.Engine, assets WebAssets) {
+	router.Use(requestprotection.EnforceIPBlacklist)
 	SetApiRouter(router)
 	router.GET("/llms-full.txt", middleware.RouteTag("api"), gzip.Gzip(gzip.DefaultCompression), middleware.GlobalAPIRateLimit(), middleware.DisableCache(), extensions.ExportDocumentation)
 	SetDashboardRouter(router)

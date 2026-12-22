@@ -62,7 +62,7 @@ export function PolicyControls(props: {
           name='exempt_user_ids'
           label={t('Exempt user IDs')}
           description={t(
-            'One user ID per line. Exempt users bypass this plugin, including temporary restrictions.'
+            'One user ID per line. Exempt users skip content checks and temporary restrictions. IP blocks still apply.'
           )}
           kind='lines'
           disabled={props.disabled}

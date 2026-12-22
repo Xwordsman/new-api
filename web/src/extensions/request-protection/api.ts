@@ -21,6 +21,8 @@ import { requireServerSuccess } from '@/lib/server-error-message'
 
 import type {
   EventFilters,
+  IPBlacklist,
+  IPBlacklistChange,
   ProtectionAudit,
   ProtectionEvent,
   ProtectionPage,
@@ -121,14 +123,27 @@ export async function getRestrictions(
     ).data
   ).data
 }
+export async function getIPBlacklist(): Promise<IPBlacklist> {
+  return requireServerSuccess(
+    (await api.get<Envelope<IPBlacklist>>(`${base}/ip-blacklist`)).data
+  ).data
+}
+export async function changeIPBlacklist(
+  input: IPBlacklistChange
+): Promise<IPBlacklist> {
+  return requireServerSuccess(
+    (await api.put<Envelope<IPBlacklist>>(`${base}/ip-blacklist`, input)).data
+  ).data
+}
 export async function getAudit(
-  page: number
+  page: number,
+  ipOnly = false
 ): Promise<ProtectionPage<ProtectionAudit>> {
   return requireServerSuccess(
     (
       await api.get<Envelope<ProtectionPage<ProtectionAudit>>>(
         `${base}/audit`,
-        { params: { page } }
+        { params: { page, ...(ipOnly && { scope: 'ip' }) } }
       )
     ).data
   ).data

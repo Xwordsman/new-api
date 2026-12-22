@@ -114,6 +114,9 @@ it('shows the exemption alongside a blocked request and retains manual review ac
         data: { request_content: 'Evidence', audits: [] },
       },
     })
+    .mockResolvedValueOnce({
+      data: { success: true, data: { items: [], revision: 1 } },
+    })
   renderEvents()
   const row = await screen.findByRole('row', { name: /member42/ })
   expect(within(row).getByText('Exempt from auto-suspension')).toBeVisible()
@@ -123,6 +126,13 @@ it('shows the exemption alongside a blocked request and retains manual review ac
   expect(
     within(details).getByRole('button', { name: 'Pause this user' })
   ).toBeEnabled()
+  await user.click(within(details).getByRole('button', { name: 'Block IP' }))
+  expect(
+    await screen.findByRole('textbox', { name: 'IP addresses or CIDR ranges' })
+  ).toHaveValue('192.0.2.10')
+  expect(screen.getByRole('combobox', { name: 'Block duration' })).toHaveValue(
+    '24h'
+  )
 })
 
 it('shows risk events by default and lets administrators inspect routine requests without review actions', async () => {

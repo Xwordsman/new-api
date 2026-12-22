@@ -57,6 +57,8 @@ export function ProtectionLabel(props: { value: string }) {
       'Upstream reported a safety refusal; no violation penalty'
     ),
     manual_hold: t('User paused by administrator'),
+    ip_block: t('IP blocked'),
+    ip_unblock: t('IP unblocked'),
     allow: t('Allow'),
     observe: t('Record only'),
     block: t('Block'),

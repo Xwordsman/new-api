@@ -8,6 +8,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	requestpolicy "github.com/QuantumNous/new-api/extensions/requestprotection/policy"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/config"
@@ -254,7 +255,7 @@ func validateOptionValue(key string, value string) error {
 	if key == common.EmailTemplateOptionKey {
 		return common.NewMessage("Use Email templates settings to configure email appearance")
 	}
-	if key == "RequestProtectionExtensionSettings" {
+	if key == requestpolicy.SettingsKey || strings.EqualFold(strings.TrimSpace(key), requestpolicy.IPBlacklistKey) {
 		return common.NewMessage("Use Request protection settings to configure request rules")
 	}
 	if key == "KeyPriceProtectionExtensionSettings" {
@@ -436,6 +437,10 @@ func PublishCommittedOptions(values map[string]string) error {
 }
 
 func updateOptionMap(key string, value string) (err error) {
+	if key == requestpolicy.IPBlacklistKey {
+		// Keep addresses and administrative notes out of the general options API.
+		return requestpolicy.SiteIPBlacklist.Load(value)
+	}
 	if key == groupdiscount.OptionKey {
 		if err := groupdiscount.Default.Load(value); err != nil {
 			return err

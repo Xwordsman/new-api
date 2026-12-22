@@ -82,6 +82,8 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"GET /api/extensions/concurrency/admin/status":                 accessTokenSessionRule,
 	"GET /api/extensions/request-protection/admin/settings":        accessTokenSessionRule,
 	"PUT /api/extensions/request-protection/admin/settings":        accessTokenSessionRule,
+	"GET /api/extensions/request-protection/admin/ip-blacklist":    accessTokenSessionRule,
+	"PUT /api/extensions/request-protection/admin/ip-blacklist":    accessTokenSessionRule,
 	"GET /api/extensions/request-protection/admin/events":          accessTokenSessionRule,
 	"GET /api/extensions/request-protection/admin/events/:id":      accessTokenSessionRule,
 	"GET /api/extensions/request-protection/admin/keywords":        accessTokenSessionRule,

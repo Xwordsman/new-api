@@ -139,6 +139,25 @@ export type ProtectionChannel = {
   type: number
   models: string
 }
+export type IPBlock = {
+  address: string
+  created_at: number
+  expires_at: number
+  reason?: string
+  hits: number
+  last_hit: number
+  last_route: string
+}
+export type IPBlacklist = { revision: number; items: IPBlock[] }
+export type IPBlacklistChange = { revision: number } & (
+  | {
+      action: 'block'
+      addresses: string[]
+      duration: '1h' | '24h' | '7d' | 'permanent'
+      reason: string
+    }
+  | { action: 'unblock'; addresses: [string] }
+)
 export type ProtectionRestriction = {
   id: string
   group: string

@@ -111,12 +111,12 @@ export function RestrictionsPanel() {
   )
 }
 
-export function AuditPanel() {
+export function AuditPanel({ ipOnly = false }: { ipOnly?: boolean }) {
   const { t } = useTranslation()
   const [page, setPage] = useState(1)
   const query = useQuery({
-    queryKey: ['request-protection', 'audit', page],
-    queryFn: () => getAudit(page),
+    queryKey: ['request-protection', 'audit', page, ipOnly],
+    queryFn: () => getAudit(page, ipOnly),
   })
   const columns: StaticDataTableColumn<ProtectionAudit>[] = [
     {
@@ -166,7 +166,11 @@ export function AuditPanel() {
       {query.data && (
         <>
           <StaticDataTable
-            columns={columns}
+            columns={
+              ipOnly
+                ? columns.filter((column) => column.id !== 'event')
+                : columns
+            }
             data={query.data.items}
             getRowKey={(row) => row.id}
             emptyContent={
