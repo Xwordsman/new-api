@@ -6,6 +6,7 @@ import (
 	"errors"
 	"math"
 	"net/http"
+	"reflect"
 	"slices"
 	"time"
 
@@ -136,6 +137,11 @@ func InstallKeyPriceProtection() {
 // CheckTokenGroupPrice is called before each upstream attempt, including free
 // models, tasks and cross-group retries. Admitted streams/tasks settle normally.
 func CheckTokenGroupPrice(c *gin.Context, info *relaycommon.RelayInfo, ratio float64) *types.NewAPIError {
+	if route := TokenAutoRoute(c); route != nil {
+		if ratio < 0 || math.IsNaN(ratio) || math.IsInf(ratio, 0) || route.MaxRatio != nil && ratio > *route.MaxRatio || !slices.Contains(smartCandidates(c, info.UserGroup, info.OriginModelName, route), info.UsingGroup) {
+			return types.NewErrorWithStatusCode(errors.New(i18n.T(c, i18n.MsgAuthTokenGroupForbidden, map[string]any{"Group": info.UsingGroup})), types.ErrorCodeAccessDenied, http.StatusForbidden, types.ErrOptionWithSkipRetry())
+		}
+	}
 	if model.TokenCreatedHook == nil || info.TokenId <= 0 || info.IsChannelTest || info.IsPlayground {
 		return nil
 	}
@@ -154,11 +160,11 @@ func CheckTokenGroupPrice(c *gin.Context, info *relaycommon.RelayInfo, ratio flo
 			// A request may have authenticated just before its owner edited the
 			// route. Reject that stale attempt without pausing the newly saved Key.
 			if group, present := common.GetContextKey(c, constant.ContextKeyTokenGroup); present {
-				groups, err := token.GetAutoGroups()
+				groups, route, err := token.AutoRouting()
 				if err != nil {
 					return err
 				}
-				if group != token.Group || common.GetContextKeyBool(c, constant.ContextKeyTokenCrossGroupRetry) != token.CrossGroupRetry ||
+				if group != token.Group || !reflect.DeepEqual(route, TokenAutoRoute(c)) || common.GetContextKeyBool(c, constant.ContextKeyTokenCrossGroupRetry) != token.CrossGroupRetry ||
 					!slices.Equal(c.GetStringSlice(string(constant.ContextKeyTokenAutoGroups)), groups) {
 					return policy.ErrConflict
 				}

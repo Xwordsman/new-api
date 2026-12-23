@@ -19,6 +19,8 @@ For commercial licensing, please contact support@quantumnous.com
 import type { TFunction } from 'i18next'
 import { z } from 'zod'
 
+import type { GroupDisplayOption } from '@/extensions/group-display/types'
+import { autoStrategies, parseAutoRatio } from '@/lib/auto-strategy'
 import { parseQuotaFromDollars, quotaUnitsToDollars } from '@/lib/format'
 
 import { DEFAULT_GROUP } from '../constants'
@@ -28,7 +30,11 @@ import type { ApiKey, ApiKeyFormData } from '../types'
 // Form Schema
 // ============================================================================
 
-export function getApiKeyFormSchema(t: TFunction, maxAutoGroups = 5) {
+export function getApiKeyFormSchema(
+  t: TFunction,
+  maxAutoGroups = 5,
+  smartOptions?: readonly Pick<GroupDisplayOption, 'value' | 'ratio'>[]
+) {
   const autoGroupLimit =
     Number.isInteger(maxAutoGroups) && maxAutoGroups > 0 ? maxAutoGroups : 5
 
@@ -42,14 +48,60 @@ export function getApiKeyFormSchema(t: TFunction, maxAutoGroups = 5) {
       allow_ips: z.string().optional(),
       allow_user_quota_query: z.boolean(),
       group: z.string().optional(),
+      auto_mode: z.enum(['legacy', 'smart']),
       auto_groups_mode: z.enum(['inherit', 'custom']),
       auto_groups: z.array(z.string()),
+      auto_strategy: z.enum(autoStrategies),
+      auto_fallback: z.string(),
+      auto_max_ratio: z.number().finite().nonnegative().nullable(),
+      auto_sticky: z.boolean(),
       cross_group_retry: z.boolean().optional(),
       tokenCount: z.number().min(1).optional(),
     })
     .superRefine((data, ctx) => {
       if (data.group === 'auto') {
+        if (data.auto_mode === 'smart' && data.auto_groups.length === 0) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['auto_groups'],
+            message: t('Select at least one Smart Auto group.'),
+          })
+        }
+
+        if (data.auto_mode === 'smart' && data.auto_fallback) {
+          if (!data.auto_groups.includes(data.auto_fallback)) {
+            ctx.addIssue({
+              code: 'custom',
+              path: ['auto_fallback'],
+              message: t('Fallback group must be selected for this API key.'),
+            })
+          }
+        }
+
         if (
+          data.auto_mode === 'smart' &&
+          data.auto_max_ratio !== null &&
+          smartOptions
+        ) {
+          const maxRatio = data.auto_max_ratio
+          const hasEligibleGroup = data.auto_groups.some((group) => {
+            const option = smartOptions.find((item) => item.value === group)
+            if (option?.ratio === undefined || option.ratio === null) {
+              return false
+            }
+            const ratio = parseAutoRatio(option.ratio)
+            return ratio !== null && ratio <= maxRatio
+          })
+          if (!hasEligibleGroup) {
+            ctx.addIssue({
+              code: 'custom',
+              path: ['auto_max_ratio'],
+              message: t('Smart Auto settings have no eligible groups'),
+            })
+          }
+        }
+        if (
+          data.auto_mode === 'legacy' &&
           data.auto_groups_mode === 'custom' &&
           data.auto_groups.length === 0
         ) {
@@ -113,8 +165,13 @@ export const API_KEY_FORM_DEFAULT_VALUES: ApiKeyFormValues = {
   allow_ips: '',
   allow_user_quota_query: true,
   group: DEFAULT_GROUP,
+  auto_mode: 'legacy',
   auto_groups_mode: 'inherit',
   auto_groups: [],
+  auto_strategy: 'cost',
+  auto_fallback: '',
+  auto_max_ratio: null,
+  auto_sticky: true,
   cross_group_retry: true,
   tokenCount: 1,
 }
@@ -125,8 +182,13 @@ export function getApiKeyFormDefaultValues(
   return {
     ...API_KEY_FORM_DEFAULT_VALUES,
     group: defaultUseAutoGroup ? 'auto' : DEFAULT_GROUP,
+    auto_mode: 'legacy',
     auto_groups_mode: 'inherit',
     auto_groups: [],
+    auto_strategy: 'cost',
+    auto_fallback: '',
+    auto_max_ratio: null,
+    auto_sticky: true,
     cross_group_retry: defaultUseAutoGroup,
   }
 }
@@ -156,9 +218,21 @@ export function transformFormDataToPayload(
     allow_user_quota_query: data.allow_user_quota_query,
     group: data.group || '',
     auto_groups:
-      data.group === 'auto' && data.auto_groups_mode === 'custom'
+      data.group === 'auto' &&
+      (data.auto_mode === 'smart' || data.auto_groups_mode === 'custom')
         ? data.auto_groups
         : [],
+    auto_route:
+      data.group === 'auto' && data.auto_mode === 'smart'
+        ? {
+            strategy: data.auto_strategy,
+            ...(data.auto_fallback ? { fallback: data.auto_fallback } : {}),
+            ...(data.auto_max_ratio === null
+              ? {}
+              : { max_ratio: data.auto_max_ratio }),
+            sticky: data.auto_sticky,
+          }
+        : null,
     cross_group_retry: data.group === 'auto' ? !!data.cross_group_retry : false,
   }
 }
@@ -172,11 +246,13 @@ export function transformApiKeyToFormDefaults(
   maxAutoGroups = 5
 ): ApiKeyFormValues {
   const availableSet = new Set(availableAutoGroups)
+  const route = apiKey.auto_route
   const storedAutoGroups = apiKey.auto_groups ?? []
   const autoGroups = storedAutoGroups
     .filter((group) => availableSet.has(group))
     .slice(0, Math.max(0, maxAutoGroups))
-  const autoGroupsMode = storedAutoGroups.length > 0 ? 'custom' : 'inherit'
+  const autoGroupsMode =
+    route || storedAutoGroups.length > 0 ? 'custom' : 'inherit'
 
   return {
     name: apiKey.name,
@@ -192,8 +268,16 @@ export function transformApiKeyToFormDefaults(
     allow_ips: apiKey.allow_ips || '',
     allow_user_quota_query: !!apiKey.allow_user_quota_query,
     group: apiKey.group || DEFAULT_GROUP,
+    auto_mode: route ? 'smart' : 'legacy',
     auto_groups_mode: autoGroupsMode,
     auto_groups: autoGroups,
+    auto_strategy: route?.strategy ?? 'cost',
+    auto_fallback:
+      route?.fallback && autoGroups.includes(route.fallback)
+        ? route.fallback
+        : '',
+    auto_max_ratio: route?.max_ratio ?? null,
+    auto_sticky: route?.sticky ?? true,
     cross_group_retry: !!apiKey.cross_group_retry,
     tokenCount: 1,
   }

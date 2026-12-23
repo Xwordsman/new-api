@@ -48,6 +48,8 @@ const settings: PricingSnapshot = {
     UserUsableGroups: '{"public":"Public","vip":"VIP"}',
     GroupGroupRatio: '{"public":{"vip":0.4},"member":{"public":0.2}}',
     AutoGroups: '["public","vip"]',
+    SmartAuto:
+      '{"enabled":true,"groups":["public"],"strategy":"cost","refresh_minutes":5,"window_hours":24,"attempts":5,"allow_fallback":true,"sticky":true,"log_routes":true}',
     MaxTokenAutoGroups: '5',
     DefaultUseAutoGroup: 'false',
     'group_ratio_setting.group_special_usable_group':
@@ -1240,6 +1242,7 @@ it('preserves offers and references across repeated visual renames and a JSON ed
   expect(JSON.parse(update.options.TopupGroupRatio)).toEqual({ gpt: 1.1 })
   expect(JSON.parse(update.options.GroupDisplayOrder)).toEqual(['gpt', 'vip'])
   expect(JSON.parse(update.options.AutoGroups)).toEqual(['gpt', 'vip'])
+  expect(JSON.parse(update.options.SmartAuto).groups).toEqual(['gpt'])
   expect(JSON.parse(update.options.GroupGroupRatio)).toEqual({
     gpt: { vip: 0.4 },
     member: { gpt: 0.2 },

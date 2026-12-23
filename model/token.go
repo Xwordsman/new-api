@@ -3,9 +3,12 @@ package model
 import (
 	"errors"
 	"fmt"
+	"math"
+	"slices"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/bytedance/gopkg/util/gopool"
 	"gorm.io/gorm"
@@ -36,15 +39,58 @@ type Token struct {
 	CacheMAC            string `json:"-" gorm:"-"`
 }
 
-func (token *Token) GetAutoGroups() ([]string, error) {
+type AutoRoute struct {
+	Strategy string   `json:"strategy"`
+	Fallback string   `json:"fallback,omitempty"`
+	MaxRatio *float64 `json:"max_ratio,omitempty"`
+	Sticky   bool     `json:"sticky"`
+}
+
+type autoRouteDocument struct {
+	Groups []string `json:"groups"`
+	AutoRoute
+}
+
+func (route AutoRoute) Valid(groups []string) bool {
+	return setting.ValidAutoStrategy(route.Strategy) && len(groups) > 0 &&
+		(route.Fallback == "" || slices.Contains(groups, route.Fallback)) &&
+		(route.MaxRatio == nil || *route.MaxRatio >= 0 && !math.IsInf(*route.MaxRatio, 0) && !math.IsNaN(*route.MaxRatio))
+}
+
+// The existing TEXT field and token cache carry both legacy ordered arrays
+// and self-contained smart routes. Invalid documents never inherit global Auto.
+func (token *Token) AutoRouting() ([]string, *AutoRoute, error) {
 	if token.AutoGroups == "" {
-		return nil, nil
+		return nil, nil, nil
+	}
+	if strings.HasPrefix(strings.TrimSpace(token.AutoGroups), "{") {
+		var doc autoRouteDocument
+		if common.UnmarshalJsonStr(token.AutoGroups, &doc) != nil || !doc.Valid(doc.Groups) {
+			return nil, nil, errors.New("invalid Auto route")
+		}
+		return doc.Groups, &doc.AutoRoute, nil
 	}
 	var groups []string
 	if err := common.UnmarshalJsonStr(token.AutoGroups, &groups); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return groups, nil
+	return groups, nil, nil
+}
+
+func (token *Token) GetAutoGroups() ([]string, error) {
+	groups, _, err := token.AutoRouting()
+	return groups, err
+}
+
+func (token *Token) SetAutoRoute(groups []string, route AutoRoute) error {
+	if !route.Valid(groups) {
+		return errors.New("invalid Auto route")
+	}
+	data, err := common.Marshal(autoRouteDocument{Groups: groups, AutoRoute: route})
+	if err == nil {
+		token.AutoGroups = string(data)
+	}
+	return err
 }
 
 func (token *Token) SetAutoGroups(groups []string) error {

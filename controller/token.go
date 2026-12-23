@@ -2,6 +2,7 @@ package controller
 
 import (
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -32,7 +33,18 @@ func (input *tokenAutoGroupsInput) UnmarshalJSON(data []byte) error {
 	return common.Unmarshal(data, &input.Groups)
 }
 
+type tokenRouteInput struct {
+	Set   bool
+	Route *model.AutoRoute
+}
+
+func (input *tokenRouteInput) UnmarshalJSON(data []byte) error {
+	input.Set = true
+	return common.Unmarshal(data, &input.Route)
+}
+
 type tokenRequest struct {
+	AutoRoute tokenRouteInput `json:"auto_route"`
 	model.Token
 	AutoGroups tokenAutoGroupsInput `json:"auto_groups"`
 	// 指针区分“未传”和显式 false：新建时未传即开启，更新时未传则保留原值。
@@ -41,7 +53,8 @@ type tokenRequest struct {
 
 type tokenResponse struct {
 	*model.Token
-	AutoGroups []string `json:"auto_groups"`
+	AutoRoute  *model.AutoRoute `json:"auto_route,omitempty"`
+	AutoGroups []string         `json:"auto_groups"`
 }
 
 func maxTokenQuota() int {
@@ -60,7 +73,7 @@ func buildMaskedTokenResponse(token *model.Token) *tokenResponse {
 	}
 	maskedToken := *token
 	maskedToken.Key = token.GetMaskedKey()
-	autoGroups, err := token.GetAutoGroups()
+	autoGroups, route, err := token.AutoRouting()
 	if err != nil {
 		common.SysError(common.LogText("failed to parse auto groups for token %d: %v", token.Id, err))
 		autoGroups = nil
@@ -68,7 +81,7 @@ func buildMaskedTokenResponse(token *model.Token) *tokenResponse {
 	if len(autoGroups) == 0 {
 		autoGroups = nil
 	}
-	return &tokenResponse{Token: &maskedToken, AutoGroups: autoGroups}
+	return &tokenResponse{Token: &maskedToken, AutoGroups: autoGroups, AutoRoute: route}
 }
 
 func buildMaskedTokenResponses(tokens []*model.Token) []*tokenResponse {
@@ -89,7 +102,26 @@ func getTokenRequestUserGroup(c *gin.Context) (string, error) {
 	return model.GetUserGroup(c.GetInt("id"), false)
 }
 
-func setTokenAutoGroups(c *gin.Context, token *model.Token, groups []string) bool {
+func setTokenAutoGroups(c *gin.Context, token *model.Token, request tokenRequest) bool {
+	groups := request.AutoGroups.Groups
+	route := request.AutoRoute.Route
+	if !request.AutoGroups.Set || !request.AutoRoute.Set {
+		previous, previousRoute, err := token.AutoRouting()
+		if err != nil {
+			common.ApiErrorT(c, "Invalid Auto routing settings")
+			return false
+		}
+		if !request.AutoGroups.Set {
+			groups = previous
+		}
+		if !request.AutoRoute.Set {
+			route = previousRoute
+		}
+	}
+	if route != nil && (!route.Valid(groups) || route.Fallback != "" && !setting.SmartAuto().AllowFallback) {
+		common.ApiErrorT(c, "Invalid Auto routing settings")
+		return false
+	}
 	if len(groups) == 0 {
 		if err := token.SetAutoGroups(nil); err != nil {
 			common.ApiError(c, err)
@@ -109,6 +141,7 @@ func setTokenAutoGroups(c *gin.Context, token *model.Token, groups []string) boo
 		common.ApiError(c, err)
 		return false
 	}
+	allowed := service.SmartAutoGroups(userGroup)
 	seen := make(map[string]struct{}, len(groups))
 	for _, group := range groups {
 		if _, ok := seen[group]; ok {
@@ -116,13 +149,22 @@ func setTokenAutoGroups(c *gin.Context, token *model.Token, groups []string) boo
 			return false
 		}
 		seen[group] = struct{}{}
-		if !service.IsUserSelectableGroup(userGroup, group) {
+		if !service.IsUserSelectableGroup(userGroup, group) || route != nil && !slices.Contains(allowed, group) {
 			common.ApiErrorT(c, "Auto group {{group}} is unavailable or unauthorized", map[string]any{"group": group})
 			return false
 		}
 	}
+	if route != nil && !service.SmartAutoRouteHasCandidate(c.GetInt("id"), userGroup, groups, route) {
+		common.ApiErrorT(c, "Smart Auto settings have no eligible groups")
+		return false
+	}
 
-	if err := token.SetAutoGroups(groups); err != nil {
+	if route != nil {
+		err = token.SetAutoRoute(groups, *route)
+	} else {
+		err = token.SetAutoGroups(groups)
+	}
+	if err != nil {
 		common.ApiError(c, err)
 		return false
 	}
@@ -181,10 +223,25 @@ func GetTokenAutoGroups(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	common.ApiSuccess(c, gin.H{
-		"groups":    service.GetUserAutoGroup(userGroup),
-		"max_count": setting.GetMaxTokenAutoGroups(),
-	})
+	data := gin.H{"groups": service.GetUserAutoGroup(userGroup), "max_count": setting.GetMaxTokenAutoGroups()}
+	if groups := service.SmartAutoGroups(userGroup); len(groups) > 0 {
+		config := setting.SmartAuto()
+		snapshot := service.CurrentAutoMetrics()
+		metrics := make(map[string]map[string]service.AutoMetrics, len(groups))
+		for _, group := range groups {
+			groupMetrics := snapshot[group]
+			visible := map[string]service.AutoMetrics{}
+			if groupMetrics != nil {
+				visible[""] = groupMetrics[""]
+			}
+			for _, name := range model.GetGroupEnabledModels(group) {
+				visible[name] = groupMetrics[name]
+			}
+			metrics[group] = visible
+		}
+		data["smart"] = gin.H{"groups": groups, "strategy": config.Strategy, "window_hours": config.WindowHours, "sticky": config.Sticky, "attempts": config.Attempts, "allow_fallback": config.AllowFallback, "metrics": metrics}
+	}
+	common.ApiSuccess(c, data)
 }
 
 func GetTokenKey(c *gin.Context) {
@@ -334,7 +391,7 @@ func AddToken(c *gin.Context) {
 		return
 	}
 	if token.Group == "auto" {
-		if !setTokenAutoGroups(c, &token, request.AutoGroups.Groups) {
+		if !setTokenAutoGroups(c, &token, request) {
 			return
 		}
 	} else {
@@ -464,8 +521,8 @@ func UpdateToken(c *gin.Context) {
 		if token.Group != "auto" {
 			cleanToken.CrossGroupRetry = false
 			_ = cleanToken.SetAutoGroups(nil)
-		} else if request.AutoGroups.Set {
-			if !setTokenAutoGroups(c, cleanToken, request.AutoGroups.Groups) {
+		} else if request.AutoGroups.Set || request.AutoRoute.Set {
+			if !setTokenAutoGroups(c, cleanToken, request) {
 				return
 			}
 		}

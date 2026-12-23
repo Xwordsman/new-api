@@ -55,6 +55,67 @@ const baseApiKey: ApiKey = {
 }
 
 describe('API key Auto group form mapping', () => {
+  test('applies the ratio cap to selected Smart Auto groups only', () => {
+    const schema = getApiKeyFormSchema(t, 5, [
+      { value: 'vip', ratio: '1.5' },
+      { value: 'free', ratio: 0 },
+      { value: 'missing', ratio: ' ' },
+    ])
+    const draft = {
+      ...getApiKeyFormDefaultValues(true),
+      name: 'smart',
+      auto_mode: 'smart',
+      auto_groups: ['vip', 'missing'],
+      auto_max_ratio: 1,
+    }
+    expect(schema.safeParse(draft).error?.issues[0].path).toEqual([
+      'auto_max_ratio',
+    ])
+    expect(schema.safeParse({ ...draft, auto_max_ratio: 1.5 }).success).toBe(
+      true
+    )
+    expect(schema.safeParse({ ...draft, auto_max_ratio: null }).success).toBe(
+      true
+    )
+    expect(
+      schema.safeParse({ ...draft, auto_groups: ['free'], auto_max_ratio: 0 })
+        .success
+    ).toBe(true)
+    expect(schema.safeParse({ ...draft, auto_mode: 'legacy' }).success).toBe(
+      true
+    )
+  })
+
+  test('drops revoked fallback before limiting smart candidates and preserves zero and false', () => {
+    const defaults = transformApiKeyToFormDefaults(
+      {
+        ...baseApiKey,
+        auto_groups: ['revoked', 'free'],
+        auto_route: {
+          strategy: 'speed',
+          fallback: 'revoked',
+          max_ratio: 0,
+          sticky: false,
+        },
+      },
+      ['free'],
+      1
+    )
+    expect(defaults.auto_groups).toEqual(['free'])
+    expect(transformFormDataToPayload(defaults).auto_route).toEqual({
+      strategy: 'speed',
+      max_ratio: 0,
+      sticky: false,
+    })
+    expect(
+      transformFormDataToPayload({ ...defaults, group: 'free' }).auto_route
+    ).toBeNull()
+    expect(
+      getApiKeyFormSchema(t).safeParse({ ...defaults, auto_fallback: 'other' })
+        .success
+    ).toBe(false)
+  })
+
   test('treats legacy token responses without auto_groups as inheritance', () => {
     const legacyApiKey: Record<string, unknown> = { ...baseApiKey }
     delete legacyApiKey.auto_groups

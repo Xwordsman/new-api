@@ -20,6 +20,7 @@ const (
 	ContextKeyTokenModelLimitEnabled ContextKey = "token_model_limit_enabled"
 	ContextKeyTokenModelLimit        ContextKey = "token_model_limit"
 	ContextKeyTokenCrossGroupRetry   ContextKey = "token_cross_group_retry"
+	ContextKeyTokenAutoRoute         ContextKey = "token_auto_route"
 	ContextKeyTokenAutoGroups        ContextKey = "token_auto_groups"
 	// ContextKeySessionRelay is set by authenticated console handlers only.
 	ContextKeySessionRelay ContextKey = "session_relay"

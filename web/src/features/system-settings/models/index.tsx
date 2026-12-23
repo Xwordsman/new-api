@@ -23,6 +23,7 @@ import {
   getModelsSectionContent,
   getModelsSectionMeta,
 } from './section-registry.tsx'
+import { defaultSmartAuto } from './smart-auto-settings-model'
 
 const defaultModelSettings: ModelSettings = {
   'global.pass_through_request_enabled': false,
@@ -63,6 +64,7 @@ const defaultModelSettings: ModelSettings = {
   UserUsableGroups: '',
   GroupGroupRatio: '',
   AutoGroups: '',
+  SmartAuto: defaultSmartAuto,
   MaxTokenAutoGroups: 5,
   DefaultUseAutoGroup: false,
   'group_ratio_setting.group_special_usable_group': '{}',

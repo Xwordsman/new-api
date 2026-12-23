@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useMutation } from '@tanstack/react-query'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -34,7 +34,6 @@ import {
   buildPricingChanges,
   useModelPricing,
   useSaveModelPricing,
-  type ModelPricingConfig,
 } from '@/features/model-pricing/api'
 import { pricingOptions } from '@/features/model-pricing/pricing'
 import { useMediaQuery } from '@/hooks'
@@ -45,6 +44,7 @@ import { SettingsSection } from '../components/settings-section'
 import { useUpdateOption } from '../hooks/use-update-option'
 import { positiveIntegerSchema } from '../utils/numeric-field'
 import { ModelRatioForm } from './model-ratio-form'
+import { validSmartAuto } from './smart-auto-settings-model'
 import { ToolPriceSettings } from './tool-price-settings'
 import { UpstreamRatioSync } from './upstream-ratio-sync'
 import {
@@ -158,6 +158,9 @@ const createGroupSchema = (t: Translate) =>
         parsed.every((item) => typeof item === 'string'),
       predicateMessage: 'Expected a JSON array of group identifiers',
     }),
+    SmartAuto: z
+      .string()
+      .refine(validSmartAuto, t('Invalid smart Auto settings')),
     MaxTokenAutoGroups: positiveIntegerSchema(t('Enter a positive integer')),
     DefaultUseAutoGroup: z.boolean(),
     GroupSpecialUsableGroup: createJsonStringField(t),
@@ -165,6 +168,43 @@ const createGroupSchema = (t: Translate) =>
 
 type ModelFormValues = z.infer<ReturnType<typeof createModelSchema>>
 type GroupFormValues = z.infer<ReturnType<typeof createGroupSchema>>
+
+function normalizeModelFormValues(values: ModelFormValues): ModelFormValues {
+  return {
+    ModelPrice: normalizeJsonString(values.ModelPrice),
+    ModelRatio: normalizeJsonString(values.ModelRatio),
+    CacheRatio: normalizeJsonString(values.CacheRatio),
+    CreateCacheRatio: normalizeJsonString(values.CreateCacheRatio),
+    CompletionRatio: normalizeJsonString(values.CompletionRatio),
+    ImageRatio: normalizeJsonString(values.ImageRatio),
+    AudioRatio: normalizeJsonString(values.AudioRatio),
+    AudioCompletionRatio: normalizeJsonString(values.AudioCompletionRatio),
+    ExposeRatioEnabled: values.ExposeRatioEnabled,
+    BillingMode: normalizeJsonString(values.BillingMode),
+    BillingExpr: normalizeJsonString(values.BillingExpr),
+    GroupBillingExpr: normalizeJsonString(values.GroupBillingExpr),
+    PluginBillingExpr: normalizeJsonString(values.PluginBillingExpr),
+  }
+}
+
+function formatModelFormValues(values: ModelFormValues): ModelFormValues {
+  return {
+    ...values,
+    ModelPrice: formatJsonForTextarea(values.ModelPrice),
+    ModelRatio: formatJsonForTextarea(values.ModelRatio),
+    CacheRatio: formatJsonForTextarea(values.CacheRatio),
+    CreateCacheRatio: formatJsonForTextarea(values.CreateCacheRatio),
+    CompletionRatio: formatJsonForTextarea(values.CompletionRatio),
+    ImageRatio: formatJsonForTextarea(values.ImageRatio),
+    AudioRatio: formatJsonForTextarea(values.AudioRatio),
+    AudioCompletionRatio: formatJsonForTextarea(values.AudioCompletionRatio),
+    BillingMode: formatJsonForTextarea(values.BillingMode),
+    BillingExpr: formatJsonForTextarea(values.BillingExpr),
+    GroupBillingExpr: formatJsonForTextarea(values.GroupBillingExpr),
+    PluginBillingExpr: formatJsonForTextarea(values.PluginBillingExpr),
+  }
+}
+
 type RatioTabId =
   | 'models'
   | 'unset-models'
@@ -194,13 +234,7 @@ export function RatioSettingsCard({
 
   const pricingQuery = useModelPricing()
   const savePricing = useSaveModelPricing()
-  const [pricingBaseline, setPricingBaseline] =
-    useState<ModelPricingConfig | null>(null)
-  useEffect(() => {
-    if (!pricingBaseline && pricingQuery.data) {
-      setPricingBaseline(pricingQuery.data)
-    }
-  }, [pricingBaseline, pricingQuery.data])
+  const pricingBaseline = pricingQuery.data ?? null
   const modelDefaults = useMemo(
     () =>
       pricingBaseline
@@ -230,8 +264,7 @@ export function RatioSettingsCard({
           reset: true,
         }))
       )
-      const refreshed = await pricingQuery.refetch()
-      setPricingBaseline(refreshed.data ?? null)
+      await pricingQuery.refetch()
     },
     onSuccess: () => {
       toast.success(t('Model prices reset successfully'))
@@ -240,50 +273,22 @@ export function RatioSettingsCard({
     onError: (error) => handleServerError(error),
   })
 
-  const modelNormalizedDefaults = useRef({
-    ModelPrice: normalizeJsonString(modelDefaults.ModelPrice),
-    ModelRatio: normalizeJsonString(modelDefaults.ModelRatio),
-    CacheRatio: normalizeJsonString(modelDefaults.CacheRatio),
-    CreateCacheRatio: normalizeJsonString(modelDefaults.CreateCacheRatio),
-    CompletionRatio: normalizeJsonString(modelDefaults.CompletionRatio),
-    ImageRatio: normalizeJsonString(modelDefaults.ImageRatio),
-    AudioRatio: normalizeJsonString(modelDefaults.AudioRatio),
-    AudioCompletionRatio: normalizeJsonString(
-      modelDefaults.AudioCompletionRatio
-    ),
-    ExposeRatioEnabled: modelDefaults.ExposeRatioEnabled,
-    BillingMode: normalizeJsonString(modelDefaults.BillingMode),
-    BillingExpr: normalizeJsonString(modelDefaults.BillingExpr),
-    GroupBillingExpr: normalizeJsonString(modelDefaults.GroupBillingExpr),
-    PluginBillingExpr: normalizeJsonString(modelDefaults.PluginBillingExpr),
-  })
-  const [savedModelValues, setSavedModelValues] = useState(
-    modelNormalizedDefaults.current
+  const savedModelValues = useMemo(
+    () => normalizeModelFormValues(modelDefaults),
+    [modelDefaults]
   )
 
   const modelSchema = useMemo(() => createModelSchema(t), [t])
   const groupSchema = useMemo(() => createGroupSchema(t), [t])
+  const formattedModelDefaults = useMemo(
+    () => formatModelFormValues(modelDefaults),
+    [modelDefaults]
+  )
 
   const modelForm = useForm<ModelFormValues>({
     resolver: zodResolver(modelSchema),
     mode: 'onChange',
-    defaultValues: {
-      ...modelDefaults,
-      ModelPrice: formatJsonForTextarea(modelDefaults.ModelPrice),
-      ModelRatio: formatJsonForTextarea(modelDefaults.ModelRatio),
-      CacheRatio: formatJsonForTextarea(modelDefaults.CacheRatio),
-      CreateCacheRatio: formatJsonForTextarea(modelDefaults.CreateCacheRatio),
-      CompletionRatio: formatJsonForTextarea(modelDefaults.CompletionRatio),
-      ImageRatio: formatJsonForTextarea(modelDefaults.ImageRatio),
-      AudioRatio: formatJsonForTextarea(modelDefaults.AudioRatio),
-      AudioCompletionRatio: formatJsonForTextarea(
-        modelDefaults.AudioCompletionRatio
-      ),
-      BillingMode: formatJsonForTextarea(modelDefaults.BillingMode),
-      BillingExpr: formatJsonForTextarea(modelDefaults.BillingExpr),
-      GroupBillingExpr: formatJsonForTextarea(modelDefaults.GroupBillingExpr),
-      PluginBillingExpr: formatJsonForTextarea(modelDefaults.PluginBillingExpr),
-    },
+    values: formattedModelDefaults,
   })
 
   const groupForm = useForm<GroupFormValues>({
@@ -297,79 +302,26 @@ export function RatioSettingsCard({
       UserUsableGroups: formatJsonForTextarea(groupDefaults.UserUsableGroups),
       GroupGroupRatio: formatJsonForTextarea(groupDefaults.GroupGroupRatio),
       AutoGroups: formatJsonForTextarea(groupDefaults.AutoGroups),
+      SmartAuto: formatJsonForTextarea(groupDefaults.SmartAuto),
       GroupSpecialUsableGroup: formatJsonForTextarea(
         groupDefaults.GroupSpecialUsableGroup
       ),
     },
   })
 
-  useEffect(() => {
-    modelNormalizedDefaults.current = {
-      ModelPrice: normalizeJsonString(modelDefaults.ModelPrice),
-      ModelRatio: normalizeJsonString(modelDefaults.ModelRatio),
-      CacheRatio: normalizeJsonString(modelDefaults.CacheRatio),
-      CreateCacheRatio: normalizeJsonString(modelDefaults.CreateCacheRatio),
-      CompletionRatio: normalizeJsonString(modelDefaults.CompletionRatio),
-      ImageRatio: normalizeJsonString(modelDefaults.ImageRatio),
-      AudioRatio: normalizeJsonString(modelDefaults.AudioRatio),
-      AudioCompletionRatio: normalizeJsonString(
-        modelDefaults.AudioCompletionRatio
-      ),
-      ExposeRatioEnabled: modelDefaults.ExposeRatioEnabled,
-      BillingMode: normalizeJsonString(modelDefaults.BillingMode),
-      BillingExpr: normalizeJsonString(modelDefaults.BillingExpr),
-      GroupBillingExpr: normalizeJsonString(modelDefaults.GroupBillingExpr),
-      PluginBillingExpr: normalizeJsonString(modelDefaults.PluginBillingExpr),
-    }
-    setSavedModelValues(modelNormalizedDefaults.current)
-
-    modelForm.reset({
-      ...modelDefaults,
-      ModelPrice: formatJsonForTextarea(modelDefaults.ModelPrice),
-      ModelRatio: formatJsonForTextarea(modelDefaults.ModelRatio),
-      CacheRatio: formatJsonForTextarea(modelDefaults.CacheRatio),
-      CreateCacheRatio: formatJsonForTextarea(modelDefaults.CreateCacheRatio),
-      CompletionRatio: formatJsonForTextarea(modelDefaults.CompletionRatio),
-      ImageRatio: formatJsonForTextarea(modelDefaults.ImageRatio),
-      AudioRatio: formatJsonForTextarea(modelDefaults.AudioRatio),
-      AudioCompletionRatio: formatJsonForTextarea(
-        modelDefaults.AudioCompletionRatio
-      ),
-      BillingMode: formatJsonForTextarea(modelDefaults.BillingMode),
-      BillingExpr: formatJsonForTextarea(modelDefaults.BillingExpr),
-      GroupBillingExpr: formatJsonForTextarea(modelDefaults.GroupBillingExpr),
-      PluginBillingExpr: formatJsonForTextarea(modelDefaults.PluginBillingExpr),
-    })
-  }, [modelDefaults, modelForm])
-
   const saveModelRatios = useCallback(
     async (values: ModelFormValues) => {
-      const normalized = {
-        ModelPrice: normalizeJsonString(values.ModelPrice),
-        ModelRatio: normalizeJsonString(values.ModelRatio),
-        CacheRatio: normalizeJsonString(values.CacheRatio),
-        CreateCacheRatio: normalizeJsonString(values.CreateCacheRatio),
-        CompletionRatio: normalizeJsonString(values.CompletionRatio),
-        ImageRatio: normalizeJsonString(values.ImageRatio),
-        AudioRatio: normalizeJsonString(values.AudioRatio),
-        AudioCompletionRatio: normalizeJsonString(values.AudioCompletionRatio),
-        ExposeRatioEnabled: values.ExposeRatioEnabled,
-        BillingMode: normalizeJsonString(values.BillingMode),
-        BillingExpr: normalizeJsonString(values.BillingExpr),
-        GroupBillingExpr: normalizeJsonString(values.GroupBillingExpr),
-        PluginBillingExpr: normalizeJsonString(values.PluginBillingExpr),
-      }
+      const normalized = normalizeModelFormValues(values)
 
       if (!pricingBaseline) return
       try {
         const changes = buildPricingChanges(
           pricingBaseline,
-          pricingOptions(modelNormalizedDefaults.current),
+          pricingOptions(savedModelValues),
           pricingOptions(normalized)
         )
         const visibilityChanged =
-          normalized.ExposeRatioEnabled !==
-          modelNormalizedDefaults.current.ExposeRatioEnabled
+          normalized.ExposeRatioEnabled !== savedModelValues.ExposeRatioEnabled
         if (!changes.length && !visibilityChanged) {
           toast.info(t('No model price changes to save'))
           return
@@ -381,21 +333,25 @@ export function RatioSettingsCard({
             value: normalized.ExposeRatioEnabled,
           })
         }
-        const refreshed = await pricingQuery.refetch()
-        setPricingBaseline(refreshed.data ?? null)
-        modelNormalizedDefaults.current = normalized
-        setSavedModelValues(normalized)
+        await pricingQuery.refetch()
         toast.success(t('Model pricing saved'))
       } catch (error) {
         handleServerError(error)
       }
     },
-    [t, updateOption, pricingBaseline, savePricing, pricingQuery]
+    [
+      t,
+      updateOption,
+      pricingBaseline,
+      savedModelValues,
+      savePricing,
+      pricingQuery,
+    ]
   )
 
   const handleResetRatios = useCallback(() => {
     setConfirmOpen(true)
-  }, [])
+  }, [setConfirmOpen])
 
   const { mutate: resetMutate } = resetMutation
   const handleConfirmReset = useCallback(() => {
@@ -437,8 +393,7 @@ export function RatioSettingsCard({
               variant='outline'
               size='sm'
               onClick={async () => {
-                const refreshed = await pricingQuery.refetch()
-                if (refreshed.data) setPricingBaseline(refreshed.data)
+                await pricingQuery.refetch()
                 savePricing.reset()
               }}
             >

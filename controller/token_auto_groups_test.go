@@ -4,11 +4,14 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/extensions/groupdisplay"
+	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
@@ -134,6 +137,94 @@ func TestAddTokenPersistsOrderedAutoGroupsSnapshot(t *testing.T) {
 	}
 	require.NoError(t, common.Unmarshal(getResponse.Data, &data))
 	assert.Equal(t, []string{"vip", "default"}, data.AutoGroups)
+}
+
+func TestSmartAutoTokenAuthorizationDatabaseMatrix(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	withSelfUseModeEnabled(t)
+	for _, dialect := range []struct{ kind, env string }{{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"}} {
+		t.Run(dialect.kind, func(t *testing.T) {
+			if dialect.env != "" && os.Getenv(dialect.env) == "" {
+				t.Skip(dialect.env + " is not configured")
+			}
+			db := modelManagementDB(t, dialect.kind, os.Getenv(dialect.env))
+			migrateTokenControllerTestDB(t, db)
+			user := model.User{Username: "smart-auto-owner", Group: "default", Status: common.UserStatusEnabled}
+			require.NoError(t, db.Create(&user).Error)
+			require.NoError(t, db.Create(&[]model.Ability{
+				{Group: "vip", Model: "vip-model", ChannelId: 1, Enabled: true},
+				{Group: "default", Model: "expensive-model", ChannelId: 2, Enabled: true},
+			}).Error)
+			verifySmartAutoTokenAuthorization(t, user.Id)
+		})
+	}
+}
+
+func verifySmartAutoTokenAuthorization(t *testing.T, userID int) {
+	t.Helper()
+	configureTokenAutoGroupsTest(t, "5", `[]`)
+	original := setting.SmartAutoJSON()
+	t.Cleanup(func() { require.NoError(t, setting.UpdateSmartAuto(original)) })
+	const enabled = `{"enabled":true,"groups":["vip","default"],"strategy":"cost","refresh_minutes":5,"window_hours":24,"attempts":2,"allow_fallback":true,"sticky":true,"log_routes":true}`
+	const ratios = `{"default":2,"vip":1}`
+	require.NoError(t, setting.UpdateSmartAuto(enabled))
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(ratios))
+	request := baseAutoTokenRequest("smart-auto")
+	request["auto_groups"] = []string{"vip", "default"}
+	request["auto_route"] = map[string]any{"strategy": "speed", "fallback": "default", "max_ratio": 1, "sticky": true}
+	ctx, recorder := newTokenAutoGroupsAuthenticatedContext(t, http.MethodPost, "/api/token/", request, userID)
+	AddToken(ctx)
+	response := decodeAPIResponse(t, recorder)
+	require.True(t, response.Success, response.Message)
+	var token model.Token
+	require.NoError(t, model.DB.Where("user_id = ?", userID).First(&token).Error)
+
+	// A partial edit must preserve the route. An invalid edit must not replace it.
+	request = baseAutoTokenRequest("renamed")
+	request["id"] = token.Id
+	ctx, recorder = newTokenAutoGroupsAuthenticatedContext(t, http.MethodPut, "/api/token/", request, userID)
+	UpdateToken(ctx)
+	require.True(t, decodeAPIResponse(t, recorder).Success)
+	request["auto_route"] = map[string]any{"strategy": "cost", "max_ratio": 0.5}
+	ctx, recorder = newTokenAutoGroupsAuthenticatedContext(t, http.MethodPut, "/api/token/", request, userID)
+	UpdateToken(ctx)
+	require.False(t, decodeAPIResponse(t, recorder).Success)
+
+	ctx, recorder = newTokenAutoGroupsAuthenticatedContext(t, http.MethodGet, "/api/token/"+stringInt(token.Id), nil, userID)
+	ctx.Params = gin.Params{{Key: "id", Value: stringInt(token.Id)}}
+	GetToken(ctx)
+	response = decodeAPIResponse(t, recorder)
+	require.True(t, response.Success, response.Message)
+	var data tokenResponse
+	require.NoError(t, common.Unmarshal(response.Data, &data))
+	require.NotNil(t, data.Token)
+	assert.True(t, data.Key == token.GetMaskedKey() && data.Key != token.Key)
+	assert.Equal(t, "renamed", data.Name)
+	assert.Equal(t, []string{"vip", "default"}, data.AutoGroups)
+	assert.Equal(t, &model.AutoRoute{Strategy: "speed", Fallback: "default", MaxRatio: common.GetPointer(1.0), Sticky: true}, data.AutoRoute)
+
+	router := gin.New()
+	router.GET("/v1/models", middleware.TokenAuth(), func(c *gin.Context) { ListModels(c, constant.ChannelTypeOpenAI) })
+	listModels := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+		req.Header.Set("Authorization", "Bearer sk-"+token.Key)
+		result := httptest.NewRecorder()
+		router.ServeHTTP(result, req)
+		return result
+	}
+	assert.Equal(t, map[string]struct{}{"vip-model": {}}, decodeListModelsResponse(t, listModels()))
+	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"Default"}`))
+	assert.Equal(t, http.StatusForbidden, listModels().Code)
+	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"Default","vip":"VIP"}`))
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":2,"vip":1.01}`))
+	assert.Equal(t, http.StatusForbidden, listModels().Code)
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(ratios))
+	require.NoError(t, setting.UpdateSmartAuto(`{"enabled":false,"strategy":"cost","refresh_minutes":5,"window_hours":24,"attempts":2}`))
+	assert.Equal(t, http.StatusForbidden, listModels().Code)
+	require.NoError(t, setting.UpdateSmartAuto(enabled))
+	assert.Equal(t, http.StatusOK, listModels().Code)
+	require.NoError(t, model.DB.Model(&token).Update("expired_time", common.GetTimestamp()-1).Error)
+	assert.Equal(t, http.StatusUnauthorized, listModels().Code)
 }
 
 func TestUpdateTokenAutoGroupsTriStateAndNonAutoCleanup(t *testing.T) {

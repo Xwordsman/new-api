@@ -44,6 +44,7 @@ type AutoGroupOrderEditorProps = Omit<ComponentProps<'div'>, 'onChange'> & {
   options: ApiKeyGroupOption[]
   globalOptions: ApiKeyGroupOption[]
   maxCount: number
+  reorderOnly?: boolean
   onChange: (value: { groups: string[]; mode: 'inherit' | 'custom' }) => void
   'data-slot'?: string
   'data-form-root'?: string
@@ -99,41 +100,45 @@ export function AutoGroupOrderEditor(props: AutoGroupOrderEditorProps) {
       aria-invalid={props['aria-invalid']}
       className={cn('flex flex-col gap-3', props.className)}
     >
-      <div className='flex items-center justify-between gap-3'>
-        <p className='text-muted-foreground text-xs' aria-live='polite'>
-          {isInheriting
-            ? t('Using the complete global Auto order ({{count}} groups)', {
-                count: props.globalOptions.length,
-              })
-            : t('{{count}} / {{max}} groups selected', {
-                count: props.value.length,
-                max: maxCount,
-              })}
-        </p>
-        <Button
-          type='button'
-          variant='outline'
-          size='sm'
-          disabled={isInheriting}
-          onClick={() => {
-            props.onChange({ groups: [], mode: 'inherit' })
-          }}
-        >
-          {t('Restore global Auto')}
-        </Button>
-      </div>
+      {!props.reorderOnly && (
+        <>
+          <div className='flex items-center justify-between gap-3'>
+            <p className='text-muted-foreground text-xs' aria-live='polite'>
+              {isInheriting
+                ? t('Using the complete global Auto order ({{count}} groups)', {
+                    count: props.globalOptions.length,
+                  })
+                : t('{{count}} / {{max}} groups selected', {
+                    count: props.value.length,
+                    max: maxCount,
+                  })}
+            </p>
+            <Button
+              type='button'
+              variant='outline'
+              size='sm'
+              disabled={isInheriting}
+              onClick={() => {
+                props.onChange({ groups: [], mode: 'inherit' })
+              }}
+            >
+              {t('Restore global Auto')}
+            </Button>
+          </div>
 
-      <ApiKeyGroupCombobox
-        options={candidates}
-        value={undefined}
-        onValueChange={handleAdd}
-        placeholder={
-          atLimit
-            ? t('Maximum {{max}} groups selected', { max: maxCount })
-            : t('Add Auto group')
-        }
-        disabled={atLimit || candidates.length === 0}
-      />
+          <ApiKeyGroupCombobox
+            options={candidates}
+            value={undefined}
+            onValueChange={handleAdd}
+            placeholder={
+              atLimit
+                ? t('Maximum {{max}} groups selected', { max: maxCount })
+                : t('Add Auto group')
+            }
+            disabled={atLimit || candidates.length === 0}
+          />
+        </>
+      )}
 
       {isInheriting && props.globalOptions.length === 0 && (
         <Empty className='min-h-28 border'>
@@ -196,7 +201,7 @@ export function AutoGroupOrderEditor(props: AutoGroupOrderEditorProps) {
         </ol>
       )}
 
-      {!isInheriting && props.value.length === 0 && (
+      {!props.reorderOnly && !isInheriting && props.value.length === 0 && (
         <Empty className='min-h-24 border'>
           <EmptyHeader>
             <EmptyTitle>{t('Auto group order')}</EmptyTitle>

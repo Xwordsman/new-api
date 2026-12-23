@@ -36,6 +36,10 @@ import {
   GroupRatioForm,
   type GroupFormValues,
 } from '@/features/system-settings/models/group-ratio-form'
+import {
+  defaultSmartAuto,
+  parseSmartAuto,
+} from '@/features/system-settings/models/smart-auto-settings-model'
 import { orderGroupNames } from '@/lib/group-order'
 
 import {
@@ -59,6 +63,7 @@ function pricingValues(snapshot: PricingSnapshot): GroupFormValues {
     UserUsableGroups: snapshot.options.UserUsableGroups,
     GroupGroupRatio: snapshot.options.GroupGroupRatio,
     AutoGroups: snapshot.options.AutoGroups,
+    SmartAuto: snapshot.options.SmartAuto || defaultSmartAuto,
     MaxTokenAutoGroups: Number(snapshot.options.MaxTokenAutoGroups),
     DefaultUseAutoGroup: snapshot.options.DefaultUseAutoGroup === 'true',
     GroupSpecialUsableGroup:
@@ -108,7 +113,7 @@ function renameReferences(
   name: string
 ): Pick<
   GroupFormValues,
-  'GroupGroupRatio' | 'GroupSpecialUsableGroup' | 'AutoGroups'
+  'GroupGroupRatio' | 'GroupSpecialUsableGroup' | 'AutoGroups' | 'SmartAuto'
 > {
   const ratios = z
     .record(z.string(), z.record(z.string(), z.number()))
@@ -117,6 +122,8 @@ function renameReferences(
     .record(z.string(), z.record(z.string(), z.string()))
     .parse(JSON.parse(values.GroupSpecialUsableGroup))
   const auto = z.array(z.string()).parse(JSON.parse(values.AutoGroups))
+  const smart = parseSmartAuto(values.SmartAuto)
+  if (!smart) throw new Error('Invalid smart Auto settings')
   if (
     (Object.hasOwn(ratios, old) && Object.hasOwn(ratios, name)) ||
     (Object.hasOwn(special, old) && Object.hasOwn(special, name)) ||
@@ -161,6 +168,10 @@ function renameReferences(
   return {
     GroupGroupRatio: JSON.stringify(renamedRatios),
     GroupSpecialUsableGroup: JSON.stringify(renamedSpecial),
+    SmartAuto: JSON.stringify({
+      ...smart,
+      groups: smart.groups.map((group) => (group === old ? name : group)),
+    }),
     AutoGroups: JSON.stringify(
       auto.map((group) => (group === old ? name : group))
     ),
@@ -353,6 +364,7 @@ function PricingEditor(props: {
         'GroupGroupRatio',
         'GroupSpecialUsableGroup',
         'AutoGroups',
+        'SmartAuto',
       ] as const) {
         props.form.setValue(key, references[key], { shouldDirty: true })
       }
@@ -418,6 +430,19 @@ function PricingEditor(props: {
     }
     if (action.kind === 'delete') {
       if (action.current !== name && !onRename(action.current, name)) return
+      const smart = parseSmartAuto(props.form.getValues('SmartAuto'))
+      if (smart?.groups.includes(name)) {
+        const groups = smart.groups.filter((group) => group !== name)
+        props.form.setValue(
+          'SmartAuto',
+          JSON.stringify({
+            ...smart,
+            groups,
+            enabled: smart.enabled && groups.length > 0,
+          }),
+          { shouldDirty: true, shouldValidate: true }
+        )
+      }
       const tiers = offers.getValues('service_tiers')
       if (tiers?.length) {
         offers.setValue(

@@ -73,6 +73,7 @@ export type GroupFormValues = {
   UserUsableGroups: string
   GroupGroupRatio: string
   AutoGroups: string
+  SmartAuto: string
   MaxTokenAutoGroups: number
   DefaultUseAutoGroup: boolean
   GroupSpecialUsableGroup: string
@@ -171,7 +172,9 @@ export const GroupRatioForm = memo(function GroupRatioForm({
               type='button'
               size='sm'
               onClick={form.handleSubmit(onSave, (errors) => {
-                if (errors.MaxTokenAutoGroups) {
+                if (errors.SmartAuto) {
+                  setView({ editMode, section: 'auto', reveal })
+                } else if (errors.MaxTokenAutoGroups) {
                   setView({ editMode: 'visual', section: 'auto', reveal })
                   requestAnimationFrame(() =>
                     form.setFocus('MaxTokenAutoGroups')
@@ -198,6 +201,7 @@ export const GroupRatioForm = memo(function GroupRatioForm({
             userUsableGroups={values.UserUsableGroups ?? ''}
             groupGroupRatio={values.GroupGroupRatio ?? ''}
             autoGroups={values.AutoGroups ?? ''}
+            smartAuto={values.SmartAuto ?? ''}
             maxTokenAutoGroupsField={
               <FormField
                 control={form.control}
@@ -413,6 +417,25 @@ export const GroupRatioForm = memo(function GroupRatioForm({
               )}
             />
 
+            <FormField
+              control={form.control}
+              name='SmartAuto'
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>{t('Smart Auto')}</FormLabel>
+                  <FormControl>
+                    <JsonCodeEditor
+                      value={field.value}
+                      onChange={field.onChange}
+                      name={field.name}
+                      onBlur={field.onBlur}
+                      textareaRef={field.ref}
+                    />
+                  </FormControl>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
             <FormField
               control={form.control}
               name='MaxTokenAutoGroups'

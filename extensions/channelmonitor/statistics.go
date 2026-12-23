@@ -39,6 +39,7 @@ type Metrics struct {
 	FastestTTFT        *float64 `json:"fastest_ttft_seconds"`
 	MaxTokensPerSecond *float64 `json:"max_tokens_per_second"`
 	latencySeconds     float64
+	recent             OutcomeCounts
 	frtMS              float64
 	generationMS       float64
 	outputTokens       float64
@@ -242,7 +243,11 @@ func collectStats(db *gorm.DB, group string, window time.Duration, now int64, co
 		if sampled && stats.SampleLimited && log.CreatedAt == historyEnd {
 			return
 		}
-		for _, counts := range []*OutcomeCounts{&stats.OutcomeCounts, &entry.OutcomeCounts, bucket.OutcomeCounts} {
+		countsForLog := []*OutcomeCounts{&stats.OutcomeCounts, &entry.OutcomeCounts, bucket.OutcomeCounts}
+		if log.CreatedAt >= now-900 {
+			countsForLog = append(countsForLog, &stats.recent, &entry.recent)
+		}
+		for _, counts := range countsForLog {
 			counts.Outcomes++
 			if success {
 				counts.Successes++

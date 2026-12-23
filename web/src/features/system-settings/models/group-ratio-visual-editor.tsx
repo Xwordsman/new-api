@@ -82,6 +82,7 @@ import { orderGroupNames } from '@/lib/group-order'
 
 import { safeJsonParseWithValidation } from '../utils/json-parser'
 import { GroupSpecialUsableRulesEditor } from './group-special-usable-editor'
+import { SmartAutoSettings } from './smart-auto-settings'
 
 export type GroupSettingsSection =
   | 'pricing'
@@ -115,6 +116,7 @@ type GroupRatioVisualEditorProps = {
   userUsableGroups: string
   groupGroupRatio: string
   autoGroups: string
+  smartAuto: string
   maxTokenAutoGroupsField: ReactNode
   groupSpecialUsableGroup: string
   onChange: (field: string, value: string) => void
@@ -311,6 +313,7 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
   userUsableGroups,
   groupGroupRatio,
   autoGroups,
+  smartAuto,
   maxTokenAutoGroupsField,
   groupSpecialUsableGroup,
   onChange,
@@ -433,7 +436,12 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
           onChange={(value) => onChange('GroupSpecialUsableGroup', value)}
         />
       </TabsContent>
-      <TabsContent value='auto' keepMounted>
+      <TabsContent value='auto' keepMounted className='space-y-5'>
+        <SmartAutoSettings
+          value={smartAuto}
+          groups={billingGroups}
+          onChange={(value) => onChange('SmartAuto', value)}
+        />
         <Card className={sectionCardClassName}>
           <CardHeader className={sectionHeaderClassName}>
             <CardTitle>{t('Auto group order')}</CardTitle>

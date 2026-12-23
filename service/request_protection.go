@@ -185,7 +185,7 @@ func CheckRequestProtection(c *gin.Context, info *relaycommon.RelayInfo) *types.
 	// Auto routing is checked conservatively against any selectable scoped
 	// group before a channel can be selected or any credit can be reserved.
 	if in.Group == "auto" && len(s.Groups) > 0 {
-		groups := GetUserAutoGroup(info.UserGroup)
+		groups := GetRequestAutoGroups(c, info.UserGroup)
 		for _, group := range groups {
 			if slices.Contains(s.Groups, group) {
 				in.Group = group

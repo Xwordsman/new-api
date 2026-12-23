@@ -252,6 +252,7 @@ func refreshTieredBillingGroup(relayInfo *relaycommon.RelayInfo) (*billingexpr.B
 // estimate before sending. If the initial group was free and skipped
 // pre-consume, switching to a paid group creates the session at that point.
 func PrepareTieredBillingForSelectedGroup(c *gin.Context, relayInfo *relaycommon.RelayInfo) *types.NewAPIError {
+	smartRetry := relayInfo != nil && relayInfo.RetryIndex > 0 && TokenAutoRoute(c) != nil
 	if relayInfo != nil {
 		relayInfo.SelectChannelTier(c)
 	}
@@ -264,24 +265,36 @@ func PrepareTieredBillingForSelectedGroup(c *gin.Context, relayInfo *relaycommon
 			types.ErrOptionWithSkipRetry(),
 		)
 	}
+	if relayInfo == nil {
+		return nil
+	}
+	price := &relayInfo.PriceData
 	if snap == nil {
+		if !smartRetry || price.GroupRatioInfo.GroupRatio == 0 || (price.UsePrice && price.ModelPrice == 0) || (!price.UsePrice && price.ModelRatio == 0) {
+			return nil
+		}
+		estimate := price.ApplyOtherRatiosToFloat(relayInfo.AutoQuotaBeforeGroup * price.GroupRatioInfo.GroupRatio)
+		quota, err := common.QuotaFromFloatStrict(estimate)
+		if err != nil {
+			return types.NewError(err, types.ErrorCodeModelPriceError, types.ErrOptionWithSkipRetry())
+		}
+		price.QuotaToPreConsume = quota
+	} else if snap.GroupRatio == 0 {
+		// An existing paid session settles at zero and refunds the reservation.
 		return nil
-	}
-	if snap.GroupRatio == 0 {
-		// Paid-to-free keeps FreeModel as-is: FreeModel means "pre-consume was
-		// skipped", which is not true once a session exists, and settlement
-		// already yields 0 for a zero group ratio.
-		return nil
+	} else {
+		price.QuotaToPreConsume = snap.EstimatedQuotaAfterGroup
 	}
 
-	// The selected group is paid; clear a FreeModel flag frozen when the
-	// initial group was free so downstream state stays consistent.
-	relayInfo.PriceData.FreeModel = false
-
+	price.FreeModel = false
 	if relayInfo.Billing == nil {
-		return PreConsumeBilling(c, snap.EstimatedQuotaAfterGroup, relayInfo)
+		return PreConsumeBilling(c, price.QuotaToPreConsume, relayInfo)
 	}
-	if err := relayInfo.Billing.Reserve(snap.EstimatedQuotaAfterGroup); err != nil {
+	reserve := relayInfo.Billing.Reserve
+	if smartRetry {
+		reserve = relayInfo.Billing.ReserveBeforeSubmit
+	}
+	if err := reserve(price.QuotaToPreConsume); err != nil {
 		return types.NewError(err, types.ErrorCodeUpdateDataError, types.ErrOptionWithSkipRetry())
 	}
 	relayInfo.FinalPreConsumedQuota = relayInfo.Billing.GetPreConsumedQuota()

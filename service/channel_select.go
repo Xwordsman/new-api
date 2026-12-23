@@ -121,6 +121,9 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 	affinityRetryOffset := param.Ctx.GetInt(ginKeyChannelAffinityRetryOffset)
 
 	if param.TokenGroup == "auto" {
+		if route := TokenAutoRoute(param.Ctx); route != nil {
+			return smartChannel(param, route)
+		}
 		userGroup := common.GetContextKeyString(param.Ctx, constant.ContextKeyUserGroup)
 		autoGroups := GetRequestAutoGroups(param.Ctx, userGroup)
 		if len(autoGroups) == 0 {
@@ -324,6 +327,15 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 				FilterKind: kind, Channel: channel,
 			}
 		}
+		if route := TokenAutoRoute(c); route != nil {
+			for _, g := range smartCandidates(c, common.GetContextKeyString(c, constant.ContextKeyUserGroup), modelName, route) {
+				if model.IsChannelEnabledForGroupModel(g, modelName, channel.Id) {
+					common.SetContextKey(c, constant.ContextKeyAutoGroup, g)
+					return channel, g, nil
+				}
+			}
+			return nil, "", pinnedChannelUnavailable(pin, http.StatusForbidden, i18n.MsgDistributorChannelDisabled)
+		}
 		return channel, "", nil
 	}
 
@@ -341,7 +353,15 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 			if affinitySatisfied {
 				if usingGroup == "auto" {
 					userGroup := common.GetContextKeyString(c, constant.ContextKeyUserGroup)
-					for _, g := range GetRequestAutoGroups(c, userGroup) {
+					groups := GetRequestAutoGroups(c, userGroup)
+					route := TokenAutoRoute(c)
+					if route != nil {
+						groups = smartCandidates(c, userGroup, modelName, route)
+					}
+					for _, g := range groups {
+						if route != nil && g == route.Fallback && len(groups) > 1 {
+							continue
+						}
 						if model.IsChannelEnabledForGroupModel(g, modelName, preferred.Id) {
 							selectGroup = g
 							common.SetContextKey(c, constant.ContextKeyAutoGroup, g)
@@ -421,5 +441,6 @@ func pinnedChannelUnavailable(pin dto.ChannelPin, statusCode int, messageID stri
 // AppendUsedChannel records an attempted channel in the request's channel
 // trail, which the retry log and the consume log's admin_info both read.
 func AppendUsedChannel(c *gin.Context, channelID int) {
+	RecordAutoAttempt(c)
 	c.Set("use_channel", append(c.GetStringSlice("use_channel"), fmt.Sprintf("%d", channelID)))
 }

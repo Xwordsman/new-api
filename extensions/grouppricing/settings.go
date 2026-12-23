@@ -26,7 +26,7 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-var optionKeys = []string{"GroupRatio", "GroupDisplayOrder", "TopupGroupRatio", "UserUsableGroups", "GroupGroupRatio", "AutoGroups", "MaxTokenAutoGroups", "DefaultUseAutoGroup", "group_ratio_setting.group_special_usable_group"}
+var optionKeys = []string{"GroupRatio", "GroupDisplayOrder", "TopupGroupRatio", "UserUsableGroups", "GroupGroupRatio", "AutoGroups", setting.SmartAutoOption, "MaxTokenAutoGroups", "DefaultUseAutoGroup", "group_ratio_setting.group_special_usable_group"}
 var saveMutex sync.Mutex
 var ErrInvalid = common.NewMessage("Invalid group pricing settings")
 var ErrConflict = common.NewMessage("Group pricing changed. Reload before saving.")
@@ -101,9 +101,10 @@ func Read(db *gorm.DB) (Snapshot, error) {
 	common.OptionMapRWMutex.RUnlock()
 	// Defaults also support a fresh database before its first administrator save.
 	defaults := map[string]string{
-		"GroupRatio":        ratio_setting.GroupRatio2JSONString(),
-		"GroupDisplayOrder": setting.GroupDisplayOrderJSONString(),
-		"TopupGroupRatio":   common.TopupGroupRatio2JSONString(), "UserUsableGroups": setting.UserUsableGroups2JSONString(),
+		setting.SmartAutoOption: setting.SmartAutoJSON(),
+		"GroupRatio":            ratio_setting.GroupRatio2JSONString(),
+		"GroupDisplayOrder":     setting.GroupDisplayOrderJSONString(),
+		"TopupGroupRatio":       common.TopupGroupRatio2JSONString(), "UserUsableGroups": setting.UserUsableGroups2JSONString(),
 		"GroupGroupRatio": ratio_setting.GroupGroupRatio2JSONString(), "AutoGroups": setting.AutoGroups2JsonString(),
 		"MaxTokenAutoGroups": strconv.Itoa(setting.GetMaxTokenAutoGroups()), "DefaultUseAutoGroup": strconv.FormatBool(setting.DefaultUseAutoGroup),
 		"group_ratio_setting.group_special_usable_group": ratio_setting.GetGroupRatioSetting().GroupSpecialUsableGroup.MarshalJSONString(),
@@ -250,6 +251,15 @@ func validate(update Update) error {
 	var before, after map[string]float64
 	if common.UnmarshalJsonStr(update.Baseline["GroupRatio"], &before) != nil || common.UnmarshalJsonStr(update.Options["GroupRatio"], &after) != nil {
 		return ErrInvalid
+	}
+	smart, err := setting.ParseSmartAuto(update.Options[setting.SmartAutoOption])
+	if err != nil {
+		return ErrInvalid
+	}
+	for _, group := range smart.Groups {
+		if _, ok := after[group]; !ok {
+			return ErrInvalid
+		}
 	}
 	if _, err := groupdiscount.IndexUserRatios(update.Promotions.UserRatios); err != nil {
 		return ErrInvalid

@@ -20,7 +20,7 @@ import { zodResolver } from '@hookform/resolvers/zod'
 import { useQuery } from '@tanstack/react-query'
 import { ChevronDown, KeyRound, Settings2, WalletCards } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
-import { useForm, type SubmitErrorHandler } from 'react-hook-form'
+import { useForm, useWatch, type SubmitErrorHandler } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -96,6 +96,7 @@ import {
 } from './api-key-group-combobox'
 import { useApiKeys } from './api-keys-provider'
 import { AutoGroupOrderEditor } from './auto-group-order-editor'
+import { SmartAutoEditor } from './smart-auto-editor'
 
 type ApiKeyMutateDrawerProps = {
   open: boolean
@@ -103,7 +104,17 @@ type ApiKeyMutateDrawerProps = {
   currentRow?: ApiKey
 }
 
-export function ApiKeysMutateDrawer({
+function batchKeyName(name: string, index: number) {
+  if (index === 0 && name) return name
+  return `${name || 'default'}-${Math.random().toString(36).slice(2, 8)}`
+}
+
+export function ApiKeysMutateDrawer(props: ApiKeyMutateDrawerProps) {
+  if (!props.open) return null
+  return <ApiKeyEditor key={props.currentRow?.id ?? 'create'} {...props} />
+}
+
+function ApiKeyEditor({
   open,
   onOpenChange,
   currentRow,
@@ -115,9 +126,6 @@ export function ApiKeysMutateDrawer({
   const { status, loading: statusLoading } = useStatus()
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [advancedOpen, setAdvancedOpen] = useState(false)
-  const [initializedTarget, setInitializedTarget] = useState<string | null>(
-    null
-  )
   const defaultUseAutoGroup = status?.default_use_auto_group === true
 
   // Fetch models
@@ -182,6 +190,24 @@ export function ApiKeysMutateDrawer({
     )
   }, [groupsData, t])
   const backendHasAuto = groups.some((g) => g.value === 'auto')
+  const smart = autoGroupsData?.data?.smart
+  const smartOptions = useMemo(() => {
+    const byName = new Map(groups.map((option) => [option.value, option]))
+    return (smart?.groups ?? []).flatMap((name) => {
+      const option = byName.get(name)
+      return option && name !== 'auto' ? [option] : []
+    })
+  }, [groups, smart])
+  const smartAvailable = smartOptions.length > 0
+  const groupOptions = useMemo(() => {
+    if (backendHasAuto || (!smartAvailable && !apiKeyData?.data?.auto_route)) {
+      return groups
+    }
+    return [
+      { value: 'auto', label: 'auto', desc: t('Smart Auto'), ratio: 'auto' },
+      ...groups,
+    ]
+  }, [groups, backendHasAuto, smartAvailable, apiKeyData, t])
   const availableAutoGroupNames = useMemo(
     () => groups.filter((group) => group.value !== 'auto').map((g) => g.value),
     [groups]
@@ -205,82 +231,77 @@ export function ApiKeysMutateDrawer({
       ? Number(autoGroupsData?.data?.max_count)
       : 5
   const schema = useMemo(
-    () => getApiKeyFormSchema(t, maxAutoGroups),
-    [t, maxAutoGroups]
+    () => getApiKeyFormSchema(t, maxAutoGroups, smartOptions),
+    [t, maxAutoGroups, smartOptions]
   )
 
+  // Freeze the initial form values while the drawer is open, even on refetch.
+  const detailReady =
+    apiKeyFetched && !apiKeyFetching && apiKeyData?.success && !!apiKeyData.data
+  const ready =
+    groupsFetched &&
+    !groupsFetching &&
+    autoGroupsFetched &&
+    !autoGroupsFetching &&
+    (isUpdate ? detailReady : !statusLoading)
+  const initialValues = useMemo(() => {
+    if (!ready) return undefined
+    const key = isUpdate ? apiKeyData?.data : undefined
+    const defaults = key
+      ? transformApiKeyToFormDefaults(
+          key,
+          key.auto_route
+            ? smartOptions.map((option) => option.value)
+            : availableAutoGroupNames,
+          maxAutoGroups
+        )
+      : getApiKeyFormDefaultValues(
+          defaultUseAutoGroup && (backendHasAuto || smartAvailable)
+        )
+    if (!smart?.allow_fallback) defaults.auto_fallback = ''
+    if (!smart?.sticky) defaults.auto_sticky = false
+    if ((!key || key.group !== 'auto') && smartAvailable && smart) {
+      defaults.auto_mode = 'smart'
+      defaults.auto_strategy = smart.strategy
+      defaults.auto_sticky = smart.sticky
+    }
+    return defaults
+  }, [
+    ready,
+    isUpdate,
+    apiKeyData,
+    smartOptions,
+    availableAutoGroupNames,
+    maxAutoGroups,
+    defaultUseAutoGroup,
+    backendHasAuto,
+    smartAvailable,
+    smart,
+  ])
   const form = useForm<ApiKeyFormValues>({
     resolver: zodResolver(schema),
     defaultValues: getApiKeyFormDefaultValues(defaultUseAutoGroup),
+    values: initialValues,
+    resetOptions: { keepDirtyValues: true, keepDefaultValues: true },
   })
-
-  // Load existing data when updating
-  useEffect(() => {
-    if (!open) {
-      form.reset(
-        getApiKeyFormDefaultValues(defaultUseAutoGroup && backendHasAuto)
-      )
-      setInitializedTarget(null)
-      return
-    }
-    if (
-      !groupsFetched ||
-      groupsFetching ||
-      !autoGroupsFetched ||
-      autoGroupsFetching
-    ) {
-      return
-    }
-    if (isUpdate && (!apiKeyFetched || apiKeyFetching)) return
-    if (!isUpdate && statusLoading) return
-
-    const target = isUpdate && currentRow ? `update:${currentRow.id}` : 'create'
-    if (initializedTarget === target) return
-    if (isUpdate && currentRow) {
-      if (apiKeyData?.success && apiKeyData.data) {
-        form.reset(
-          transformApiKeyToFormDefaults(
-            apiKeyData.data,
-            availableAutoGroupNames,
-            maxAutoGroups
-          )
-        )
-        setInitializedTarget(target)
-      }
-    } else {
-      form.reset(
-        getApiKeyFormDefaultValues(defaultUseAutoGroup && backendHasAuto)
-      )
-      setInitializedTarget(target)
-    }
-  }, [
-    open,
-    isUpdate,
-    currentRow,
-    form,
-    defaultUseAutoGroup,
-    statusLoading,
-    backendHasAuto,
-    groupsFetched,
-    groupsFetching,
-    autoGroupsFetched,
-    autoGroupsFetching,
-    apiKeyData,
-    apiKeyFetched,
-    apiKeyFetching,
-    availableAutoGroupNames,
-    maxAutoGroups,
-    initializedTarget,
-  ])
-
-  const formTarget =
-    isUpdate && currentRow ? `update:${currentRow.id}` : 'create'
-  const isFormInitialized = initializedTarget === formTarget
-  const selectedGroup = form.watch('group')
+  const isFormInitialized = initialValues !== undefined
+  const [selectedGroup, autoMode, autoGroupsMode, unlimitedQuota] = useWatch({
+    control: form.control,
+    name: ['group', 'auto_mode', 'auto_groups_mode', 'unlimited_quota'],
+  })
+  const smartMode = autoMode === 'smart'
+  const autoUnavailable =
+    selectedGroup === 'auto' && (smartMode ? !smartAvailable : !backendHasAuto)
 
   // Correct group after groups load: if the form value is not in available groups, fall back
   useEffect(() => {
-    if (groups.length === 0) return
+    if (
+      !isFormInitialized ||
+      groups.length === 0 ||
+      (selectedGroup === 'auto' && (smartMode || smartAvailable))
+    ) {
+      return
+    }
     const currentGroup = selectedGroup
     if (currentGroup && !groups.some((g) => g.value === currentGroup)) {
       const fallback =
@@ -294,9 +315,17 @@ export function ApiKeysMutateDrawer({
         form.setValue('cross_group_retry', false)
       }
     }
-  }, [groups, form, selectedGroup])
+  }, [
+    groups,
+    form,
+    selectedGroup,
+    isFormInitialized,
+    smartMode,
+    smartAvailable,
+  ])
 
   const onSubmit = async (data: ApiKeyFormValues) => {
+    if (autoUnavailable) return
     setIsSubmitting(true)
     try {
       const basePayload = transformFormDataToPayload(data)
@@ -321,10 +350,7 @@ export function ApiKeysMutateDrawer({
         for (let i = 0; i < count; i++) {
           const result = await createApiKey({
             ...basePayload,
-            name:
-              i === 0 && data.name
-                ? data.name
-                : `${data.name || 'default'}-${Math.random().toString(36).slice(2, 8)}`,
+            name: batchKeyName(data.name, i),
           })
           if (result.success) {
             successCount++
@@ -376,8 +402,6 @@ export function ApiKeysMutateDrawer({
   const quotaPlaceholder = tokensOnly
     ? t('Enter quota in tokens')
     : t('Enter quota in {{currency}}', { currency: currencyLabel })
-  const autoGroupsMode = form.watch('auto_groups_mode')
-  const unlimitedQuota = form.watch('unlimited_quota')
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
@@ -431,7 +455,7 @@ export function ApiKeysMutateDrawer({
                     <FormLabel>{t('Group')}</FormLabel>
                     <FormControl>
                       <ApiKeyGroupCombobox
-                        options={groups}
+                        options={groupOptions}
                         value={field.value}
                         onValueChange={(group) => {
                           field.onChange(group)
@@ -453,7 +477,62 @@ export function ApiKeysMutateDrawer({
                 )}
               />
 
-              {selectedGroup === 'auto' && (
+              {selectedGroup === 'auto' && (smartAvailable || smartMode) && (
+                <FormField
+                  control={form.control}
+                  name='auto_mode'
+                  render={({ field }) => (
+                    <FormItem className={sideDrawerSwitchItemClassName()}>
+                      <FormLabel>{t('Smart Auto')}</FormLabel>
+                      <FormControl>
+                        <Switch
+                          checked={smartMode}
+                          disabled={
+                            smartMode ? !backendHasAuto : !smartAvailable
+                          }
+                          onCheckedChange={(checked) => {
+                            field.onChange(checked ? 'smart' : 'legacy')
+                            form.setValue(
+                              'auto_groups_mode',
+                              checked ? 'custom' : 'inherit'
+                            )
+                            form.setValue('auto_groups', [])
+                            form.setValue('auto_fallback', '')
+                            if (checked && smart) {
+                              form.setValue('auto_strategy', smart.strategy)
+                              form.setValue('auto_sticky', smart.sticky)
+                            }
+                            form.setValue('auto_max_ratio', null)
+                            form.clearErrors([
+                              'auto_groups',
+                              'auto_fallback',
+                              'auto_max_ratio',
+                            ])
+                          }}
+                        />
+                      </FormControl>
+                    </FormItem>
+                  )}
+                />
+              )}
+              {autoUnavailable && (
+                <p role='alert' className='text-destructive text-sm'>
+                  {t(
+                    'This Auto mode is unavailable. Choose another mode or group.'
+                  )}
+                </p>
+              )}
+              {selectedGroup === 'auto' &&
+                smartMode &&
+                smartAvailable &&
+                smart && (
+                  <SmartAutoEditor
+                    config={smart}
+                    options={smartOptions}
+                    maxCount={maxAutoGroups}
+                  />
+                )}
+              {selectedGroup === 'auto' && !smartMode && backendHasAuto && (
                 <FormField
                   control={form.control}
                   name='auto_groups'
@@ -796,7 +875,7 @@ export function ApiKeysMutateDrawer({
           <Button
             type='button'
             onClick={form.handleSubmit(onSubmit, onInvalid)}
-            disabled={!isFormInitialized || isSubmitting}
+            disabled={!isFormInitialized || isSubmitting || autoUnavailable}
             className='w-full sm:w-auto'
           >
             {isSubmitting ? t('Saving...') : t('Save changes')}

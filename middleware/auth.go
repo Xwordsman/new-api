@@ -634,7 +634,16 @@ func TokenAuth() func(c *gin.Context) {
 		tokenGroup := token.Group
 		if tokenGroup != "" {
 			// check common.UserUsableGroups[userGroup]
-			if _, ok := service.GetUserUsableGroups(userGroup)[tokenGroup]; !ok {
+			_, allowed := service.GetUserUsableGroups(userGroup)[tokenGroup]
+			if tokenGroup == "auto" {
+				groups, route, routeErr := token.AutoRouting()
+				if routeErr != nil && strings.HasPrefix(strings.TrimSpace(token.AutoGroups), "{") {
+					allowed = false
+				} else if route != nil {
+					allowed = service.SmartAutoRouteHasCandidate(token.UserId, userGroup, groups, route)
+				}
+			}
+			if !allowed {
 				abortWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgAuthTokenGroupForbidden, map[string]any{"Group": tokenGroup}))
 				return
 			}
@@ -702,7 +711,10 @@ func SetupContextForToken(c *gin.Context, token *model.Token, parts ...string) e
 	common.SetContextKey(c, constant.ContextKeyTokenGroup, token.Group)
 	common.SetContextKey(c, constant.ContextKeyTokenCrossGroupRetry, token.CrossGroupRetry)
 	if token.AutoGroups != "" {
-		autoGroups, err := token.GetAutoGroups()
+		autoGroups, route, err := token.AutoRouting()
+		if route != nil {
+			common.SetContextKey(c, constant.ContextKeyTokenAutoRoute, route)
+		}
 		if err != nil {
 			common.SysError(common.LogText("failed to parse auto groups for token %d: %v", token.Id, err))
 			autoGroups = []string{}

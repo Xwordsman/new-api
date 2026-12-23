@@ -199,6 +199,7 @@ func main() {
 	controller.RegisterScheduledSystemTasks()
 	benchmark.RegisterTasks(controller.RunBenchmarkProbe)
 	channelmonitor.RegisterTasks(controller.RunChannelMonitorProbe)
+	go channelmonitor.RefreshAutoMetrics()
 	leaderboard.RegisterTasks()
 	luckydraw.RegisterTasks()
 	registrationrisk.RegisterTasks()

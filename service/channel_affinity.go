@@ -15,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/pkg/cachex"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/samber/hot"
@@ -549,9 +550,9 @@ func ApplyChannelAffinityOverrideTemplate(c *gin.Context, paramOverride map[stri
 }
 
 func GetPreferredChannelByAffinity(c *gin.Context, modelName string, usingGroup string) (int, bool) {
-	setting := operation_setting.GetChannelAffinitySetting()
+	affinitySetting := operation_setting.GetChannelAffinitySetting()
 	state := RequestPolicy(c)
-	if setting == nil || !setting.Enabled {
+	if affinitySetting == nil || !affinitySetting.Enabled {
 		return 0, false
 	}
 	path := ""
@@ -563,7 +564,7 @@ func GetPreferredChannelByAffinity(c *gin.Context, modelName string, usingGroup 
 		userAgent = c.Request.UserAgent()
 	}
 
-	for _, rule := range setting.Rules {
+	for _, rule := range affinitySetting.Rules {
 		if !matchAnyRegexCached(rule.ModelRegex, modelName) {
 			continue
 		}
@@ -591,11 +592,14 @@ func GetPreferredChannelByAffinity(c *gin.Context, modelName string, usingGroup 
 
 		ttlSeconds := rule.TTLSeconds
 		if ttlSeconds <= 0 {
-			ttlSeconds = setting.DefaultTTLSeconds
+			ttlSeconds = affinitySetting.DefaultTTLSeconds
 		}
 		cacheKeySuffix := buildChannelAffinityCacheKeySuffix(rule, modelName, usingGroup, affinityValue)
 		cacheKeyFull := channelAffinityCacheNamespace + ":" + cacheKeySuffix
-		state.SessionMode, state.SessionModeSource = EffectiveSessionMode(setting, rule)
+		state.SessionMode, state.SessionModeSource = EffectiveSessionMode(affinitySetting, rule)
+		if route := TokenAutoRoute(c); route != nil && (!route.Sticky || !setting.SmartAuto().Sticky) && state.SessionMode != "strict" {
+			state.SessionMode, state.SessionModeSource = "off", "smart_auto"
+		}
 		state.RuleName = rule.Name
 		setChannelAffinityContext(c, channelAffinityMeta{
 			CacheKey:       cacheKeyFull,

@@ -18,6 +18,8 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { z } from 'zod'
 
+import { autoStrategies, type AutoStrategy } from '@/lib/auto-strategy'
+
 // ============================================================================
 // API Key Schema & Types
 // ============================================================================
@@ -35,6 +37,14 @@ export const apiKeySchema = z.object({
   accessed_time: z.number(),
   group: z.string().nullish().default(''),
   auto_groups: z.array(z.string()).nullish().default(null),
+  auto_route: z
+    .object({
+      strategy: z.enum(autoStrategies),
+      fallback: z.string().optional(),
+      max_ratio: z.number().finite().nonnegative().optional(),
+      sticky: z.boolean(),
+    })
+    .nullish(),
   cross_group_retry: z
     .preprocess((v) => {
       if (v === 1) return true
@@ -103,12 +113,40 @@ export interface ApiKeyFormData {
   allow_user_quota_query: boolean
   group: string
   auto_groups: string[]
+  auto_route: AutoRoute | null
   cross_group_retry: boolean
+}
+
+export interface AutoRoute {
+  strategy: AutoStrategy
+  fallback?: string
+  max_ratio?: number
+  sticky: boolean
 }
 
 export interface TokenAutoGroupsConfig {
   groups: string[]
   max_count: number
+  smart?: {
+    groups: string[]
+    strategy: AutoRoute['strategy']
+    window_hours: number
+    sticky: boolean
+    attempts: number
+    allow_fallback: boolean
+    metrics: Record<
+      string,
+      Record<
+        string,
+        {
+          success: number | null
+          speed: number | null
+          ttft: number | null
+          stability: number
+        }
+      >
+    >
+  }
 }
 
 // ============================================================================

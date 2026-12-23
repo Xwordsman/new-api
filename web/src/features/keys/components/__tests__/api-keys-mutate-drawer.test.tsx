@@ -17,9 +17,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
-import type { ApiKey } from '../../types'
+import type { ApiKey, TokenAutoGroupsConfig } from '../../types'
 
 const { createInstance } = await import('i18next')
 const { I18nextProvider, initReactI18next } = await import('react-i18next')
@@ -49,7 +50,29 @@ const originalGet = apiClient.get
 const originalPost = apiClient.post
 let renderedDrawer: RenderedDrawer | null = null
 
-function installApiFixtures(createdPayloads: Array<Record<string, unknown>>) {
+type SmartConfigFixture = NonNullable<TokenAutoGroupsConfig['smart']>
+
+const smartConfig: SmartConfigFixture = {
+  groups: ['vip', 'default'],
+  strategy: 'cost',
+  window_hours: 24,
+  sticky: true,
+  attempts: 3,
+  allow_fallback: true,
+  metrics: {
+    vip: {
+      'gpt-4o': { success: 99, speed: 120, ttft: 0.4, stability: 0.98 },
+    },
+    default: {
+      'gpt-4o': { success: 97, speed: 90, ttft: 0.6, stability: 0.95 },
+    },
+  },
+}
+
+function installApiFixtures(
+  createdPayloads: Array<Record<string, unknown>>,
+  smart?: SmartConfigFixture
+) {
   apiClient.get = async (url) => {
     switch (url) {
       case '/api/status':
@@ -72,7 +95,11 @@ function installApiFixtures(createdPayloads: Array<Record<string, unknown>>) {
         return {
           data: {
             success: true,
-            data: { groups: ['vip', 'default'], max_count: 3 },
+            data: {
+              groups: ['vip', 'default'],
+              max_count: 3,
+              ...(smart ? { smart } : {}),
+            },
           },
         }
       default:
@@ -87,7 +114,7 @@ function installApiFixtures(createdPayloads: Array<Record<string, unknown>>) {
   }
 }
 
-async function renderCreateDrawer(): Promise<void> {
+async function renderCreateDrawer(smart?: SmartConfigFixture): Promise<void> {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
@@ -119,7 +146,11 @@ async function renderCreateDrawer(): Promise<void> {
     ['token-auto-groups'],
     {
       success: true,
-      data: { groups: ['vip', 'default'], max_count: 3 },
+      data: {
+        groups: ['vip', 'default'],
+        max_count: 3,
+        ...(smart ? { smart } : {}),
+      },
     },
     { updatedAt: freshAt }
   )
@@ -280,6 +311,71 @@ describe('API keys mutate drawer Auto group integration', () => {
     fireEvent.click(findButton('Save changes', true))
     await waitFor(() => expect(createdPayloads).toHaveLength(1))
     expect(createdPayloads[0]?.auto_groups).toEqual(['vip'])
+  })
+})
+
+describe('API keys mutate drawer Smart Auto integration', () => {
+  test('requires a candidate before a Smart Auto key can be created', async () => {
+    const createdPayloads: Array<Record<string, unknown>> = []
+    installApiFixtures(createdPayloads, smartConfig)
+    await renderCreateDrawer(smartConfig)
+
+    expect(screen.getByRole('switch', { name: 'Smart Auto' })).toBeChecked()
+    changeInput(getControlByLabel('Name'), 'smart-empty')
+    fireEvent.click(findButton('Save changes', true))
+
+    await waitFor(() =>
+      expect(
+        screen.getByText('Select at least one Smart Auto group.')
+      ).toBeVisible()
+    )
+    expect(createdPayloads).toHaveLength(0)
+  })
+
+  test('submits strategy, ratio and fallback choices and clears a removed fallback', async () => {
+    const createdPayloads: Array<Record<string, unknown>> = []
+    installApiFixtures(createdPayloads, smartConfig)
+    await renderCreateDrawer(smartConfig)
+
+    const user = userEvent.setup()
+    const vip = screen.getByRole('checkbox', { name: /^vip/ })
+    const standard = screen.getByRole('checkbox', { name: /^default/ })
+    fireEvent.click(vip)
+    fireEvent.click(standard)
+    fireEvent.click(screen.getByRole('button', { name: 'Fastest' }))
+
+    const fallback = screen.getByRole('combobox', { name: 'Final fallback' })
+    await user.click(fallback)
+    await user.click(await screen.findByRole('option', { name: 'default' }))
+    expect(fallback).toHaveValue('default')
+
+    fireEvent.click(standard)
+    expect(fallback).toHaveValue('None')
+    fireEvent.click(standard)
+    await user.click(fallback)
+    await user.click(await screen.findByRole('option', { name: 'default' }))
+
+    const maxRatio = screen.getByRole('spinbutton', { name: 'Maximum ratio' })
+    fireEvent.change(maxRatio, { target: { value: '1.5' } })
+    changeInput(getControlByLabel('Name'), 'smart-routing')
+    expect(screen.getByRole('button', { name: 'Fastest' })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    )
+
+    fireEvent.click(findButton('Save changes', true))
+    await waitFor(() => expect(createdPayloads).toHaveLength(1))
+
+    expect(createdPayloads[0]).toMatchObject({
+      group: 'auto',
+      auto_groups: ['vip', 'default'],
+      auto_route: {
+        strategy: 'speed',
+        fallback: 'default',
+        max_ratio: 1.5,
+        sticky: true,
+      },
+    })
   })
 })
 

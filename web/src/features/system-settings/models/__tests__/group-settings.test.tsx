@@ -33,6 +33,7 @@ import { z } from 'zod'
 import { SettingsPageProvider } from '../../components/settings-page-context'
 import { positiveIntegerSchema } from '../../utils/numeric-field'
 import { GroupRatioForm } from '../group-ratio-form'
+import { validSmartAuto } from '../smart-auto-settings-model'
 
 const defaults = {
   GroupRatio: '{"default":1,"vip":0.8}',
@@ -41,6 +42,8 @@ const defaults = {
   UserUsableGroups: '{"default":"Standard access","vip":"Premium access"}',
   GroupGroupRatio: '{}',
   AutoGroups: '["default","vip"]',
+  SmartAuto:
+    '{"enabled":false,"groups":[],"strategy":"cost","refresh_minutes":5,"window_hours":24,"attempts":5,"allow_fallback":true,"sticky":true,"log_routes":true}',
   MaxTokenAutoGroups: 5,
   DefaultUseAutoGroup: false,
   GroupSpecialUsableGroup: '{}',
@@ -53,6 +56,7 @@ const schema = z.object({
   UserUsableGroups: z.string(),
   GroupGroupRatio: z.string(),
   AutoGroups: z.string(),
+  SmartAuto: z.string().refine(validSmartAuto),
   MaxTokenAutoGroups: positiveIntegerSchema('Enter a positive integer'),
   DefaultUseAutoGroup: z.boolean(),
   GroupSpecialUsableGroup: z.string(),
