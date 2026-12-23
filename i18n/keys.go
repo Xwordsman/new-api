@@ -155,6 +155,7 @@ const (
 const (
 	MsgRegistrationRiskAlertSubject    = "registration_risk.alert_subject"
 	MsgRequestProtectionBlocked        = "request_protection.blocked"
+	MsgRequestProtectionSystemBlocked  = "request_protection.system_blocked"
 	MsgRequestProtectionRestricted     = "request_protection.restricted"
 	MsgRequestProtectionUnavailable    = "request_protection.unavailable"
 	MsgRequestProtectionReviewRequired = "request_protection.review_required"

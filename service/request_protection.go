@@ -239,7 +239,13 @@ func CheckRequestProtection(c *gin.Context, info *relaycommon.RelayInfo) *types.
 			return types.NewErrorWithStatusCode(errors.New(i18n.T(c, "request_protection.review_required")), types.ErrorCode("request_protection_review_required"), http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
 		}
 		RequestPolicy(c).AddEvent(PolicyEvent{ErrorCode: "request_protection_blocked", ErrorSource: "local", Decision: PolicyDecision{Action: "stop", Reason: "local_rejection", Source: "request_protection"}, Health: "unchanged"})
-		return types.NewErrorWithStatusCode(errors.New(i18n.T(c, "request_protection.blocked")), types.ErrorCode("request_protection_blocked"), http.StatusForbidden, types.ErrOptionWithSkipRetry())
+		message := i18n.MsgRequestProtectionBlocked
+		if len(result.Hits) > 0 && !slices.ContainsFunc(result.Hits, func(hit policy.Hit) bool {
+			return hit.Source != "system" || hit.RuleID == "more-matches"
+		}) {
+			message = i18n.MsgRequestProtectionSystemBlocked
+		}
+		return types.NewErrorWithStatusCode(errors.New(i18n.T(c, message)), types.ErrorCode("request_protection_blocked"), http.StatusForbidden, types.ErrOptionWithSkipRetry())
 	}
 	c.Set(marker, true)
 	return nil
