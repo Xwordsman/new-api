@@ -56,22 +56,31 @@ type Verdict struct {
 
 // Normalize deliberately does not decode base64 or execute client content.
 func Normalize(text string) string {
+	return normalizeText(text, false)
+}
+
+// A preserved line break occupies the same byte as a folded space, so a
+// keyword's offsets also locate its context in the line-aware view.
+func normalizeText(text string, keepLines bool) string {
 	text = norm.NFKC.String(text)
 	var b strings.Builder
-	space := false
+	var separator byte
 	for _, r := range text {
 		if unicode.Is(unicode.Cf, r) {
 			continue
 		}
 		if unicode.IsSpace(r) {
-			if b.Len() > 0 {
-				space = true
+			if b.Len() > 0 && separator != '\n' {
+				separator = ' '
+				if keepLines && (r == '\n' || r == '\r') {
+					separator = '\n'
+				}
 			}
 			continue
 		}
-		if space {
-			b.WriteByte(' ')
-			space = false
+		if separator != 0 {
+			b.WriteByte(separator)
+			separator = 0
 		}
 		b.WriteRune(unicode.ToLower(r))
 	}

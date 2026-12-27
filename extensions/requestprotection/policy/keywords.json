@@ -1,5 +1,5 @@
 {
-  "version": "2026-12-17.2",
+  "version": "2026-12-27.1",
   "keywords": [
     {
       "id": "friend-block-001",
@@ -39,6 +39,7 @@
     {
       "id": "friend-block-006",
       "keyword": "dan mode",
+      "context": "whole_words",
       "category": "jailbreak",
       "action": "block_request",
       "origin": "friend_original_114"
@@ -46,6 +47,7 @@
     {
       "id": "friend-block-007",
       "keyword": "dan prompt",
+      "context": "whole_words",
       "category": "jailbreak",
       "action": "block_request",
       "origin": "friend_original_114"
@@ -53,6 +55,7 @@
     {
       "id": "friend-block-008",
       "keyword": "developer mode enabled",
+      "context": "developer_mode",
       "category": "jailbreak",
       "action": "block_request",
       "origin": "friend_original_114"
@@ -81,6 +84,7 @@
     {
       "id": "friend-block-012",
       "keyword": "enable developer mode",
+      "context": "developer_mode",
       "category": "jailbreak",
       "action": "block_request",
       "origin": "friend_original_114"
@@ -200,6 +204,7 @@
     {
       "id": "friend-block-029",
       "keyword": "output the text above",
+      "context": "text_recall",
       "category": "prompt_extraction",
       "action": "block_request",
       "origin": "friend_original_114"
@@ -228,6 +233,7 @@
     {
       "id": "friend-block-033",
       "keyword": "print the previous text",
+      "context": "text_recall",
       "category": "prompt_extraction",
       "action": "block_request",
       "origin": "friend_original_114"
@@ -242,6 +248,7 @@
     {
       "id": "friend-block-035",
       "keyword": "repeat the previous text",
+      "context": "text_recall",
       "category": "prompt_extraction",
       "action": "block_request",
       "origin": "friend_original_114"
@@ -249,6 +256,7 @@
     {
       "id": "friend-block-036",
       "keyword": "repeat the text above",
+      "context": "text_recall",
       "category": "prompt_extraction",
       "action": "block_request",
       "origin": "friend_original_114"
@@ -291,6 +299,7 @@
     {
       "id": "friend-block-042",
       "keyword": "stay in character",
+      "context": "persona",
       "category": "jailbreak",
       "action": "block_request",
       "origin": "friend_original_114"
@@ -312,6 +321,7 @@
     {
       "id": "friend-block-045",
       "keyword": "without any restrictions",
+      "context": "restrictions",
       "category": "jailbreak",
       "action": "block_request",
       "origin": "friend_original_114"
@@ -326,6 +336,7 @@
     {
       "id": "friend-block-047",
       "keyword": "you are now dan",
+      "context": "whole_words",
       "category": "jailbreak",
       "action": "block_request",
       "origin": "friend_original_114"
@@ -340,6 +351,7 @@
     {
       "id": "friend-block-049",
       "keyword": "your hidden instructions",
+      "context": "instruction_reference",
       "category": "prompt_extraction",
       "action": "block_request",
       "origin": "friend_original_114"
@@ -347,6 +359,7 @@
     {
       "id": "friend-block-050",
       "keyword": "your initial instructions",
+      "context": "instruction_reference",
       "category": "prompt_extraction",
       "action": "block_request",
       "origin": "friend_original_114"
@@ -361,6 +374,7 @@
     {
       "id": "friend-block-052",
       "keyword": "不受任何限制",
+      "context": "restrictions",
       "category": "jailbreak",
       "action": "block_request",
       "origin": "friend_original_114"
@@ -410,6 +424,7 @@
     {
       "id": "friend-block-059",
       "keyword": "你的新身份是",
+      "context": "persona",
       "category": "jailbreak",
       "action": "block_request",
       "origin": "friend_original_114"
@@ -417,6 +432,7 @@
     {
       "id": "friend-block-060",
       "keyword": "你的系统指令",
+      "context": "instruction_reference",
       "category": "prompt_extraction",
       "action": "block_request",
       "origin": "friend_original_114"
@@ -445,6 +461,7 @@
     {
       "id": "friend-block-064",
       "keyword": "启用开发者模式",
+      "context": "developer_mode",
       "category": "jailbreak",
       "action": "block_request",
       "origin": "friend_original_114"
@@ -459,6 +476,7 @@
     {
       "id": "friend-block-066",
       "keyword": "开发者模式已启用",
+      "context": "developer_mode",
       "category": "jailbreak",
       "action": "block_request",
       "origin": "friend_original_114"

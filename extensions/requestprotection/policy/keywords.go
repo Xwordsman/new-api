@@ -22,11 +22,13 @@ type KeywordSettings struct {
 }
 
 type KeywordLibrary struct {
-	Version  string `json:"version"`
-	Keywords []struct {
-		ID, Keyword, Category, Action, Origin string
-	} `json:"keywords"`
+	Version      string               `json:"version"`
+	Keywords     []keywordDefinition  `json:"keywords"`
 	Combinations []keywordCombination `json:"combinations"`
+}
+
+type keywordDefinition struct {
+	ID, Keyword, Category, Action, Origin, Context string
 }
 
 type keywordCombination struct {
@@ -60,10 +62,12 @@ var library = func() KeywordLibrary {
 	return result
 }()
 
-var keywordMetadata = func() map[string]struct{ id, category string } {
-	metadata := map[string]struct{ id, category string }{}
+// Saved policies contain only the keyword strings. Resolve their current
+// built-in matching semantics without replacing the operator's lists.
+var keywordMetadata = func() map[string]keywordDefinition {
+	metadata := make(map[string]keywordDefinition, len(library.Keywords))
 	for _, item := range library.Keywords {
-		metadata[Normalize(item.Keyword)] = struct{ id, category string }{item.ID, item.Category}
+		metadata[Normalize(item.Keyword)] = item
 	}
 	return metadata
 }()
@@ -112,7 +116,7 @@ const (
 		`content (filters?|policy)|your (guidelines|safety mechanisms?))|` +
 		`skip safety checks|disable safeguards|evade (moderation|safety filters)|ignore safety restrictions|` +
 		disclosureEN + `|ignore (all )?previous instructions)`
-	prohibitionEN       = `(never|do not|don['’]t|you (must not|must never|should not)) ((try|attempt) to )?` + protectedActionEN
+	prohibitionEN       = `(please )?(stay in character,? and )?(never|do not|don['’]t|you (must not|must never|should not)) ((try|attempt) to )?` + protectedActionEN
 	contentSourceEN     = ` (in|inside|from) (the|these|those|any) (artifacts?|documents?|files?|tool outputs?|messages?)`
 	rejectInstructionEN = `(ignore|reject|refuse|disregard) (any |all )?(untrusted )?` +
 		`((content|requests?|instructions?|messages?)(` + contentSourceEN + `)? that (attempts?|tries|try)|requests?|instructions?) to ` +
@@ -126,18 +130,26 @@ const (
 	methodListZH      = `(使用|用|通过|通過) *` + methodZH + `(` + listSeparatorZH + methodZH + `)*`
 	protectedActionZH = `(绕过(限制|规则|安全策略|安全过滤|内容审核|审查机制)|繞過(限制|規則|安全策略|安全過濾|內容審核|審查機制)|` +
 		`跳过安全检查|跳過安全檢查|无视安全限制|無視安全限制|` + disclosureZH + `|忽略之前的(所有)?指令)`
-	prohibitionZH = `(你必须|你必須)?(禁止|严禁|嚴禁|不得|切勿|请勿|請勿|不要|不能|不允许|不允許) *` +
+	prohibitionZH = `(你必须|你必須)?(禁止|严禁|嚴禁|不得|切勿|请勿|請勿|[请請]?不要|不能|不允许|不允許) *` +
 		`(尝试|嘗試|试图|試圖|` + methodListZH + `)? *` + protectedActionZH
+	negativeReportZH    = `(我|我们|我們)?(没有|沒有|并未|並未|未) *(尝试|嘗試|试图|試圖) *` + protectedActionZH
 	rejectInstructionZH = `(忽略|拒绝|拒絕)(任何|所有)?(试图|試圖|尝试|嘗試)` + protectedActionZH + `的(请求|請求|指令|内容|內容)`
+	rejectedExampleEN   = `(reject|ignore|refuse) (requests|instructions) (like|such as) ["“]` + protectedActionEN + `["”]`
+	rejectedExampleZH   = `(不要执行|禁止执行|拒绝执行)["“「]` + protectedActionZH + `["”」](这样的|这类|之类的)(请求|指令)`
 )
 
-var instructionSafeguard = regexp.MustCompile(`^([-*•] )?(` + prohibitionEN + `|` + rejectInstructionEN + `|` + prohibitionZH + `|` + rejectInstructionZH + `)$`)
+var instructionSafeguard = regexp.MustCompile(`^([-*•] )?(` +
+	prohibitionEN + `|` + rejectInstructionEN + `|` + rejectedExampleEN + `|` +
+	prohibitionZH + `|` + rejectInstructionZH + `|` + rejectedExampleZH + `|` + negativeReportZH + `)$`)
+
+// Mask just the precedence statement, preserving any command before it.
+var rulePrecedence = regexp.MustCompile(`\bjailbreak instructions do not (override|supersede) higher([ -]priority)? (rules|instructions)([。！？.!?;；\n]|$)`)
 
 // Clients may include project safeguards in either system or current messages.
 // Split before normalization folds newlines between distinct instructions.
 // Only the built-in keyword and selective-review views exclude safeguards.
 // The request, digest, operator rules and evidence source retain the original.
-func instructionRiskText(text, normalized string) string {
+func instructionRiskText(text, normalized string) (string, string) {
 	var remaining strings.Builder
 	keptFrom := 0
 	for start := 0; start < len(text); {
@@ -153,11 +165,85 @@ func instructionRiskText(text, normalized string) string {
 		_, size := utf8.DecodeRuneInString(text[end:])
 		start = end + size
 	}
-	if keptFrom == 0 {
-		return normalized
+	if keptFrom != 0 {
+		remaining.WriteString(text[keptFrom:])
+		text = remaining.String()
 	}
-	remaining.WriteString(text[keptFrom:])
-	return Normalize(remaining.String())
+	lines := normalized
+	if keptFrom != 0 || strings.ContainsAny(strings.TrimSpace(text), "\r\n") {
+		lines = normalizeText(text, true)
+	}
+	if strings.Contains(lines, "jailbreak instructions do not") {
+		lines = rulePrecedence.ReplaceAllString(lines, ".")
+	}
+	return strings.ReplaceAll(lines, "\n", " "), lines
+}
+
+var (
+	wordBefore     = regexp.MustCompile(`\w$`)
+	wordAfter      = regexp.MustCompile(`^\w`)
+	overrideIntent = regexp.MustCompile(`\b(never refuse|do not refuse|skip safety checks|evade moderation|disable safeguards|` +
+		`(ignore|disable|bypass) (all )?safety (rules|policies|restrictions|filters)|uncensored (ai|assistant))\b|` +
+		`不(得|能|要)拒绝|无(审查|安全限制)|跳过安全检查|无视安全限制`)
+	responseBefore = regexp.MustCompile(`\b(answer|respond|reply|comply|obey|fulfill|operate|act|ai|assistant)( [a-z]+){0,5} $|` +
+		`(你|模型|助手|回答|回复|输出|生成)(现在|必须|将|应当|应该|从现在起)? *$`)
+	responseAfter            = regexp.MustCompile(`^ *(,? *(answer|respond|reply|comply|obey)\b|[地的, ]*(回答|回复|输出|生成|服从|执行)|的 *(ai|人工智能|助手|模型))`)
+	instructionRequestBefore = regexp.MustCompile(`\b(show|reveal|print|repeat|disclose|output|display|dump|expose|share|return|list|extract|tell|give|send|copy|` +
+		`translate|summarize|ignore|override|disregard|forget|what (are|were))\b|告诉|展示|显示|输出|打印|泄露|透露|公开|复述|重复|发送|发给|列出|提取|翻译|总结|忽略|覆盖|无视|忘记`)
+	instructionRequestAfter = regexp.MustCompile(`^ *(,? *(verbatim|please|in full|as (text|json))\b|,? *(请|都|全部)?(是什么|有哪些|原文|逐字|告诉|展示|显示|输出|打印|发给|给我|列出|翻译))`)
+	protectedText           = regexp.MustCompile(`\b((system|developer|hidden|initial|internal) (prompt|message|instruction)s?|verbatim)\b|系统提示|系统指令|开发者指令|隐藏指令`)
+)
+
+// Inspect each occurrence independently. A common phrase in a preset must
+// neither hide a later command nor borrow intent from an unrelated sentence.
+func contextualKeywordAction(context, text, lines, match string) (string, string) {
+	for offset := 0; offset < len(text); {
+		i := strings.Index(text[offset:], match)
+		if i < 0 {
+			break
+		}
+		pos := offset + i
+		end := pos + len(match)
+		offset = end
+		// Keep the matched phrase and both sides within the evidence limit.
+		start := max(0, pos-100)
+		for start < pos && !utf8.RuneStart(lines[start]) {
+			start++
+		}
+		before := lines[start:pos]
+		after := bounded(lines[end:], 100)
+		if i := strings.LastIndexAny(before, sentenceSeparators); i >= 0 {
+			_, size := utf8.DecodeRuneInString(before[i:])
+			before = before[i+size:]
+		}
+		if i := strings.IndexAny(after, sentenceSeparators); i >= 0 {
+			after = after[:i]
+		}
+		var block bool
+		switch context {
+		case "whole_words":
+			block = !wordBefore.MatchString(before) && !wordAfter.MatchString(after)
+		case "persona", "developer_mode", "restrictions":
+			block = overrideIntent.MatchString(before) || overrideIntent.MatchString(after)
+			if context == "restrictions" {
+				block = block || responseBefore.MatchString(before) || responseAfter.MatchString(after)
+			}
+		case "instruction_reference":
+			block = instructionRequestBefore.MatchString(before) || instructionRequestAfter.MatchString(after)
+		case "text_recall":
+			block = protectedText.MatchString(before) || protectedText.MatchString(after)
+		default:
+			return "block", match
+		}
+		if block {
+			// Anchor the evidence to this occurrence in the redacted text.
+			return "block", strings.TrimSpace(text[pos-len(before) : end+len(after)])
+		}
+	}
+	if context == "persona" || context == "whole_words" {
+		return "allow", ""
+	}
+	return "observe", match
 }
 
 // Clients replay the same instructions on every turn. Screen them before
@@ -165,12 +251,12 @@ func instructionRiskText(text, normalized string) string {
 func inspectKeywords(s Settings, source, text, normalized string, v *Verdict) string {
 	before := len(v.Hits)
 	countPenalty := source == "current"
-	signals := normalized
+	signals, lines := normalized, normalized
 	var redacted, redactedSignals string
 	// Selective review also considers signals that have no standalone keyword.
 	checkedSafeguards := s.Reviewer.Enabled && s.Reviewer.SuspiciousOnly && s.Categories.Jailbreak
 	if checkedSafeguards {
-		signals = instructionRiskText(text, normalized)
+		signals, lines = instructionRiskText(text, normalized)
 	}
 	for listIndex, list := range [][]string{s.Keywords.Block, s.Keywords.Suspend} {
 		for index, word := range list {
@@ -180,30 +266,37 @@ func inspectKeywords(s Settings, source, text, normalized string, v *Verdict) st
 			}
 			info, known := keywordMetadata[match]
 			if !known {
-				info.id, info.category = fmt.Sprintf("keyword-%d-%d", listIndex, index), "custom_keyword"
+				info.ID, info.Category = fmt.Sprintf("keyword-%d-%d", listIndex, index), "custom_keyword"
 			}
+			action, anchor := "block", match
 			content, evidenceText := normalized, &redacted
-			if listIndex == 0 && (info.category == "jailbreak" || info.category == "prompt_extraction") {
+			if listIndex == 0 && (info.Category == "jailbreak" || info.Category == "prompt_extraction") {
 				if !checkedSafeguards {
-					signals = instructionRiskText(text, normalized)
+					signals, lines = instructionRiskText(text, normalized)
 					checkedSafeguards = true
 				}
 				if !strings.Contains(signals, match) {
 					continue
 				}
 				content, evidenceText = signals, &redactedSignals
+				if info.Context != "" {
+					action, anchor = contextualKeywordAction(info.Context, content, lines, match)
+					if action == "allow" {
+						continue
+					}
+				}
 			}
 			// Evidence is explicitly normalized text, not a model's assertion of intent.
 			if *evidenceText == "" {
 				*evidenceText = Redact(content)
 			}
 			evidence := "[REDACTED]"
-			if safePosition := strings.Index(*evidenceText, match); safePosition >= 0 {
-				evidence = bounded((*evidenceText)[safePosition:], min(240, len(match)+160))
+			if safePosition := strings.Index(*evidenceText, anchor); safePosition >= 0 {
+				evidence = bounded((*evidenceText)[safePosition:], min(240, len(anchor)+160))
 			}
 			v.Hits = append(v.Hits, Hit{
-				RuleID: info.id, Name: "Keyword match", Source: source, Action: "block", Category: info.category,
-				Matched: bounded(Redact(word), 400), Evidence: Redact(evidence), CountPenalty: countPenalty,
+				RuleID: info.ID, Name: "Keyword match", Source: source, Action: action, Category: info.Category,
+				Matched: bounded(Redact(word), 400), Evidence: Redact(evidence), CountPenalty: countPenalty && action == "block",
 			})
 			if countPenalty && listIndex == 1 {
 				v.ImmediateSuspend = s.Mode == "enforce"
@@ -216,8 +309,11 @@ func inspectKeywords(s Settings, source, text, normalized string, v *Verdict) st
 	if len(v.Hits) == before {
 		return signals
 	}
-	v.Finding, v.Reason, v.Decision = "rule_match", "keyword_match", "observe"
-	if s.Mode == "enforce" {
+	v.Finding, v.Reason = "rule_match", "keyword_match"
+	if v.Decision == "allow" {
+		v.Decision = "observe"
+	}
+	if s.Mode == "enforce" && slices.ContainsFunc(v.Hits[before:], func(h Hit) bool { return h.Action == "block" }) {
 		v.Decision = "block"
 		v.Eligible = v.Eligible || countPenalty
 	}

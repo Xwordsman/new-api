@@ -240,9 +240,17 @@ func CheckRequestProtection(c *gin.Context, info *relaycommon.RelayInfo) *types.
 		}
 		RequestPolicy(c).AddEvent(PolicyEvent{ErrorCode: "request_protection_blocked", ErrorSource: "local", Decision: PolicyDecision{Action: "stop", Reason: "local_rejection", Source: "request_protection"}, Health: "unchanged"})
 		message := i18n.MsgRequestProtectionBlocked
-		if len(result.Hits) > 0 && !slices.ContainsFunc(result.Hits, func(hit policy.Hit) bool {
-			return hit.Source != "system" || hit.RuleID == "more-matches"
-		}) {
+		systemBlock := false
+		for _, hit := range result.Hits {
+			if hit.RuleID == "more-matches" || (hit.Action == "block" && hit.Source != "system") {
+				systemBlock = false
+				break
+			}
+			if hit.Action == "block" {
+				systemBlock = true
+			}
+		}
+		if systemBlock {
 			message = i18n.MsgRequestProtectionSystemBlocked
 		}
 		return types.NewErrorWithStatusCode(errors.New(i18n.T(c, message)), types.ErrorCode("request_protection_blocked"), http.StatusForbidden, types.ErrOptionWithSkipRetry())
