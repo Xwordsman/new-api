@@ -9,7 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/extensions/requestprotection/policy"
+	"github.com/QuantumNous/new-api/pkg/requestcontent"
 	"github.com/tidwall/gjson"
 )
 
@@ -74,15 +74,14 @@ type Settings struct {
 // The random key is shared by gateway nodes and survives process restarts.
 // It is kept outside the editable and exported settings document.
 func (s Settings) Digest(purpose, text string) string {
-	return policy.Digest(s.digestKey, purpose, text)
+	return requestcontent.Digest(s.digestKey, purpose, text)
 }
 
 func Defaults() Settings {
-	ordinary, priority := policy.OriginalKeywords()
 	s := Settings{
 		Mode: "off", API: "chat_completions", Timeout: 10, Workers: 4, Capacity: 200,
 		First: 5, Interval: 20, MaxInterval: 200,
-		Template: "balanced", Rules: map[string]Rule{}, Match: true, Keywords: ordinary, Priority: priority,
+		Template: "balanced", Rules: map[string]Rule{}, Match: true, Keywords: slices.Clone(defaultKeywords), Priority: slices.Clone(defaultPriority),
 		Threshold: 3, WindowHours: 24, Refusals: 3, KeyRefusals: 6, WindowMinutes: 10, HoldMinutes: 30,
 		Exempt: []int{}, Retention: 30, DailyLimit: 3, NotifyAdmin: true,
 	}
@@ -138,7 +137,7 @@ func (s Settings) Validate() error {
 	seen := map[string]bool{}
 	for _, list := range [][]string{s.Keywords, s.Priority} {
 		for _, term := range list {
-			key := policy.Normalize(term)
+			key := requestcontent.Normalize(term)
 			if key == "" || len(term) > 256 || seen[key] || strings.ContainsAny(term, "\n\r") {
 				return ErrInvalid
 			}
@@ -165,7 +164,7 @@ type Assessment struct {
 	Reason     string  `json:"reason"`
 }
 
-func Parse(data string, segments []policy.Segment) Assessment {
+func Parse(data string, segments []requestcontent.Segment) Assessment {
 	invalid := Assessment{Verdict: "invalid_review"}
 	var a Assessment
 	if common.UnmarshalJsonStr(data, &a) != nil {
@@ -220,10 +219,10 @@ func (s Settings) Action(a Assessment, partial string) string {
 }
 
 type Sample struct {
-	Segments []policy.Segment `json:"segments"`
-	Partial  string           `json:"partial"`
-	Priority bool             `json:"priority"`
-	Urgent   bool             `json:"urgent"`
+	Segments []requestcontent.Segment `json:"segments"`
+	Partial  string                   `json:"partial"`
+	Priority bool                     `json:"priority"`
+	Urgent   bool                     `json:"urgent"`
 }
 
 // Match targets only in current input. Labels have word boundaries, domains
@@ -240,7 +239,7 @@ var asciiTarget = regexp.MustCompile(`^[a-z0-9_-]+(?:\.[a-z0-9_-]+)*$`)
 func (s *Settings) Compile() {
 	m := &matcher{}
 	for line := range strings.SplitSeq(s.Targets, "\n") {
-		target := policy.Normalize(line)
+		target := requestcontent.Normalize(line)
 		if target == "" {
 			continue
 		}
@@ -261,17 +260,17 @@ func (s *Settings) Compile() {
 	}
 	if s.Match {
 		for _, word := range s.Priority {
-			m.priority = append(m.priority, policy.Normalize(word))
+			m.priority = append(m.priority, requestcontent.Normalize(word))
 		}
 		for _, word := range s.Keywords {
-			m.keywords = append(m.keywords, policy.Normalize(word))
+			m.keywords = append(m.keywords, requestcontent.Normalize(word))
 		}
 	}
 	s.matcher = m
 }
 
 // Bound each source separately so history cannot displace current intent.
-func (s Settings) Sample(in policy.Input) Sample {
+func (s Settings) Sample(in requestcontent.Input) Sample {
 	if s.matcher == nil {
 		s.Compile()
 	}
@@ -306,9 +305,9 @@ func (s Settings) Sample(in policy.Input) Sample {
 				}
 				continue
 			}
-			clean := policy.Redact(strings.ReplaceAll(seg.Text, "\x00", ""))
+			clean := requestcontent.Redact(strings.ReplaceAll(seg.Text, "\x00", ""))
 			if active && !out.Urgent {
-				normalized := policy.Normalize(clean)
+				normalized := requestcontent.Normalize(clean)
 				if source == "current" {
 					for _, pattern := range s.matcher.targets {
 						if pattern.MatchString(normalized) {
@@ -343,7 +342,7 @@ func (s Settings) Sample(in policy.Input) Sample {
 					clean = clean[:len(clean)-1]
 				}
 			}
-			out.Segments = append(out.Segments, policy.Segment{Source: source, Text: strings.Clone(clean)})
+			out.Segments = append(out.Segments, requestcontent.Segment{Source: source, Text: strings.Clone(clean)})
 			budget -= len(clean) + 32
 		}
 		if !active {

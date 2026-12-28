@@ -81,6 +81,7 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"PUT /api/extensions/concurrency/admin/settings":               accessTokenSessionRule,
 	"GET /api/extensions/concurrency/admin/status":                 accessTokenSessionRule,
 	"GET /api/extensions/session-moderation/admin/settings":        accessTokenSessionRule,
+	"GET /api/extensions/session-moderation/admin/channels":        accessTokenSessionRule,
 	"GET /api/extensions/session-moderation/admin/overview":        accessTokenSessionRule,
 	"GET /api/extensions/session-moderation/admin/records":         accessTokenSessionRule,
 	"GET /api/extensions/session-moderation/admin/records/:id":     accessTokenSessionRule,

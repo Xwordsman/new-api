@@ -8,10 +8,10 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/extensions/requestprotection/policy"
 	"github.com/QuantumNous/new-api/extensions/sessionmoderation/engine"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/requestcontent"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -23,6 +23,7 @@ func RegisterRoutes(api *gin.RouterGroup) {
 		s, err := engine.Load(model.DB.WithContext(c.Request.Context()))
 		respond(c, s, err)
 	})
+	admin.GET("/channels", channels)
 	admin.GET("/overview", overview)
 	admin.GET("/records", records)
 	admin.GET("/records/:id", detail)
@@ -39,11 +40,16 @@ func respond(c *gin.Context, data any, err error) {
 	case errors.Is(err, engine.ErrInvalid), errors.Is(err, engine.ErrConflict):
 		common.ApiError(c, err)
 	case errors.Is(err, gorm.ErrRecordNotFound):
-		common.ApiErrorT(c, "Request protection record not found")
+		common.ApiErrorT(c, "Session moderation record not found")
 	default:
 		common.SysError("session moderation admin query failed")
-		common.ApiErrorT(c, "Request protection is temporarily unavailable")
+		common.ApiErrorT(c, "Session moderation is temporarily unavailable")
 	}
+}
+
+func channels(c *gin.Context) {
+	rows, err := service.ReviewChannelChoices(c.Request.Context())
+	respond(c, rows, err)
 }
 
 func save(c *gin.Context) {
@@ -92,16 +98,16 @@ func test(c *gin.Context) {
 			respond(c, nil, err)
 			return
 		}
-		var segments []policy.Segment
+		var segments []requestcontent.Segment
 		if common.UnmarshalJsonStr(event.Excerpt, &segments) != nil || len(segments) == 0 {
 			respond(c, nil, engine.ErrInvalid)
 			return
 		}
 		j.Event.ChannelID, j.Event.Kind = event.ChannelID, event.Kind
-		j.Sample = req.Settings.Sample(policy.Input{Segments: segments, Uninspected: event.Partial})
+		j.Sample = req.Settings.Sample(requestcontent.Input{Segments: segments, Uninspected: event.Partial})
 	} else if req.Body != "" {
-		segments, partial := policy.Extract([]byte(req.Body), "openai_responses")
-		j.Sample = req.Settings.Sample(policy.Input{Segments: segments, Uninspected: partial})
+		segments, partial := requestcontent.Extract([]byte(req.Body), "openai_responses")
+		j.Sample = req.Settings.Sample(requestcontent.Input{Segments: segments, Uninspected: partial})
 	}
 	a := engine.Assessment{Verdict: "uninspected"}
 	if req.Semantic {
@@ -177,8 +183,6 @@ func overview(c *gin.Context) {
 		Tokens         int64 `json:"tokens"`
 		FalsePositives int64 `json:"false_positives"`
 		Reviewed       int64 `json:"reviewed"`
-		OldOnly        int64 `json:"old_only"`
-		NewOnly        int64 `json:"new_only"`
 	}
 	days := make([]stats, 7)
 	for i := range days {
@@ -187,9 +191,7 @@ func overview(c *gin.Context) {
  COUNT(CASE WHEN kind = 'upstream' THEN 1 END) AS refusals,
  COUNT(DISTINCT CASE WHEN verdict = 'unsafe' OR kind = 'upstream' THEN session END) AS risks,
  COALESCE(SUM(tokens),0) AS tokens, COUNT(CASE WHEN review = 'false_positive' THEN 1 END) AS false_positives,
- COUNT(CASE WHEN review <> '' THEN 1 END) AS reviewed,
- COUNT(CASE WHEN old_decision = 'block' AND verdict = 'allow' THEN 1 END) AS old_only,
- COUNT(CASE WHEN old_decision = 'allow' AND verdict = 'unsafe' THEN 1 END) AS new_only`).Where("created >= ? AND created < ?", day, day+86400).Scan(&days[i]).Error
+ COUNT(CASE WHEN review <> '' THEN 1 END) AS reviewed`).Where("created >= ? AND created < ?", day, day+86400).Scan(&days[i]).Error
 		if err != nil {
 			respond(c, nil, err)
 			return
@@ -210,7 +212,7 @@ func (maintenance) Run(ctx context.Context, task *model.SystemTask, runner strin
 	err := Maintain(model.DB.WithContext(ctx), time.Now().Unix())
 	status, message := model.SystemTaskStatusSucceeded, ""
 	if err != nil {
-		status, message = model.SystemTaskStatusFailed, "Request protection is temporarily unavailable"
+		status, message = model.SystemTaskStatusFailed, "Session moderation is temporarily unavailable"
 	}
 	if err := model.FinishSystemTask(task.TaskID, runner, status, nil, message); err != nil {
 		common.SysError("session moderation cleanup failed")

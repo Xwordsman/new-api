@@ -297,7 +297,7 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 				requestID = c.GetString(common.RequestIdKey)
 			}
 			record.ObserveSafetyEvent(c.Request.Context(), requestID, c.GetInt("id"), c.GetString("original_model"), data)
-			service.ObserveRequestProtectionSafety(c, info, data)
+			service.ObserveRelaySafety(c, info, data)
 			func() {
 				writeMutex.Lock()
 				defer writeMutex.Unlock()

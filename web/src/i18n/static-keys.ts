@@ -21,6 +21,8 @@ For commercial licensing, please contact support@quantumnous.com
 export const STATIC_I18N_KEYS = [
   'Session moderation',
   'Invalid moderation settings or input',
+  'Session moderation record not found',
+  'Session moderation is temporarily unavailable',
   'Moderation data changed. Refresh and try again.',
   // Illustrated note examples are selected by writing scene.
   'studio.note.examples.topic',

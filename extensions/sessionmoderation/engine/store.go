@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/extensions/requestprotection/policy"
+	"github.com/QuantumNous/new-api/pkg/requestcontent"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -60,7 +60,6 @@ type Event struct {
 	Reliable    bool    `json:"reliable"`
 	Retry       int     `json:"retry"`
 	Duplicates  int     `json:"duplicates"`
-	OldDecision string  `json:"old_decision"`
 	Partial     string  `json:"partial"`
 	Priority    bool    `json:"priority"`
 	Urgent      bool    `json:"urgent"`
@@ -186,7 +185,7 @@ func (j *Job) Schedule(db *gorm.DB, now int64) (bool, error) {
 		}
 		state.LastSeen = max(state.LastSeen, now)
 		j.Turn = state.Requests
-		due = state.Requests >= state.NextCheck || j.Sample.Priority || e.OldDecision == "block"
+		due = state.Requests >= state.NextCheck || j.Sample.Priority
 		if due {
 			state.NextCheck = state.Requests + int64(s.First)
 		}
@@ -224,8 +223,8 @@ func (j Job) Record(db *gorm.DB, a Assessment, now int64) (Event, error) {
 		e.Action = "exempt"
 	}
 	if s.StoreExcerpts {
-		e.Reason = policy.Redact(strings.ReplaceAll(a.Reason, "\x00", ""))
-		e.Evidence = policy.Redact(strings.ReplaceAll(a.Evidence, "\x00", ""))
+		e.Reason = requestcontent.Redact(strings.ReplaceAll(a.Reason, "\x00", ""))
+		e.Evidence = requestcontent.Redact(strings.ReplaceAll(a.Evidence, "\x00", ""))
 		if data, err := common.Marshal(j.Sample.Segments); err == nil && len(j.Sample.Segments) > 0 && len(data) <= 60000 {
 			e.Excerpt = string(data)
 		}

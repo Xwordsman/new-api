@@ -13,7 +13,11 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/extensions/leaderboard/record"
+	"github.com/QuantumNous/new-api/extensions/requestprotection/policy"
+	"github.com/QuantumNous/new-api/extensions/sessionmoderation/engine"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	kitdto "github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/system_setting"
@@ -56,6 +60,76 @@ func TestShouldRetryRelayErrorHonorsChannelPinOnChannelError(t *testing.T) {
 			assert.Equal(t, test.wantRetry, ShouldRetryRelayError(c, err, 1))
 		})
 	}
+}
+
+func TestRelayPoliciesUseIndependentSettings(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	conn, err := db.DB()
+	require.NoError(t, err)
+	conn.SetMaxOpenConns(1)
+	previousDB, previousType := model.DB, common.MainDatabaseType()
+	protection, moderation := requestProtectionInstalled.Load(), moderationInstalled.Load()
+	previousSettings := moderationSettings.Load()
+	t.Cleanup(func() {
+		model.DB = previousDB
+		common.SetMainDatabaseType(previousType)
+		requestProtectionInstalled.Store(protection)
+		moderationInstalled.Store(moderation)
+		moderationSettings.Store(previousSettings)
+		require.NoError(t, conn.Close())
+	})
+	model.DB = db
+	common.SetMainDatabaseType(common.DatabaseTypeSQLite)
+	require.NoError(t, db.AutoMigrate(&model.Option{}))
+	require.NoError(t, policy.Migrate(db))
+	require.NoError(t, engine.Migrate(db))
+	InstallRequestProtection()
+	InstallSessionModeration()
+	s := policy.Defaults()
+	s.Enabled, s.Mode = true, "enforce"
+	s.UpstreamCodes = append(s.UpstreamCodes, "custom_refusal")
+	s, err = policy.SaveSettings(db, s, 1, time.Now().Unix())
+	require.NoError(t, err)
+	require.NoError(t, db.Create(&policy.Subject{ID: "user:42", UserID: 42, Until: policy.ManualHoldUntil}).Error)
+	request := func(id string) (*gin.Context, *relaycommon.RelayInfo) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", http.NoBody)
+		return c, &relaycommon.RelayInfo{UserId: 42, TokenId: 7, RequestId: id, RelayFormat: types.RelayFormatOpenAIResponses}
+	}
+	cfg := engine.Defaults()
+	cfg.First = 100
+	for _, mode := range []string{"off", "shadow", "enforce"} {
+		cfg.Mode = mode
+		cfg, err = engine.Save(db, cfg, 1)
+		require.NoError(t, err)
+		c, info := request(mode)
+		require.Nil(t, CheckSessionModeration(c, info), mode)
+		c, info = request("both-" + mode)
+		denied := CheckRelayPolicies(c, info)
+		require.NotNil(t, denied, mode)
+		assert.Equal(t, "request_protection_restricted", string(denied.GetErrorCode()), mode)
+	}
+	custom := types.WithOpenAIError(types.OpenAIError{Code: "custom_refusal"}, http.StatusBadGateway)
+	c, info := request("enabled")
+	info.UserId = 43
+	require.Nil(t, CheckRelayPolicies(c, info))
+	assert.Equal(t, "request_protection", DecideRelayRetry(c, custom, 1).Source)
+	s.Enabled = false
+	_, err = policy.SaveSettings(db, s, 1, time.Now().Unix())
+	require.NoError(t, err)
+	c, info = request("session-only")
+	require.Nil(t, CheckRelayPolicies(c, info))
+	assert.Equal(t, "retry", DecideRelayRetry(c, custom, 1).Action)
+	refusal := types.WithOpenAIError(types.OpenAIError{Code: "content_filter"}, http.StatusBadGateway)
+	assert.Equal(t, "session_moderation", DecideRelayRetry(c, refusal, 1).Source)
+	cfg.Mode = "off"
+	_, err = engine.Save(db, cfg, 1)
+	require.NoError(t, err)
+	c, info = request("both-off")
+	require.Nil(t, CheckRelayPolicies(c, info))
+	assert.Equal(t, PolicyDecision{Action: "stop", Reason: "upstream_safety", Source: "upstream"}, DecideRelayRetry(c, refusal, 1))
 }
 
 func TestProcessChannelErrorMasksDisableReasonAndNotification(t *testing.T) {

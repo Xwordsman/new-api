@@ -223,7 +223,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		}
 	}()
 
-	if newAPIError = service.CheckRequestProtection(c, relayInfo); newAPIError != nil {
+	if newAPIError = service.CheckRelayPolicies(c, relayInfo); newAPIError != nil {
 		return
 	}
 	if relayFormat == types.RelayFormatOpenAIRealtime {
@@ -270,7 +270,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			break
 		}
 		service.AppendUsedChannel(c, channel.Id)
-		if newAPIError = service.CheckRequestProtection(c, relayInfo); newAPIError != nil {
+		if newAPIError = service.CheckRelayPolicies(c, relayInfo); newAPIError != nil {
 			break
 		}
 		newAPIError = relayChannelAttempt(c, relayInfo, relayFormat, channel.Id)
@@ -405,7 +405,7 @@ func RelayMidjourney(c *gin.Context) {
 	switch relayInfo.RelayMode {
 	case relayconstant.RelayModeMidjourneyNotify, relayconstant.RelayModeMidjourneyTaskFetch, relayconstant.RelayModeMidjourneyTaskFetchByCondition, relayconstant.RelayModeMidjourneyTaskImageSeed:
 	default:
-		if apiErr := service.CheckRequestProtection(c, relayInfo); apiErr != nil {
+		if apiErr := service.CheckRelayPolicies(c, relayInfo); apiErr != nil {
 			service.RecordRequestPolicyTermination(c, apiErr)
 			c.JSON(apiErr.StatusCode, gin.H{"description": apiErr.Error(), "type": "local_rejection", "code": apiErr.GetErrorCode()})
 			return
@@ -626,7 +626,7 @@ func executeTaskSubmissionWith(
 	relayInfo *relaycommon.RelayInfo,
 	submit taskSubmitAttempt,
 ) (*taskSubmissionOutcome, *taskdto.TaskError) {
-	if apiErr := service.CheckRequestProtection(c, relayInfo); apiErr != nil {
+	if apiErr := service.CheckRelayPolicies(c, relayInfo); apiErr != nil {
 		taskErr := service.TaskErrorFromAPIError(apiErr)
 		taskErr.LocalError, taskErr.NoRetry = true, true
 		return nil, taskErr

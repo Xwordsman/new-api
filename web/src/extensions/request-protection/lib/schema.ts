@@ -18,14 +18,11 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { z } from 'zod'
 
+import { splitNonEmptyLines as lines } from '@/lib/content-format'
+
 import type { ProtectionSettings } from '../types'
 
-export function lines(text: string): string[] {
-  return text
-    .split('\n')
-    .map((line) => line.trim())
-    .filter(Boolean)
-}
+export { lines }
 
 const encoder = new TextEncoder()
 const ipOrNetwork = z.union([z.ipv4(), z.ipv6(), z.cidrv4(), z.cidrv6()])

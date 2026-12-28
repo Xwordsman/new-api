@@ -1,6 +1,7 @@
 package service
 
 import (
+	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -16,6 +17,21 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+func upstreamErrorCodes(err *types.NewAPIError) []string {
+	if err == nil || RelayErrorSource(err) != "upstream" {
+		return nil
+	}
+	codes := []string{string(err.GetErrorCode())}
+	switch upstream := err.RelayError.(type) {
+	case types.OpenAIError:
+		code, _ := upstream.Code.(string)
+		codes = append(codes, code, upstream.Type)
+	case types.ClaudeError:
+		codes = append(codes, upstream.Type)
+	}
+	return codes
+}
+
 // DecideRelayRetry is the single retry decision for relay attempts. The reason
 // is recorded in the request policy decision events of the log details.
 func DecideRelayRetry(c *gin.Context, err *types.NewAPIError, retryTimes int) PolicyDecision {
@@ -25,8 +41,16 @@ func DecideRelayRetry(c *gin.Context, err *types.NewAPIError, retryTimes int) Po
 	if moderationEnforcing(c) && (c.GetBool("session-moderation-stop") || moderationError(err) != "") {
 		return PolicyDecision{Action: "stop", Reason: "upstream_safety", Source: "session_moderation"}
 	}
-	if !moderationEnforcing(c) && requestProtectionErrorCode(err) != "" {
+	codes := upstreamErrorCodes(err)
+	if requestProtectionErrorCode(c, codes) != "" {
 		return PolicyDecision{Action: "stop", Reason: "upstream_safety", Source: "request_protection"}
+	}
+	// A structured provider refusal is final even when no moderation plugin is running.
+	for _, code := range codes {
+		switch strings.ToLower(strings.TrimSpace(code)) {
+		case "content_policy_violation", "content_filter", "safety_violation", "session_blocked_by_cyber_policy":
+			return PolicyDecision{Action: "stop", Reason: "upstream_safety", Source: "upstream"}
+		}
 	}
 	if ShouldSkipRetryAfterChannelAffinityFailure(c) {
 		source := RequestPolicy(c).SessionModeSource
@@ -82,10 +106,8 @@ func ProcessChannelError(c *gin.Context, channelError types.ChannelError, err *t
 	if _, ok := moderationJob(c); ok {
 		recordUpstreamModeration(c, relayInfo, moderationError(err))
 	}
-	if !moderationEnforcing(c) {
-		if code := requestProtectionErrorCode(err); code != "" {
-			RecordRequestProtectionSafety(c, relayInfo, code)
-		}
+	if code := requestProtectionErrorCode(c, upstreamErrorCodes(err)); code != "" {
+		RecordRequestProtectionSafety(c, relayInfo, code)
 	}
 	if err.GetErrorType() == types.ErrorTypeOpenAIError {
 		if upstream, ok := err.RelayError.(types.OpenAIError); ok {

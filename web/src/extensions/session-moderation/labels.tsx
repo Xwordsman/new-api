@@ -16,13 +16,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { ProtectionLabel } from '../request-protection/components/record-label'
 import type { Assessment } from './api'
 import { useLabels } from './use-labels'
 
 export function Value({ code }: { code: string }) {
   const { labels } = useLabels()
-  return labels[code] ?? <ProtectionLabel value={code} />
+  return labels[code] || code || '—'
 }
 export function Verdict({ data }: { data: Assessment }) {
   const { number } = useLabels()

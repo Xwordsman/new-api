@@ -205,7 +205,7 @@ func RelaySwapFace(c *gin.Context, info *relaycommon.RelayInfo) *dto.MidjourneyR
 	modelName := service.CovertMjpActionToModelName(constant.MjActionSwapFace)
 	protectionInfo := *info
 	protectionInfo.OriginModelName = modelName
-	if apiErr := service.CheckRequestProtection(c, &protectionInfo); apiErr != nil {
+	if apiErr := service.CheckRelayPolicies(c, &protectionInfo); apiErr != nil {
 		return &dto.MidjourneyResponse{Code: 4, Description: apiErr.Error()}
 	}
 
@@ -537,7 +537,7 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 	modelName := service.CovertMjpActionToModelName(midjRequest.Action)
 	protectionInfo := *relayInfo
 	protectionInfo.OriginModelName = modelName
-	if apiErr := service.CheckRequestProtection(c, &protectionInfo); apiErr != nil {
+	if apiErr := service.CheckRelayPolicies(c, &protectionInfo); apiErr != nil {
 		return &dto.MidjourneyResponse{Code: 4, Description: apiErr.Error()}
 	}
 

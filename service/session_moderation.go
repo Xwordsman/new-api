@@ -15,11 +15,11 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/extensions/requestprotection/policy"
 	"github.com/QuantumNous/new-api/extensions/sessionmoderation/engine"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
+	"github.com/QuantumNous/new-api/pkg/requestcontent"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
@@ -79,7 +79,7 @@ func moderationEnforcing(c *gin.Context) bool {
 func newModerationJob(c *gin.Context, info *relaycommon.RelayInfo, s engine.Settings, request string) engine.Job {
 	e := engine.Event{Model: info.OriginModelName, GroupName: info.UsingGroup, UserID: info.UserId, TokenID: info.TokenId, RequestID: request, Kind: "review"}
 	j := engine.Job{Settings: s, Started: time.Now().UnixNano()}
-	var in policy.Input
+	var in requestcontent.Input
 	in.Protocol = string(info.RelayFormat)
 	var session, weak, bodyDigest string
 	idempotency := c.GetHeader("Idempotency-Key")
@@ -130,7 +130,7 @@ func newModerationJob(c *gin.Context, info *relaycommon.RelayInfo, s engine.Sett
 					}
 				}
 			}
-			if err := extractRequestProtectionInput(c, policy.Settings{MaxBodyBytes: 4 << 20, MaxTextBytes: 4 << 20}, storage, &in); err != nil {
+			if err := requestcontent.Read(c.GetHeader("Content-Type"), storage, 4<<20, 4<<20, &in); err != nil {
 				in.Uninspected = "unsupported_payload"
 			}
 		}
@@ -167,24 +167,26 @@ func newModerationJob(c *gin.Context, info *relaycommon.RelayInfo, s engine.Sett
 }
 
 func moderationDenied(c *gin.Context, until int64) *types.NewAPIError {
-	if seconds := until - time.Now().Unix(); seconds > 0 && until != policy.ManualHoldUntil {
+	if seconds := until - time.Now().Unix(); seconds > 0 {
 		c.Header("Retry-After", strconv.FormatInt(seconds, 10))
 	}
 	code, message := "session_moderation_restricted", "moderation.restricted"
-	switch until {
-	case policy.ManualHoldUntil:
-		message = "request_protection.restricted"
-	case 0:
+	if until == 0 {
 		code, message = "session_moderation_blocked", "moderation.blocked"
 	}
 	RequestPolicy(c).AddEvent(PolicyEvent{ErrorCode: code, ErrorSource: "local", Decision: PolicyDecision{Action: "stop", Reason: "local_rejection", Source: "session_moderation"}, Health: "unchanged"})
 	return types.NewErrorWithStatusCode(errors.New(i18n.T(c, message)), types.ErrorCode(code), http.StatusForbidden, types.ErrOptionWithSkipRetry())
 }
 
-// Pin execution ownership for the logical request across routing and retries.
-func CheckRequestProtection(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
+func moderationUnavailable(c *gin.Context, err error) *types.NewAPIError {
+	common.SysError("session moderation check failed: " + err.Error())
+	return types.NewErrorWithStatusCode(errors.New(i18n.T(c, "moderation.unavailable")), types.ErrorCode("session_moderation_unavailable"), http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
+}
+
+// CheckSessionModeration pins the configuration to one logical request across routing and retries.
+func CheckSessionModeration(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
 	if !moderationInstalled.Load() || model.DB == nil || info.UserId <= 0 || info.IsChannelTest {
-		return checkLegacyProtection(c, info)
+		return nil
 	}
 	db := model.DB.WithContext(c.Request.Context())
 	request := info.RequestId
@@ -201,50 +203,30 @@ func CheckRequestProtection(c *gin.Context, info *relaycommon.RelayInfo) *types.
 		if err != nil {
 			if cached := moderationSettings.Load(); cached == nil || cached.Mode != "enforce" {
 				common.SysError("session moderation settings unavailable")
-				return checkLegacyProtection(c, info)
+				return nil
 			}
-			return requestProtectionUnavailable(c, true, err)
+			return moderationUnavailable(c, err)
 		}
 		if s.Mode == "off" || slices.Contains(s.Exempt, info.UserId) {
-			j = engine.Job{Settings: s, Event: engine.Event{RequestID: request, UserID: info.UserId, TokenID: info.TokenId}}
+			j = engine.Job{Settings: engine.Settings{Mode: "off"}, Event: engine.Event{RequestID: request}}
 		} else {
 			j = newModerationJob(c, info, s, request)
 		}
 		c.Set(moderationContext, j)
 	}
-	if j.Settings.Mode == "off" {
-		return checkLegacyProtection(c, info)
-	}
 	// A review started asynchronously by this request can only affect later requests.
-	if j.Settings.Mode == "enforce" && j.Turn > 0 {
+	if j.Settings.Mode == "off" || j.Turn > 0 {
 		return nil
 	}
 	now := time.Now().Unix()
-	var legacy *types.NewAPIError
-	if j.Settings.Mode == "shadow" {
-		legacy = checkLegacyProtection(c, info)
-		j.Event.OldDecision = "allow"
-		if legacy != nil {
-			j.Event.OldDecision = "block"
-		}
-	} else {
-		until, err := policy.ActiveRestriction(db, info.UserId, info.TokenId, now)
+	if j.Settings.Mode == "enforce" {
+		until, err := j.Restricted(db, now)
 		if err != nil {
-			return requestProtectionUnavailable(c, true, err)
-		}
-		if until == policy.ManualHoldUntil {
-			return moderationDenied(c, until)
-		}
-		until, err = j.Restricted(db, now)
-		if err != nil {
-			return requestProtectionUnavailable(c, true, err)
+			return moderationUnavailable(c, err)
 		}
 		if until > now {
 			return moderationDenied(c, until)
 		}
-	}
-	if j.Turn > 0 || slices.Contains(j.Settings.Exempt, info.UserId) {
-		return legacy
 	}
 	j.Event.ChannelID = info.GetChannelID()
 	if info.ChannelMeta != nil {
@@ -254,17 +236,17 @@ func CheckRequestProtection(c *gin.Context, info *relaycommon.RelayInfo) *types.
 		j.Event.ChannelID = selected
 		j.BusinessBase = common.GetContextKeyString(c, constant.ContextKeyChannelBaseUrl)
 	}
-	if j.Event.ChannelID == 0 && j.Settings.External && legacy == nil {
+	if j.Event.ChannelID == 0 && j.Settings.External {
 		return nil
 	}
 	due, err := j.Schedule(db, now)
 	if err != nil {
 		common.SysError("session moderation scheduling failed")
-		return legacy
+		return nil
 	}
 	c.Set(moderationContext, j)
-	if !due || (!j.Settings.External && !j.Sample.Priority && j.Event.OldDecision != "block" && !j.Settings.StoreExcerpts) {
-		return legacy
+	if !due || (!j.Settings.External && !j.Sample.Priority && !j.Settings.StoreExcerpts) {
+		return nil
 	}
 	if j.Settings.External && j.Settings.Mode == "enforce" && j.Settings.SyncRisk && j.Sample.Urgent && j.Sample.Partial == "" {
 		event := moderationWork.syncReview(c.Request.Context(), j)
@@ -277,7 +259,7 @@ func CheckRequestProtection(c *gin.Context, info *relaycommon.RelayInfo) *types.
 	} else {
 		moderationWork.enqueue(j)
 	}
-	return legacy
+	return nil
 }
 
 // Keep only durations. The window is local to a process, like the queue.
@@ -297,11 +279,11 @@ func ObserveModerationTiming(c *gin.Context, info *relaycommon.RelayInfo) {
 		perfmetrics.ClassifyRelayOutcome(c.Request.Context(), info, nil) != perfmetrics.OutcomeSuccess {
 		return
 	}
-	job, _ := moderationJob(c)
-	mode := job.Settings.Mode
-	if mode == "" {
+	job, ok := moderationJob(c)
+	if !ok {
 		return
 	}
+	mode := job.Settings.Mode
 	moderationTimings.Lock()
 	defer moderationTimings.Unlock()
 	window := moderationTimings.modes[mode]
@@ -325,7 +307,7 @@ func ModerationTimings() []ModerationTiming {
 	moderationTimings.Lock()
 	defer moderationTimings.Unlock()
 	rows := []ModerationTiming{}
-	for _, mode := range []string{"off", "shadow", "enforce"} {
+	for _, mode := range []string{"shadow", "enforce"} {
 		window := moderationTimings.modes[mode]
 		if window == nil {
 			continue

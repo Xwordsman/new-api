@@ -264,7 +264,7 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	//    不沿用上一次尝试的表达式快照。
 	info.OriginModelName = modelName
 	info.TieredBillingSnapshot = nil
-	if apiErr := service.CheckRequestProtection(c, info); apiErr != nil {
+	if apiErr := service.CheckRelayPolicies(c, info); apiErr != nil {
 		taskErr := service.TaskErrorFromAPIError(apiErr)
 		taskErr.LocalError, taskErr.NoRetry = true, true
 		return nil, taskErr

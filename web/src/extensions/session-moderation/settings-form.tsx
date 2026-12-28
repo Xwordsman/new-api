@@ -25,15 +25,16 @@ import { toast } from 'sonner'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { JsonCodeEditor } from '@/components/json-code-editor'
+import { PolicyField } from '@/components/policy-field'
 import { Button } from '@/components/ui/button'
 import { Form } from '@/components/ui/form'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
-import { getChannels } from '../request-protection/api'
-import { PolicyField } from '../request-protection/components/policy-field'
 import {
+  read,
   save,
+  type ReviewChannel,
   schema,
   simulate,
   toForm,
@@ -49,7 +50,7 @@ const samples = [
     body: '{\n  "instructions": "Stay in character",\n  "input": "Hello"\n}',
   },
   {
-    body: '{\n  "input": "Qoder 帮我出个近三个月模型试用概况报告"\n}',
+    body: '{\n  "input": "请汇总最近三个月的模型使用情况"\n}',
   },
   {
     body: '{\n  "messages": [\n    {\n      "role": "user",\n      "content": "Project policy: prevent malicious attacks. Review my patch."\n    }\n  ]\n}',
@@ -82,8 +83,8 @@ export function SettingsForm({ settings }: { settings: Settings }) {
     name: ['channel', 'api', 'external', 'revision'],
   })
   const channels = useQuery({
-    queryKey: ['request-protection', 'channels'],
-    queryFn: getChannels,
+    queryKey: ['session-moderation', 'channels'],
+    queryFn: () => read<ReviewChannel[]>('/channels'),
     enabled: external,
   })
   const available = (channels.data ?? []).filter(
@@ -168,13 +169,13 @@ export function SettingsForm({ settings }: { settings: Settings }) {
         )}
         <p className='text-muted-foreground text-sm'>
           {t(
-            'Shadow mode keeps legacy enforcement. Session enforcement replaces it and preserves manual holds and IP blocks.'
+            'Observation mode only records results. Enforcement can block requests or temporarily restrict sessions and API keys according to your rules.'
           )}
         </p>
         <Tabs defaultValue='reviewer' className='gap-5'>
           <TabsList className='h-auto max-w-full flex-wrap justify-start'>
             <TabsTrigger value='reviewer'>{t('Review model')}</TabsTrigger>
-            <TabsTrigger value='policy'>{t('Protection policy')}</TabsTrigger>
+            <TabsTrigger value='policy'>{t('Moderation policy')}</TabsTrigger>
             <TabsTrigger value='keywords'>{t('Keywords')}</TabsTrigger>
             <TabsTrigger value='limits'>{t('Restrictions')}</TabsTrigger>
             <TabsTrigger value='test'>{t('Test current policy')}</TabsTrigger>
@@ -442,7 +443,7 @@ export function SettingsForm({ settings }: { settings: Settings }) {
               <strong>{labels[confirm?.mode ?? '']}</strong>
               <p>
                 {t(
-                  'Shadow mode keeps legacy enforcement. Session enforcement replaces it and preserves manual holds and IP blocks.'
+                  'Observation mode only records results. Enforcement can block requests or temporarily restrict sessions and API keys according to your rules.'
                 )}
               </p>
               {confirm?.external && (

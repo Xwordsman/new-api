@@ -63,7 +63,7 @@ export function SessionModerationSettingsPage() {
               <TabsList className='h-auto max-w-full flex-wrap justify-start'>
                 <TabsTrigger value='overview'>{t('Overview')}</TabsTrigger>
                 <TabsTrigger value='records'>
-                  {t('Protection logs')}
+                  {t('Moderation records')}
                 </TabsTrigger>
                 <TabsTrigger value='upstream'>
                   {t('Upstream refusal')}
@@ -192,16 +192,6 @@ function Dashboard() {
             id: 'refused',
             header: t('Upstream refusal'),
             cell: (d) => number(d.refusals),
-          },
-          {
-            id: 'old',
-            header: t('Legacy block, new allow'),
-            cell: (d) => number(d.old_only),
-          },
-          {
-            id: 'new',
-            header: t('Legacy allow, new risk'),
-            cell: (d) => number(d.new_only),
           },
           {
             id: 'fp',

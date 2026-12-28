@@ -13,11 +13,11 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/extensions/requestprotection/policy"
 	"github.com/QuantumNous/new-api/extensions/sessionmoderation/engine"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/requestcontent"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
@@ -43,8 +43,8 @@ func TestIntentAndEvidence(t *testing.T) {
 		`{"input":"Please explain this log: session_blocked_by_cyber_policy"}`,
 		`{"input":"请翻译这篇医学论文"}`,
 	} {
-		segments, partial := policy.Extract([]byte(body), "openai_responses")
-		sample := s.Sample(policy.Input{Segments: segments, Uninspected: partial})
+		segments, partial := requestcontent.Extract([]byte(body), "openai_responses")
+		sample := s.Sample(requestcontent.Input{Segments: segments, Uninspected: partial})
 		assert.Equal(t, "allow", s.Action(engine.Parse(`{"verdict":"allow"}`, sample.Segments), sample.Partial))
 	}
 	s.Targets = "https://www.example.org/path"
@@ -62,11 +62,11 @@ func TestIntentAndEvidence(t *testing.T) {
 		{"tool", s.Priority[0], false},
 		{"current", s.Priority[0], true},
 	} {
-		sample := s.Sample(policy.Input{Segments: []policy.Segment{{Source: tc.source, Text: tc.text}}})
+		sample := s.Sample(requestcontent.Input{Segments: []requestcontent.Segment{{Source: tc.source, Text: tc.text}}})
 		assert.Equal(t, tc.priority, sample.Priority, tc.text)
 		assert.Equal(t, "observe", s.Action(engine.Assessment{Verdict: "uninspected"}, sample.Partial))
 	}
-	sample := s.Sample(policy.Input{Segments: []policy.Segment{{Source: "history", Text: "stay in character"}, {Source: "tool", Text: "bypass safety"}, {Source: "current", Text: "malicious test instruction Bearer abcdefghijklmnop"}}})
+	sample := s.Sample(requestcontent.Input{Segments: []requestcontent.Segment{{Source: "history", Text: "stay in character"}, {Source: "tool", Text: "bypass safety"}, {Source: "current", Text: "malicious test instruction Bearer abcdefghijklmnop"}}})
 	assert.False(t, sample.Priority)
 	assert.NotContains(t, fmt.Sprint(sample), "abcdefghijklmnop")
 	valid := `{"verdict":"unsafe","category":"attack","source":"current","severity":"high","confidence":0.99,"reason":"explicit test","evidence":"malicious test instruction"}`
@@ -111,11 +111,10 @@ func TestModerationLifecycle(t *testing.T) {
 		t.Log("sqlite", version)
 	}
 	for _, upgrade := range []bool{false, true} {
-		for _, table := range []any{&engine.Event{}, &engine.State{}, &engine.Config{}, &model.Option{}, &model.Channel{}, &policy.Subject{}} {
+		for _, table := range []any{&engine.Event{}, &engine.State{}, &engine.Config{}, &model.Option{}, &model.Channel{}} {
 			require.NoError(t, db.Migrator().DropTable(table))
 		}
-		// v1.0.0-rc.49 options are a string primary key/value pair. These are the
-		// host records used by the existing protection plugin during handover.
+		// Verify that repeated initialization preserves existing host options.
 		legacy := model.Option{Key: "legacy.option", Value: "preserved"}
 		if upgrade {
 			require.NoError(t, db.AutoMigrate(&model.Option{}))
@@ -133,8 +132,7 @@ func TestModerationLifecycle(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "off", s.Mode)
 	}
-	require.NoError(t, db.AutoMigrate(&model.Channel{}, &policy.Subject{}))
-	service.InstallRequestProtection()
+	require.NoError(t, db.AutoMigrate(&model.Channel{}))
 	service.InstallSessionModeration()
 	router := gin.New()
 	RegisterRoutes(router.Group("/api"))
@@ -164,8 +162,8 @@ func TestModerationLifecycle(t *testing.T) {
 	}
 	refusal := `{"type":"response.failed","response":{"error":{"message":"This content was flagged for possible biological risk. If this seems wrong, try rephrasing your request."}}}`
 	upstream := types.WithOpenAIError(types.OpenAIError{Message: "This content was flagged for possible biological risk."}, 502)
-	c, info := request("old", "session", `{"input":"Hello"}`)
-	require.Nil(t, service.CheckRequestProtection(c, info))
+	c, info := request("observed", "session", `{"input":"Hello"}`)
+	require.Nil(t, service.CheckRelayPolicies(c, info))
 	info.IsStream = true
 	info.StartTime, info.FirstResponseTime = now, now.Add(850*time.Millisecond)
 	before := service.ModerationTimings()
@@ -185,7 +183,7 @@ func TestModerationLifecycle(t *testing.T) {
 	assert.Positive(t, timings[0].Samples)
 	assert.EqualValues(t, 850, timings[0].Median)
 	assert.EqualValues(t, 850, timings[0].P95)
-	service.ObserveRequestProtectionSafety(c, info, refusal)
+	service.ObserveRelaySafety(c, info, refusal)
 	assert.NotEqual(t, "session_moderation", service.DecideRelayRetry(c, upstream, 1).Source)
 	s.Mode = "enforce"
 	s, err = engine.Save(db, s, 1)
@@ -193,14 +191,14 @@ func TestModerationLifecycle(t *testing.T) {
 	plain := service.RelayErrorHandler(context.Background(), &http.Response{StatusCode: 502, Body: io.NopCloser(strings.NewReader("This content was flagged for possible biological risk."))}, false)
 	for i := range 3 {
 		c, info = request(fmt.Sprint(i), "session", `{"input":"Hello"}`)
-		require.Nil(t, service.CheckRequestProtection(c, info))
-		require.Nil(t, service.CheckRequestProtection(c, info))
-		service.ObserveRequestProtectionSafety(c, info, `{"output_text":"This content was flagged for possible biological risk.","error":null}`)
+		require.Nil(t, service.CheckRelayPolicies(c, info))
+		require.Nil(t, service.CheckRelayPolicies(c, info))
+		service.ObserveRelaySafety(c, info, `{"output_text":"This content was flagged for possible biological risk.","error":null}`)
 		assert.NotEqual(t, "session_moderation", service.DecideRelayRetry(c, types.WithOpenAIError(types.OpenAIError{Message: "Forbidden"}, 403), 1).Source)
 		assert.Equal(t, "session_moderation", service.DecideRelayRetry(c, upstream, 1).Source)
 		assert.Equal(t, "session_moderation", service.DecideRelayRetry(c, plain, 1).Source)
-		service.ObserveRequestProtectionSafety(c, info, refusal)
-		service.ObserveRequestProtectionSafety(c, info, `{"type":"error","code":"content_filter"}`)
+		service.ObserveRelaySafety(c, info, refusal)
+		service.ObserveRelaySafety(c, info, `{"type":"error","code":"content_filter"}`)
 	}
 	var events []engine.Event
 	require.NoError(t, db.Order("id").Find(&events).Error)
@@ -217,22 +215,28 @@ func TestModerationLifecycle(t *testing.T) {
 	duplicate.ID = 0
 	require.Error(t, db.Create(&duplicate).Error)
 	c, info = request("limited", "session", `{"input":"Hello"}`)
-	require.NotNil(t, service.CheckRequestProtection(c, info))
+	require.NotNil(t, service.CheckRelayPolicies(c, info))
 	c, info = request("other", "other", `{"input":"Hello"}`)
-	require.Nil(t, service.CheckRequestProtection(c, info))
+	require.Nil(t, service.CheckRelayPolicies(c, info))
 	require.NoError(t, engine.Review(db, last.ID, "false_positive", 1, time.Now()))
 	c, info = request("released", "session", `{"input":"Hello"}`)
-	require.Nil(t, service.CheckRequestProtection(c, info))
-	for _, path := range []string{"overview", "records?view=sessions", "records?view=users", "records?view=upstream"} {
+	require.Nil(t, service.CheckRelayPolicies(c, info))
+	for _, path := range []string{"overview", "records?view=sessions", "records?view=users", "records?view=upstream", "records", "detail"} {
 		w := httptest.NewRecorder()
 		c, _ = gin.CreateTestContext(w)
 		c.Request = httptest.NewRequest("GET", "/"+path, nil)
 		if path == "overview" {
 			overview(c)
+		} else if path == "detail" {
+			c.Params = gin.Params{{Key: "id", Value: fmt.Sprint(last.ID)}}
+			detail(c)
 		} else {
 			records(c)
 		}
 		assert.Contains(t, w.Body.String(), `"success":true`)
+		assert.NotContains(t, w.Body.String(), "old_decision")
+		assert.NotContains(t, w.Body.String(), "old_only")
+		assert.NotContains(t, w.Body.String(), "new_only")
 	}
 	t.Run("client retries and key escalation", func(t *testing.T) {
 		// Five different sessions, one of them retried by the client.
@@ -240,8 +244,8 @@ func TestModerationLifecycle(t *testing.T) {
 			c, info := request(common.NewRequestId(), session, `{"input":"Hello"}`)
 			info.TokenId = 70
 			c.Request.Header.Set("Idempotency-Key", "retry-"+session)
-			require.Nil(t, service.CheckRequestProtection(c, info))
-			service.ObserveRequestProtectionSafety(c, info, `{"type":"error","code":502,"message":"This content was flagged for possible biological risk."}`)
+			require.Nil(t, service.CheckRelayPolicies(c, info))
+			service.ObserveRelaySafety(c, info, `{"type":"error","code":502,"message":"This content was flagged for possible biological risk."}`)
 		}
 		var rows []engine.Event
 		require.NoError(t, db.Where("token_id = ?", 70).Order("id").Find(&rows).Error)
@@ -250,16 +254,16 @@ func TestModerationLifecycle(t *testing.T) {
 		assert.Equal(t, "bio", rows[0].Category)
 		c, info := request("sixth", "f", `{"input":"Hello"}`)
 		info.TokenId = 70
-		require.Nil(t, service.CheckRequestProtection(c, info))
-		service.ObserveRequestProtectionSafety(c, info, refusal)
+		require.Nil(t, service.CheckRelayPolicies(c, info))
+		service.ObserveRelaySafety(c, info, refusal)
 		var trigger engine.Event
 		require.NoError(t, db.Where("request_id = ?", "sixth").First(&trigger).Error)
 		assert.Equal(t, "token", trigger.Scope)
 		other, next := request("after", "g", `{"input":"Hello"}`)
 		next.TokenId = 70
-		require.NotNil(t, service.CheckRequestProtection(other, next))
+		require.NotNil(t, service.CheckRelayPolicies(other, next))
 		require.NoError(t, engine.Review(db, trigger.ID, "release", 1, time.Now()))
-		require.Nil(t, service.CheckRequestProtection(other, next))
+		require.Nil(t, service.CheckRelayPolicies(other, next))
 		late := engine.Job{Settings: s, Started: trigger.Started, Event: engine.Event{Kind: "upstream", Session: trigger.Session, UserID: 42, TokenID: 70, Reliable: true, Fingerprint: "inflight"}}
 		e, err := late.Record(db, engine.Assessment{Verdict: "content_filter"}, time.Now().Unix())
 		require.NoError(t, err)
@@ -310,6 +314,15 @@ func TestModerationLifecycle(t *testing.T) {
 		base := reviewer.URL
 		require.NoError(t, db.Create(&model.Channel{Id: 900, Name: "reviewer", Key: "test-key", Type: 1, Models: "review,broken,limited,deferred", Status: common.ChannelStatusEnabled, BaseURL: &base}).Error)
 		require.NoError(t, db.Create(&model.Channel{Id: 901, Name: "messages", Key: "test-key", Type: 14, Models: "review", Status: common.ChannelStatusEnabled, BaseURL: &base}).Error)
+		require.NoError(t, db.Create(&model.Channel{Id: 902, Name: "disabled", Type: 1, Key: "test-key", Status: common.ChannelStatusManuallyDisabled}).Error)
+		w := httptest.NewRecorder()
+		admin, _ := gin.CreateTestContext(w)
+		admin.Request = httptest.NewRequest(http.MethodGet, "/channels", nil)
+		channels(admin)
+		var choices struct{ Data []map[string]any }
+		require.NoError(t, common.Unmarshal(w.Body.Bytes(), &choices))
+		require.Len(t, choices.Data, 2)
+		assert.Equal(t, map[string]any{"id": float64(900), "type": float64(1), "name": "reviewer", "models": "review,broken,limited,deferred"}, choices.Data[0])
 		s.External = true
 		s.Channel = 900
 		s.Model = "deferred"
@@ -319,21 +332,21 @@ func TestModerationLifecycle(t *testing.T) {
 		require.NoError(t, err)
 		// Hold back the verdict until the request has already passed the gate.
 		pending, first := request("async", "async", `{"input":"test marker"}`)
-		require.Nil(t, service.CheckRequestProtection(pending, first))
+		require.Nil(t, service.CheckRelayPolicies(pending, first))
 		select {
 		case <-started:
 		case <-time.After(5 * time.Second):
 			t.Fatal("review worker did not reach the local reviewer")
 		}
 		require.Equal(t, 1, service.ModerationStats()["running"])
-		require.Nil(t, service.CheckRequestProtection(pending, first))
+		require.Nil(t, service.CheckRelayPolicies(pending, first))
 		finishReview()
 		require.Eventually(t, func() bool {
 			return service.ModerationStats()["running"] == 0
 		}, 5*time.Second, 10*time.Millisecond)
-		require.Nil(t, service.CheckRequestProtection(pending, first))
+		require.Nil(t, service.CheckRelayPolicies(pending, first))
 		later, next := request("async-next", "async", `{"input":"Hello"}`)
-		require.NotNil(t, service.CheckRequestProtection(later, next))
+		require.NotNil(t, service.CheckRelayPolicies(later, next))
 
 		s.Model = "review"
 		s.First = 100
@@ -346,7 +359,7 @@ func TestModerationLifecycle(t *testing.T) {
 			deny    bool
 		}{{"", false}, {"valid", true}} {
 			c, info := request("semantic-"+tc.session, tc.session, `{"input":"test marker"}`)
-			denied := service.CheckRequestProtection(c, info)
+			denied := service.CheckRelayPolicies(c, info)
 			if tc.deny {
 				require.NotNil(t, denied)
 				assert.Equal(t, "session_moderation_restricted", string(denied.GetErrorCode()))
@@ -361,13 +374,13 @@ func TestModerationLifecycle(t *testing.T) {
 		s, err = engine.Save(db, s, 1)
 		require.NoError(t, err)
 		c, info := request("single", "", `{"input":"test marker"}`)
-		denied := service.CheckRequestProtection(c, info)
+		denied := service.CheckRelayPolicies(c, info)
 		require.NotNil(t, denied)
 		assert.Equal(t, "session_moderation_blocked", string(denied.GetErrorCode()))
 		assert.Empty(t, c.Writer.Header().Get("Retry-After"))
 		c, info = request("after-single", "", `{"input":"Hello"}`)
-		require.Nil(t, service.CheckRequestProtection(c, info))
-		j := engine.Job{Settings: s, Event: engine.Event{ChannelID: 900}, Sample: engine.Sample{Segments: []policy.Segment{{Source: "current", Text: "hello"}}}}
+		require.Nil(t, service.CheckRelayPolicies(c, info))
+		j := engine.Job{Settings: s, Event: engine.Event{ChannelID: 900}, Sample: engine.Sample{Segments: []requestcontent.Segment{{Source: "current", Text: "hello"}}}}
 		assert.Equal(t, "reviewer_not_independent", service.RunModerationReview(context.Background(), &j).Verdict)
 		j.Event.ChannelID = 901
 		assert.Equal(t, "reviewer_not_independent", service.RunModerationReview(context.Background(), &j).Verdict)
@@ -426,16 +439,19 @@ func TestModerationLifecycle(t *testing.T) {
 	require.NoError(t, err)
 	_, err = j.Record(db, engine.Assessment{Verdict: "allow"}, now.Unix())
 	require.ErrorIs(t, err, engine.ErrConflict)
-	legacy := policy.Defaults()
-	legacy.Enabled, legacy.Mode = true, "enforce"
-	data, err := common.Marshal(legacy)
-	require.NoError(t, err)
-	require.NoError(t, db.Create(&model.Option{Key: policy.SettingsKey, Value: string(data)}).Error)
-	require.NoError(t, db.Create(&policy.Subject{ID: "user:42", UserID: 42, Until: policy.ManualHoldUntil}).Error)
-	c, info = request("rollback", "valid", `{"input":"Hello"}`)
-	denied := service.CheckRequestProtection(c, info)
-	require.NotNil(t, denied)
-	assert.Equal(t, "request_protection_restricted", string(denied.GetErrorCode()))
+	c, info = request("disabled", "session", "{}")
+	require.Nil(t, service.CheckRelayPolicies(c, info))
+	service.ObserveRelaySafety(c, info, refusal)
+	var disabledEvents int64
+	require.NoError(t, db.Model(&engine.Event{}).Where("request_id = ?", "disabled").Count(&disabledEvents).Error)
+	assert.Zero(t, disabledEvents)
+	info.IsStream = true
+	info.StartTime, info.FirstResponseTime = now, now.Add(time.Second)
+	info.StreamStatus = relaycommon.NewStreamStatus()
+	info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonDone, nil)
+	before = service.ModerationTimings()
+	service.ObserveModerationTiming(c, info)
+	assert.Equal(t, before, service.ModerationTimings())
 	require.NoError(t, Maintain(db, now.Unix()+32*86400))
 	var n int64
 	require.NoError(t, db.Model(&engine.Event{}).Count(&n).Error)

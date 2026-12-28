@@ -25,10 +25,30 @@ export function useLabels() {
   const { t, i18n } = useTranslation()
   const number = (v: number) => formatNumber(v, toIntlLocale(i18n.language))
   const labels: Record<string, string> = {
-    off: t('Legacy protection'),
-    shadow: t('Shadow comparison'),
-    enforce: t('Session enforcement'),
+    off: t('Off'),
+    shadow: t('Observe only'),
+    enforce: t('Enforce rules'),
     observe: t('Observe'),
+    allow: t('Allow'),
+    duplicate: t('Duplicate'),
+    current: t('Current input'),
+    system: t('System instructions'),
+    upstream: t('Upstream safety code'),
+    confirmed: t('Confirmed violation'),
+    false_positive: t('False positive'),
+    release: t('Restriction released'),
+    reviewer_unavailable: t('Review service unavailable'),
+    reviewer_not_independent: t(
+      'Review channel must use a separate provider host'
+    ),
+    invalid_review: t('Review response is incomplete or invalid'),
+    body_limit: t('Request body exceeds inspection limit'),
+    text_limit: t('Text exceeds inspection limit'),
+    binary_media: t('Media is not inspected'),
+    binary_or_unknown_content: t('Media or unknown content'),
+    unsupported_payload: t('Unsupported request structure'),
+    nested_content_limit: t('Content nesting exceeds inspection limit'),
+    realtime_uninspected: t('Realtime frames are not inspected'),
     record: t('Record only'),
     block: t('Block'),
     block_after: t('Block after threshold'),

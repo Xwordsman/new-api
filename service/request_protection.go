@@ -3,9 +3,6 @@ package service
 import (
 	"context"
 	"errors"
-	"io"
-	"mime"
-	"mime/multipart"
 	"net/http"
 	"slices"
 	"strconv"
@@ -19,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/extensions/requestprotection/policy"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/requestcontent"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
@@ -48,9 +46,6 @@ func AuditRequestProtection(c *gin.Context) {
 	}
 	startedAt := time.Now().Unix()
 	defer func() {
-		if moderationEnforcing(c) {
-			return
-		}
 		userID, requestID := common.GetContextKeyInt(c, constant.ContextKeyUserId), c.GetString(common.RequestIdKey)
 		if userID <= 0 || requestID == "" || c.GetInt64("request-protection-event:"+requestID) > 0 || c.GetBool("request-protection-upstream-safety") || time.Now().Unix()-startedAt >= policy.RoutineRetentionSeconds {
 			return
@@ -95,7 +90,7 @@ func AuditRequestProtection(c *gin.Context) {
 			}
 			if value, _ := c.Get(common.KeyBodyStorage); value != nil {
 				if storage, ok := value.(common.BodyStorage); ok {
-					_ = extractRequestProtectionInput(c, s, storage, &in)
+					_ = requestcontent.Read(c.GetHeader("Content-Type"), storage, s.MaxBodyBytes, s.MaxTextBytes, &in)
 				}
 			}
 		}
@@ -123,9 +118,9 @@ func AuditRequestProtection(c *gin.Context) {
 	c.Next()
 }
 
-// checkLegacyProtection never changes billing or credential state. The marker
+// CheckRequestProtection never changes billing or credential state. The marker
 // is bound to the logical request/model/group, not a connection or retry index.
-func checkLegacyProtection(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
+func CheckRequestProtection(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
 	if !requestProtectionInstalled.Load() || model.DB == nil || info.UserId <= 0 || info.IsChannelTest {
 		return nil
 	}
@@ -208,7 +203,7 @@ func checkLegacyProtection(c *gin.Context, info *relaycommon.RelayInfo) *types.N
 		if e != nil {
 			return requestProtectionUnavailable(c, s.FailClosed, e)
 		}
-		if e = extractRequestProtectionInput(c, s, storage, &in); e != nil {
+		if e = requestcontent.Read(c.GetHeader("Content-Type"), storage, s.MaxBodyBytes, s.MaxTextBytes, &in); e != nil {
 			return requestProtectionUnavailable(c, s.FailClosed, e)
 		}
 	}
@@ -262,68 +257,6 @@ func checkLegacyProtection(c *gin.Context, info *relaycommon.RelayInfo) *types.N
 	return nil
 }
 
-func extractRequestProtectionInput(c *gin.Context, s policy.Settings, storage common.BodyStorage, in *policy.Input) error {
-	if storage.Size() > int64(s.MaxBodyBytes) {
-		in.Uninspected = "body_limit"
-	} else {
-		media, params, _ := mime.ParseMediaType(c.Request.Header.Get("Content-Type"))
-		if media == "multipart/form-data" {
-			reader, e := storage.NewReader()
-			if e != nil {
-				return e
-			}
-			defer reader.Close()
-			parts := multipart.NewReader(reader, params["boundary"])
-			remaining := int64(s.MaxTextBytes)
-			for {
-				part, e := parts.NextPart()
-				if e == io.EOF {
-					break
-				}
-				if e != nil {
-					in.Uninspected = "unsupported_payload"
-					break
-				}
-				if part.FileName() != "" {
-					if in.Uninspected == "" {
-						in.Uninspected = "binary_media"
-					}
-					part.Close()
-					continue
-				}
-				var source string
-				switch part.FormName() {
-				case "prompt", "negative_prompt", "input", "text":
-					source = "current"
-				case "instructions", "system", "systemInstruction", "system_instruction":
-					source = "system"
-				default:
-					part.Close()
-					continue
-				}
-				text, e := io.ReadAll(io.LimitReader(part, remaining+1))
-				part.Close()
-				if e != nil {
-					return e
-				}
-				if int64(len(text)) > remaining {
-					in.Uninspected = "text_limit"
-					break
-				}
-				remaining -= int64(len(text))
-				in.Segments = append(in.Segments, policy.Segment{Source: source, Text: string(text)})
-			}
-		} else {
-			body, e := storage.Bytes()
-			if e != nil {
-				return e
-			}
-			in.Segments, in.Uninspected = policy.Extract(body, in.Protocol)
-		}
-	}
-	return nil
-}
-
 func requestProtectionUnavailable(c *gin.Context, failClosed bool, err error) *types.NewAPIError {
 	c.Set("request-protection-audit-finding", "check_failed")
 	common.SysError("request protection check failed: " + err.Error())
@@ -356,7 +289,7 @@ func MarkRequestProtectionForwarded(c *gin.Context, info *relaycommon.RelayInfo)
 // Structured upstream codes may trigger a protective manual hold. Refusal
 // prose, generic statuses and client-supplied safety fields are not evidence.
 func RecordRequestProtectionSafety(c *gin.Context, info *relaycommon.RelayInfo, code string) {
-	if moderationEnforcing(c) || !requestProtectionInstalled.Load() || model.DB == nil || info == nil || info.UserId <= 0 || info.IsChannelTest {
+	if !requestProtectionInstalled.Load() || model.DB == nil || info == nil || info.UserId <= 0 || info.IsChannelTest {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 5*time.Second)
@@ -402,38 +335,26 @@ func RecordRequestProtectionSafety(c *gin.Context, info *relaycommon.RelayInfo, 
 	}
 }
 
-func requestProtectionErrorCode(err *types.NewAPIError) string {
-	if err == nil || RelayErrorSource(err) != "upstream" {
+func requestProtectionErrorCode(c *gin.Context, codes []string) string {
+	if len(codes) == 0 || !requestProtectionInstalled.Load() || model.DB == nil {
 		return ""
 	}
-	codes := []string{string(err.GetErrorCode())}
-	switch upstream := err.RelayError.(type) {
-	case types.OpenAIError:
-		code, _ := upstream.Code.(string)
-		codes = append(codes, code, upstream.Type)
-	case types.ClaudeError:
-		codes = append(codes, upstream.Type)
-	}
-	s := policy.Defaults()
-	if requestProtectionInstalled.Load() && model.DB != nil {
-		if saved, e := policy.GetSettings(model.DB); e == nil {
-			s = saved
+	value, _ := c.Get("request-protection-settings")
+	s, ok := value.(policy.Settings)
+	if !ok {
+		var err error
+		s, err = policy.GetSettings(model.DB)
+		if err != nil {
+			return ""
 		}
+	}
+	if !s.Enabled {
+		return ""
 	}
 	return policy.SafetyCode(s, codes...)
 }
 
 func ObserveRequestProtectionSafety(c *gin.Context, info *relaycommon.RelayInfo, data string) {
-	// The fast path avoids decoding every normal streaming token.
-	if !strings.Contains(data, `"error"`) && !strings.Contains(data, `"finish_reason"`) {
-		return
-	}
-	if _, ok := moderationJob(c); ok {
-		ObserveSessionModerationSafety(c, info, data)
-		if moderationEnforcing(c) {
-			return
-		}
-	}
 	if !requestProtectionInstalled.Load() {
 		return
 	}

@@ -19,9 +19,8 @@ For commercial licensing, please contact support@quantumnous.com
 import { z } from 'zod'
 
 import { api } from '@/lib/api'
+import { splitNonEmptyLines as lines } from '@/lib/content-format'
 import { requireServerSuccess } from '@/lib/server-error-message'
-
-import { lines } from '../request-protection/lib/schema'
 
 const integer = (max: number) => z.number().int().min(1).max(max)
 export const schema = z
@@ -112,6 +111,12 @@ export function toSettings(s: ModerationForm): Settings {
     exempt: lines(s.exempt).map(Number),
   }
 }
+export type ReviewChannel = {
+  id: number
+  name: string
+  type: number
+  models: string
+}
 export type Assessment = {
   verdict: string
   source: string
@@ -136,7 +141,6 @@ export type Row = Assessment & {
   action: string
   scope: string
   review: string
-  old_decision: string
   duplicates: number
   retry: number
   excerpt?: string
@@ -171,8 +175,6 @@ export type Day = {
   tokens: number
   reviewed: number
   false_positives: number
-  old_only: number
-  new_only: number
 }
 export type Overview = {
   days: Day[]

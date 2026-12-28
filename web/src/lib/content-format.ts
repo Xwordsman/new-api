@@ -30,3 +30,10 @@ export function isLikelyHtml(value: string): boolean {
     value
   )
 }
+
+export function splitNonEmptyLines(text: string): string[] {
+  return text
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+}

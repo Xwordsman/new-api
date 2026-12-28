@@ -1,33 +1,13 @@
 package policy
 
 import (
-	"regexp"
 	"strings"
+
+	"github.com/QuantumNous/new-api/pkg/requestcontent"
 )
 
-var credentialPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`(?i)\b(?:sk|sess|ghp|gho|ghu|ghs|github_pat)[-_][a-z0-9_-]{12,}`),
-	regexp.MustCompile(`(?i)\b(?:Bearer|Basic)\s+[a-z0-9_./+=:-]+`),
-	regexp.MustCompile(`(?i)((?:api[_-]?key|access[_-]?token|refresh[_-]?token|password|passwd|secret|authorization|cookie|密码|密钥)["']?\s*[:=]\s*["']?)[^\s,"';&}]+`),
-	regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)`),
-	regexp.MustCompile(`\beyJ[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+`),
-	regexp.MustCompile(`(https?://)[^\s/@]+:[^\s/@]+@`),
-}
-
-// Redact masks recognizable credentials in request text and matched evidence.
-// Headers and the original transport body are never copied to the event.
 func Redact(text string) string {
-	for index, pattern := range credentialPatterns {
-		replacement := "[REDACTED]"
-		if index == 2 {
-			replacement = "${1}[REDACTED]"
-		}
-		if index == 5 {
-			replacement = "${1}[REDACTED]@"
-		}
-		text = pattern.ReplaceAllString(text, replacement)
-	}
-	return text
+	return requestcontent.Redact(text)
 }
 
 // RequestEvidence stores protocol-extracted text with source labels, bounded to

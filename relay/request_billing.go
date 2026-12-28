@@ -21,7 +21,7 @@ import (
 // provide the current request body through BodyStorage or BillingRequestInput;
 // channel retries retain the resulting billing session and pricing snapshot.
 func PrepareRequestBilling(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
-	if apiErr := service.CheckRequestProtection(c, info); apiErr != nil {
+	if apiErr := service.CheckRelayPolicies(c, info); apiErr != nil {
 		return apiErr
 	}
 	meta := &types.TokenCountMeta{TokenType: types.TokenTypeTokenizer}

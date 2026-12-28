@@ -248,16 +248,7 @@ func eventDetails(c *gin.Context) {
 }
 
 func channels(c *gin.Context) {
-	// Only safe display fields leave the server; channel credentials remain in
-	// the existing operator-managed channel record.
-	type choice struct {
-		ID     int    `json:"id"`
-		Name   string `json:"name"`
-		Type   int    `json:"type"`
-		Models string `json:"models"`
-	}
-	rows := []choice{}
-	err := model.DB.WithContext(c.Request.Context()).Model(&model.Channel{}).Select("id", "name", "type", "models").Where("status = ?", common.ChannelStatusEnabled).Order("id ASC").Find(&rows).Error
+	rows, err := service.ReviewChannelChoices(c.Request.Context())
 	respond(c, rows, err)
 }
 

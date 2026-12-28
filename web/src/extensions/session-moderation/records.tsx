@@ -261,11 +261,6 @@ export function Records({
               cell: (r) => <Value code={r.mode} />,
             },
             {
-              id: 'old',
-              header: t('Legacy protection'),
-              cell: (r) => <Value code={r.old_decision} />,
-            },
-            {
               id: 'action',
               header: t('Action'),
               cell: (r) => (
