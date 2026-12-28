@@ -23,6 +23,7 @@ import { useTranslation } from 'react-i18next'
 
 import { SectionPageLayout } from '@/components/layout'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { ModerationPanel } from '@/extensions/session-moderation/settings-page'
 import { getUserProfile } from '@/features/profile/api'
 import {
   ADMIN_PERMISSION_RESOURCES,
@@ -38,7 +39,7 @@ export function AuditLogs() {
   const { t } = useTranslation()
   const user = useAuthStore((state) => state.auth.user)
   const queryClient = useQueryClient()
-  const [scope, setScope] = useState<'all' | 'self'>('all')
+  const [scope, setScope] = useState<'all' | 'self' | 'moderation'>('all')
   const [accessRevoked, setAccessRevoked] = useState(false)
   const canReadAll =
     !!user &&
@@ -48,7 +49,19 @@ export function AuditLogs() {
       ADMIN_PERMISSION_RESOURCES.AUDIT,
       ADMIN_PERMISSION_ACTIONS.READ
     )
-  const effectiveScope = canReadAll && !accessRevoked ? scope : 'self'
+  const canModerate =
+    !!user &&
+    user.role >= ROLE.ADMIN &&
+    hasPermission(user, 'session_moderation', 'view')
+  const canRelease = hasPermission(user, 'session_moderation', 'unblock')
+  const canReadExcerpts = hasPermission(
+    user,
+    'session_moderation',
+    'view_excerpts'
+  )
+  const effectiveScope =
+    canReadAll && !accessRevoked && scope === 'all' ? 'all' : 'self'
+  const moderationOpen = canModerate && scope === 'moderation'
   const userId = user?.id
   const handleAccessDenied = useCallback(async () => {
     setAccessRevoked(true)
@@ -98,35 +111,58 @@ export function AuditLogs() {
         {t('Audit Logs')}
       </SectionPageLayout.Title>
       <SectionPageLayout.Actions>
-        {canReadAll && !accessRevoked && (
+        {((canReadAll && !accessRevoked) || canModerate) && (
           <Tabs
-            value={scope}
-            onValueChange={(value) =>
-              setScope(value === 'all' ? 'all' : 'self')
-            }
+            value={moderationOpen ? 'moderation' : effectiveScope}
+            onValueChange={(value) => {
+              if (
+                value === 'moderation' ||
+                value === 'all' ||
+                value === 'self'
+              ) {
+                setScope(value)
+              }
+            }}
           >
             <TabsList aria-label={t('View scope')}>
-              <TabsTrigger value='all'>{t('All')}</TabsTrigger>
+              {canReadAll && !accessRevoked && (
+                <TabsTrigger value='all'>{t('All')}</TabsTrigger>
+              )}
+              {canModerate && (
+                <TabsTrigger value='moderation'>
+                  {t('Session moderation')}
+                </TabsTrigger>
+              )}
               <TabsTrigger value='self'>{t('Only Mine')}</TabsTrigger>
             </TabsList>
           </Tabs>
         )}
       </SectionPageLayout.Actions>
       <SectionPageLayout.Content>
-        <div className='flex h-full min-h-0 flex-col gap-3'>
-          {accessRevoked && (
-            <p role='status' className='text-muted-foreground shrink-0 text-xs'>
-              {t('Audit access changed. Showing only your records.')}
-            </p>
-          )}
-          <div className='min-h-0 flex-1'>
-            <AuditLogViewer
-              key={`${userId}:${effectiveScope}`}
-              scope={effectiveScope}
-              onAccessDenied={handleAccessDenied}
-            />
+        {moderationOpen ? (
+          <ModerationPanel
+            canRelease={canRelease}
+            accessKey={`${String(userId)}-${String(canReadExcerpts)}`}
+          />
+        ) : (
+          <div className='flex h-full min-h-0 flex-col gap-3'>
+            {accessRevoked && (
+              <p
+                role='status'
+                className='text-muted-foreground shrink-0 text-xs'
+              >
+                {t('Audit access changed. Showing only your records.')}
+              </p>
+            )}
+            <div className='min-h-0 flex-1'>
+              <AuditLogViewer
+                key={`${userId}:${effectiveScope}`}
+                scope={effectiveScope}
+                onAccessDenied={handleAccessDenied}
+              />
+            </div>
           </div>
-        </div>
+        )}
       </SectionPageLayout.Content>
     </SectionPageLayout>
   )

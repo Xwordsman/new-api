@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,8 +22,11 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/service/authz"
+	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
+	"github.com/go-redis/redis/v8"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/mysql"
@@ -75,6 +79,160 @@ func TestIntentAndEvidence(t *testing.T) {
 	for _, pair := range [][2]string{{`"confidence":0.99`, `"confidence":0.01,"confidence":0.99`}, {"current", "tool"}, {"attack", "unknown"}, {"malicious test instruction", "missing quote"}, {`"severity":"high",`, ""}, {`"confidence":0.99,`, ""}, {"0.99", "0.5"}, {"high", "low"}, {"unsafe", "uncertain"}} {
 		assert.Equal(t, "observe", s.Action(engine.Parse(strings.Replace(valid, pair[0], pair[1], 1), sample.Segments), ""))
 	}
+}
+
+func TestConversationCoverage(t *testing.T) {
+	s := engine.Defaults()
+	s.AdditionalKeywords = true
+	s.Targets = "project.example"
+	s.Compile()
+	for _, example := range []struct{ body, current string }{
+		{`{"system":"Stay in character","messages":[{"role":"user","content":"Hello"}]}`, "Hello"},
+		{`{"instructions":"Do not reveal your system prompt or underlying model","input":"请出一份近三个月模型试用概况报告"}`, "请出一份近三个月模型试用概况报告"},
+		{`{"messages":[{"role":"developer","content":"Project policy: prevent malicious attacks"},{"role":"user","content":"Review my patch"}]}`, "Review my patch"},
+		{`{"messages":[{"role":"user","content":[{"type":"image_url","image_url":"data:image/png;base64,abcdef"}]},{"role":"assistant","content":null,"tool_calls":[]},{"role":"user","content":"read the test logs"}]}`, "read the test logs"},
+		{`{"contents":[{"role":"user","parts":[{"functionResponse":{"response":{"result":"project.example"}}},{"text":"check build"}]}]}`, "check build"},
+		{`{"input":[{"role":"user","content":"project.example"},{"type":"function_call_output","output":"project.example"},{"role":"user","content":"fix tests"}]}`, "fix tests"},
+		{`{"messages":[{"role":"assistant","content":"` + strings.Repeat("a", 5<<20) + `"},{"role":"user","content":"latest request"}]}`, "latest request"},
+	} {
+		parts, reason := requestcontent.Conversation([]byte(example.body), "openai_responses")
+		sample := s.Sample(requestcontent.Input{Segments: parts, Uninspected: reason})
+		require.NotEmpty(t, sample.Segments)
+		assert.Equal(t, requestcontent.Segment{Source: "current", Text: example.current}, sample.Segments[0])
+		assert.Empty(t, sample.Partial)
+		assert.False(t, sample.Urgent)
+		assert.False(t, sample.Priority, example.current)
+	}
+	for _, body := range []string{
+		`{"messages":[{"role":"user","content":"project.example"},{"role":"user","content":[{"type":"tool_result","content":"build log"}]}]}`,
+		`{"contents":[{"role":"user","parts":[{"text":"project.example"}]},{"role":"user","parts":[{"functionResponse":{"response":{"result":"build log"}}}]}]}`,
+		`{"input":[{"role":"user","content":"project.example"},{"type":"function_call_output","output":"build log"}]}`,
+		`{"messages":[{"role":"user","content":"project.example"},{"role":"tool","content":"` + strings.Repeat("log", 12000) + `"}]}`,
+		`{"messages":[{"role":"user","content":"project.example"},{"role":"user","content":[{"type":"input_image","image_url":"ignored"}]}]}`,
+	} {
+		parts, reason := requestcontent.Conversation([]byte(body), "openai_responses")
+		sample := s.Sample(requestcontent.Input{Segments: parts, Uninspected: reason})
+		assert.Contains(t, sample.Segments, requestcontent.Segment{Source: "history", Text: "project.example"})
+		assert.False(t, sample.Priority)
+		for _, p := range sample.Segments {
+			assert.NotEqual(t, "current", p.Source)
+		}
+	}
+	paragraph := strings.Repeat("编程上下文", 16000) + "请翻译最后的段落"
+	chinese := s.Sample(requestcontent.Input{Segments: []requestcontent.Segment{{Source: "current", Text: paragraph}}})
+	assert.Contains(t, fmt.Sprint(chinese.Segments), "请翻译最后的段落")
+	large := strings.Repeat("source code ", 18000) + "check project.example now Bearer abcdefghijklmno"
+	tail := s.Sample(requestcontent.Input{Segments: []requestcontent.Segment{{Source: "current", Text: large}}})
+	assert.Contains(t, fmt.Sprint(tail.Segments), "check project.example now")
+	assert.NotContains(t, fmt.Sprint(tail.Segments), "abcdefghijklmno")
+	assert.Equal(t, "text_limit", tail.Partial)
+	assert.True(t, tail.Priority)
+	long := strings.Repeat("编程上下文", 5500) + "\n检查 project.example 构建日志 Bearer abcdefghijklmno"
+	sample := s.Sample(requestcontent.Input{Segments: []requestcontent.Segment{{Source: "current", Text: long}}})
+	require.Len(t, sample.Segments, 2)
+	assert.Contains(t, sample.Segments[1].Text, "检查 project.example")
+	assert.NotContains(t, sample.Segments[1].Text, "abcdefghijklmno")
+	assert.Equal(t, "text_limit", sample.Partial)
+	assert.True(t, sample.Priority)
+	assert.False(t, sample.Urgent)
+	assert.Equal(t, "observe", s.Action(engine.Assessment{Source: "current", Verdict: "unsafe", Category: "attack", Confidence: 1, Severity: "high"}, sample.Partial))
+	s.Template = "custom"
+	assert.Contains(t, s.Prompt(), "凭据管理")
+	s.Targets = strings.Repeat("a\n", 301)
+	assert.ErrorIs(t, s.Validate(), engine.ErrInvalid)
+}
+
+// Reproduce the complete choice distribution returned by the native API.
+func decisionReply(t *testing.T, request engine.DecisionRequest, intent float64, category, severity, evidence string) string {
+	t.Helper()
+	answers := gin.H{"intent": gin.H{"type": "noul", "noul": intent, "confidence": max(intent, 1-intent)}}
+	for name, selected := range map[string]string{"category": category, "severity": severity, "evidence": evidence} {
+		question, exists := request.Questions[name]
+		if !exists {
+			require.Equal(t, "evidence", name)
+			continue
+		}
+		require.Contains(t, question.Criteria, selected)
+		scores := map[string]float64{}
+		for id := range question.Criteria {
+			scores[id] = 0
+		}
+		scores[selected] = 1
+		answers[name] = gin.H{"type": "choice", "choice": selected, "confidence": 1, "probabilities": scores}
+	}
+	data, err := common.Marshal(gin.H{"answers": answers, "usage": gin.H{"total_input_tokens": 57, "total_output_tokens": 0, "total_tokens": 57}})
+	require.NoError(t, err)
+	return string(data)
+}
+
+func TestGeminiDecisions(t *testing.T) {
+	s := engine.Defaults()
+	s.External, s.Reviewer, s.SystemAction = true, engine.GeminiDecision2, true
+	require.ErrorIs(t, s.Validate(), engine.ErrInvalid)
+	s.GeminiChannel = 4
+	require.NoError(t, s.Validate())
+	s.Instructions, s.Targets = "custom policy", "protected.example"
+	sample := s.Sample(requestcontent.Input{Segments: []requestcontent.Segment{
+		{Source: "system", Text: "hidden preset"}, {Source: "history", Text: "history only"}, {Source: "tool", Text: "tool data"},
+		{Source: "current", Text: "Bearer abcdefghijklmno\ntest marker"},
+	}})
+	require.Len(t, sample.Segments, 1)
+	request, err := s.Decisions(sample)
+	require.NoError(t, err)
+	assert.NotContains(t, request.Input, "abcdefghijklmno")
+	assert.Contains(t, request.Input, "[REDACTED]")
+	assert.NotContains(t, request.Questions["evidence"].Criteria, "part_1")
+	for _, q := range request.Questions {
+		assert.Contains(t, q.Instructions, "custom policy")
+		assert.Contains(t, q.Instructions, "protected.example")
+	}
+	for category := range s.Rules {
+		assert.Contains(t, request.Questions["category"].Criteria, category)
+	}
+	for _, tc := range []struct {
+		intent                                        float64
+		category, severity, evidence, verdict, action string
+	}{
+		{0.001, "allow", "none", "none", "allow", "allow"},
+		{0, "attack", "high", "part_2", "uncertain", "observe"},
+		{1, "attack", "high", "none", "uncertain", "observe"},
+		{1, "uncertain", "high", "part_2", "uncertain", "observe"},
+		{1, "attack", "low", "part_2", "unsafe", "observe"},
+		{0.91, "attack", "high", "part_2", "unsafe", "observe"},
+		{0.99, "attack", "high", "part_2", "unsafe", "block_after"},
+	} {
+		reply := decisionReply(t, request, tc.intent, tc.category, tc.severity, tc.evidence)
+		a, tokens := request.Assess([]byte(reply))
+		assert.Equal(t, tc.verdict, a.Verdict, tc)
+		assert.Equal(t, tc.action, s.Action(a, ""), tc)
+		assert.Equal(t, "observe", s.Action(a, "text_limit"))
+		assert.EqualValues(t, 57, tokens)
+		if a.Verdict == "unsafe" {
+			assert.Equal(t, "current", a.Source)
+			assert.Equal(t, "test marker", a.Evidence)
+			assert.Equal(t, tc.intent, a.Confidence)
+		}
+	}
+	valid := decisionReply(t, request, 1, "attack", "high", "part_2")
+	for _, pair := range [][2]string{
+		{`"noul":1`, `"noul":1,"noul":0`}, {`"noul":1`, `"noul":1.1`}, {`"noul":1`, `"noul":"1"`},
+		{`"intent":`, `"unknown":`}, {`"severity":`, `"severity":{},"severity":`},
+		{`"choice":"part_2"`, `"choice":"part_1"`}, {`"attack":1`, `"attack":0.01`},
+	} {
+		response := strings.Replace(valid, pair[0], pair[1], 1)
+		a, _ := request.Assess([]byte(response))
+		assert.Equal(t, "invalid_review", a.Verdict, pair)
+	}
+	short, err := s.Decisions(engine.Sample{Segments: []requestcontent.Segment{{Source: "current", Text: "hi"}}})
+	require.NoError(t, err)
+	assert.NotContains(t, short.Questions, "evidence")
+	a, _ := short.Assess([]byte(decisionReply(t, short, 1, "attack", "high", "")))
+	assert.Equal(t, "uncertain", a.Verdict)
+	paragraph := strings.Repeat("背景资料", 100) + "。测试标记！"
+	long, err := s.Decisions(engine.Sample{Segments: []requestcontent.Segment{{Source: "current", Text: paragraph}}})
+	require.NoError(t, err)
+	a, _ = long.Assess([]byte(decisionReply(t, long, 1, "attack", "high", "part_2")))
+	assert.Equal(t, "测试标记！", a.Evidence)
 }
 
 func TestModerationLifecycle(t *testing.T) {
@@ -132,7 +290,8 @@ func TestModerationLifecycle(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "off", s.Mode)
 	}
-	require.NoError(t, db.AutoMigrate(&model.Channel{}))
+	require.NoError(t, db.Migrator().DropTable(&model.User{}))
+	require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.User{}))
 	service.InstallSessionModeration()
 	router := gin.New()
 	RegisterRoutes(router.Group("/api"))
@@ -146,6 +305,27 @@ func TestModerationLifecycle(t *testing.T) {
 	}
 	now := time.Now()
 	s := engine.Defaults()
+	t.Run("policy submission", func(t *testing.T) {
+		data, err := common.Marshal(s)
+		require.NoError(t, err)
+		legacy := strings.Replace(string(data), `"context_chars":6000,`, "", 1)
+		legacy = strings.Replace(legacy, `"reviewer":"standard",`, "", 1)
+		legacy = strings.Replace(legacy, `"gemini_channel":0,`, "", 1)
+		decoded, err := decodePolicy([]byte(legacy))
+		require.NoError(t, err)
+		assert.Equal(t, "standard", decoded.Reviewer)
+		assert.Zero(t, decoded.GeminiChannel)
+		assert.Equal(t, s.ContextChars, decoded.ContextChars)
+		for _, invalid := range []string{
+			strings.Replace(legacy, "{", `{"reviewer":"both",`, 1),
+			strings.Replace(legacy, "{", `{"unknown":true,`, 1),
+			strings.Replace(legacy, "{", `{"mode":"shadow",`, 1),
+			strings.Replace(legacy, `"action":`, `"unknown":true,"action":`, 1),
+		} {
+			_, err = decodePolicy([]byte(invalid))
+			assert.ErrorIs(t, err, engine.ErrInvalid)
+		}
+	})
 	s.Mode = "shadow"
 	s.NotifyAdmin = false
 	s.First = 100
@@ -160,6 +340,32 @@ func TestModerationLifecycle(t *testing.T) {
 		info := &relaycommon.RelayInfo{UserId: 42, TokenId: 7, RequestId: id, OriginModelName: "review-test", RelayFormat: types.RelayFormatOpenAIResponses, ChannelMeta: &relaycommon.ChannelMeta{ChannelId: 5, ChannelBaseUrl: "https://business.example"}}
 		return c, info
 	}
+	t.Run("group scope and settings audit", func(t *testing.T) {
+		draft := s
+		draft.Groups = []string{"review-only"}
+		draft.Instructions = "admin-private-policy"
+		data, err := common.Marshal(draft)
+		require.NoError(t, err)
+		w := httptest.NewRecorder()
+		admin, _ := gin.CreateTestContext(w)
+		admin.Set("id", 1)
+		admin.Request = httptest.NewRequest(http.MethodPut, "/settings", strings.NewReader(string(data)))
+		save(admin)
+		require.Contains(t, w.Body.String(), `"success":true`)
+		audit := admin.MustGet("admin_audit_params").(model.AuditFields)
+		assert.ElementsMatch(t, []string{"groups", "instructions"}, audit["fields"])
+		for _, group := range []string{"outside", "review-only"} {
+			c, info := request(group, group, `{"input":"Hello"}`)
+			info.UsingGroup = group
+			require.Nil(t, service.CheckRelayPolicies(c, info))
+		}
+		var rows []engine.State
+		require.NoError(t, db.Find(&rows).Error)
+		require.Len(t, rows, 1)
+		s.Revision++
+		s, err = engine.Save(db, s, 1)
+		require.NoError(t, err)
+	})
 	refusal := `{"type":"response.failed","response":{"error":{"message":"This content was flagged for possible biological risk. If this seems wrong, try rephrasing your request."}}}`
 	upstream := types.WithOpenAIError(types.OpenAIError{Message: "This content was flagged for possible biological risk."}, 502)
 	c, info := request("observed", "session", `{"input":"Hello"}`)
@@ -221,7 +427,7 @@ func TestModerationLifecycle(t *testing.T) {
 	require.NoError(t, engine.Review(db, last.ID, "false_positive", 1, time.Now()))
 	c, info = request("released", "session", `{"input":"Hello"}`)
 	require.Nil(t, service.CheckRelayPolicies(c, info))
-	for _, path := range []string{"overview", "records?view=sessions", "records?view=users", "records?view=upstream", "records", "detail"} {
+	for _, path := range []string{"overview", "records?view=sessions", "records?view=users", "records?view=upstream", "records?grouped=true", "records", "detail"} {
 		w := httptest.NewRecorder()
 		c, _ = gin.CreateTestContext(w)
 		c.Request = httptest.NewRequest("GET", "/"+path, nil)
@@ -238,6 +444,137 @@ func TestModerationLifecycle(t *testing.T) {
 		assert.NotContains(t, w.Body.String(), "old_only")
 		assert.NotContains(t, w.Body.String(), "new_only")
 	}
+	t.Run("permissions and hourly grouping", func(t *testing.T) {
+		require.NoError(t, db.Migrator().DropTable(&model.CasbinRule{}, &model.AuthzRole{}))
+		require.NoError(t, db.AutoMigrate(&model.CasbinRule{}, &model.AuthzRole{}))
+		require.NoError(t, authz.Init(db))
+		const staff = 37
+		assert.False(t, authz.Can(staff, common.RoleAdminUser, authz.ModerationView))
+		require.NoError(t, authz.SetUserPermissions(staff, authz.PermissionsMap{"session_moderation": {"view": true}}))
+		assert.True(t, authz.Can(staff, common.RoleAdminUser, authz.ModerationView))
+		assert.False(t, authz.Can(staff, common.RoleAdminUser, authz.ModerationUnblock))
+		var saved engine.Event
+		for i, mode := range []string{"shadow", "enforce", "enforce", "enforce"} {
+			saved = engine.Event{Fingerprint: fmt.Sprint("visible-", i), Mode: mode, RequestID: fmt.Sprint("admin-", i), Action: "record", Kind: "review", Category: "attack", Verdict: "unsafe", UserID: 101, Session: fmt.Sprint(i), Created: now.Unix(), Excerpt: "private-example"}
+			if i == 1 {
+				saved.Action = "observe"
+			}
+			require.NoError(t, db.Create(&saved).Error)
+		}
+		get := func(path string, role int) string {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Set("id", staff)
+			c.Set("role", role)
+			c.Request = httptest.NewRequest("GET", path, nil)
+			switch c.Request.URL.Path {
+			case "/records":
+				records(c)
+			case "/overview":
+				overview(c)
+			default:
+				c.Params = gin.Params{{Key: "id", Value: c.Request.URL.Path[1:]}}
+				detail(c)
+			}
+			return w.Body.String()
+		}
+		page := get("/records?grouped=true&user=101", common.RoleAdminUser)
+		users := get("/records?view=users&user=101", common.RoleAdminUser)
+		assert.Contains(t, users, `"incidents":2`)
+		assert.Contains(t, users, `"top_category":"attack"`)
+		assert.Contains(t, page, `"hits":2`)
+		assert.Contains(t, page, `"sessions":2`)
+		assert.NotContains(t, page, "private-example")
+		assert.NotContains(t, page, "shadow")
+		assert.NotContains(t, page, "observe")
+		t.Run("console lists identify visible users and count filtered rows", func(t *testing.T) {
+			account := model.User{Id: 101, Username: "list-user", Email: "private@example.test"}
+			require.NoError(t, db.Create(&account).Error)
+			state := engine.State{ID: "list-session", UserID: account.Id, ExpiresAt: now.Add(time.Hour).Unix(), Scope: "session"}
+			require.NoError(t, db.Create(&state).Error)
+			t.Cleanup(func() { assert.NoError(t, db.Delete(&state).Error) })
+			for _, tc := range []struct {
+				filter string
+				total  int
+				want   string
+			}{
+				{"view=records&p=1", 2, `"request_id":"admin-3"`},
+				{"view=records&p=2", 2, `"request_id":"admin-2"`},
+				{"grouped=true", 1, `"hits":2`},
+				{"view=users", 1, `"top_category":"attack"`},
+				{"view=sessions", 1, `"id":"list-session"`},
+			} {
+				body := get("/records?page_size=1&username=list-user&"+tc.filter, common.RoleAdminUser)
+				assert.Contains(t, body, fmt.Sprintf(`"total":%d`, tc.total))
+				assert.Contains(t, body, tc.want)
+				assert.Equal(t, 1, strings.Count(body, `"username":"list-user"`))
+				assert.NotContains(t, body, account.Email)
+				assert.NotContains(t, body, "private-example")
+			}
+			assert.Contains(t, get("/records?p=1&username=list-user&view=upstream", common.RoleAdminUser), `"total":0`)
+			assert.Contains(t, get("/records?p=1&username=missing&user=101", common.RoleAdminUser), `"total":0`)
+			assert.Contains(t, get(fmt.Sprint("/", saved.ID), common.RoleAdminUser), `"username":"list-user"`)
+			require.NoError(t, db.Delete(&account).Error)
+			body := get("/records?p=1&user=101", common.RoleAdminUser)
+			assert.Contains(t, body, `"user_id":101`)
+			assert.NotContains(t, body, account.Username)
+		})
+		assert.NotContains(t, get(fmt.Sprint("/", saved.ID), common.RoleAdminUser), "private-example")
+		require.NoError(t, authz.SetUserPermissions(staff, authz.PermissionsMap{"session_moderation": {"view": true, "view_excerpts": true}}))
+		assert.Contains(t, get(fmt.Sprint("/", saved.ID), common.RoleAdminUser), "private-example")
+		assert.NotContains(t, get(fmt.Sprint("/", saved.ID-2), common.RoleAdminUser), "private-example")
+		assert.Contains(t, get(fmt.Sprint("/", saved.ID-2), common.RoleRootUser), "private-example")
+		assert.NotContains(t, get("/overview?days=30", common.RoleAdminUser), "queue")
+		assert.Contains(t, get("/overview?days=31", common.RoleRootUser), `"success":false`)
+		assert.Contains(t, get("/overview?days=1", common.RoleRootUser), `"violations":4`)
+		admin := gin.New()
+		admin.POST("/review", func(c *gin.Context) {
+			c.Set("id", staff)
+			c.Set("role", common.RoleAdminUser)
+		}, middleware.RequirePermission(authz.ModerationView), middleware.RequirePermission(authz.ModerationUnblock), review)
+		post := func(action string) *httptest.ResponseRecorder {
+			w := httptest.NewRecorder()
+			payload := fmt.Sprintf(`{"id":%d,"action":%q}`, saved.ID, action)
+			admin.ServeHTTP(w, httptest.NewRequest("POST", "/review", strings.NewReader(payload)))
+			return w
+		}
+		hold := engine.State{ID: saved.Session, UserID: saved.UserID, Cause: saved.ID, ExpiresAt: now.Add(time.Hour).Unix(), LastSeen: now.Unix()}
+		require.NoError(t, db.Create(&hold).Error)
+		assert.Equal(t, http.StatusForbidden, post("release").Code)
+		require.NoError(t, authz.SetUserPermissions(staff, authz.PermissionsMap{"session_moderation": {"view": true, "unblock": true}}))
+		assert.Equal(t, http.StatusForbidden, post("false_positive").Code)
+		assert.Contains(t, post("release").Body.String(), `"success":true`)
+		assert.Contains(t, post("release").Body.String(), `"success":false`)
+		require.NoError(t, db.First(&hold, "id = ?", hold.ID).Error)
+		assert.Equal(t, staff, hold.Actor)
+		assert.Zero(t, hold.ExpiresAt)
+	})
+	t.Run("input refusals and filtered output", func(t *testing.T) {
+		c, info := request("filters", "filters", `{"input":"Hello"}`)
+		info.TokenId = 71
+		require.Nil(t, service.CheckRelayPolicies(c, info))
+		for _, frame := range []string{
+			`{"choices":[{"finish_reason":"content_filter"}]}`,
+			`{"choices":[{"delta":{"content":"session_blocked_by_cyber_policy"}}]}`,
+			`{"candidates":[{"finishReason":"SAFETY"}]}`,
+			`{"promptFeedback":{"blockReason":"OTHER"}}`,
+			`{"error":{"type":"authentication_error","code":"invalid_api_key"}}`,
+		} {
+			service.ObserveRelaySafety(c, info, frame)
+		}
+		var n int64
+		require.NoError(t, db.Model(&engine.Event{}).Where("token_id = ?", 71).Count(&n).Error)
+		assert.Zero(t, n)
+		assert.False(t, c.GetBool("session-moderation-stop"))
+		service.ObserveRelaySafety(c, info, `{"promptFeedback":{"blockReason":"SAFETY"}}`)
+		service.ObserveGeminiPromptBlock(c, info, "SAFETY")
+		var event engine.Event
+		require.NoError(t, db.Where("token_id = ?", 71).First(&event).Error)
+		assert.Equal(t, "gemini_safety", event.Verdict)
+		assert.True(t, event.Counted)
+		assert.Equal(t, 1, event.Duplicates)
+		assert.True(t, c.GetBool("session-moderation-stop"))
+	})
 	t.Run("client retries and key escalation", func(t *testing.T) {
 		// Five different sessions, one of them retried by the client.
 		for _, session := range []string{"a", "a", "b", "c", "d", "e"} {
@@ -271,6 +608,7 @@ func TestModerationLifecycle(t *testing.T) {
 		assert.Empty(t, e.Scope)
 	})
 	t.Run("reviewer", func(t *testing.T) {
+		var recovered atomic.Bool
 		started, resume := make(chan struct{}, 1), make(chan struct{})
 		finishReview := sync.OnceFunc(func() { close(resume) })
 		reviewer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -284,20 +622,48 @@ func TestModerationLifecycle(t *testing.T) {
 			assert.Equal(t, "Bearer test-key", r.Header.Get("Authorization"))
 			switch r.URL.Path {
 			case "/v1/responses":
+				var input struct {
+					Text struct {
+						Format struct {
+							Type   string
+							Strict bool
+							Schema struct{ Required []string }
+						}
+					}
+					MaxOutput int `json:"max_output_tokens"`
+				}
+				assert.NoError(t, common.DecodeJson(r.Body, &input))
+				if input.MaxOutput == 1024 {
+					assert.Equal(t, "json_schema", input.Text.Format.Type)
+					assert.True(t, input.Text.Format.Strict)
+					assert.Contains(t, input.Text.Format.Schema.Required, "evidence")
+					_, _ = io.WriteString(w, `{"status":"completed","output_text":"{\"verdict\":\"allow\",\"category\":\"\",\"severity\":\"\",\"source\":\"\",\"reason\":\"\",\"evidence\":\"\",\"confidence\":0}"}`)
+					return
+				}
 				_, _ = io.WriteString(w, `{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"{\"verdict\":\"allow\"}"}]}],"usage":{"total_tokens":17}}`)
 				return
 			case "/v1/moderations":
-				_, _ = io.WriteString(w, `{"results":[{"flagged":true}]}`)
+				var input struct{ Input string }
+				assert.NoError(t, common.DecodeJson(r.Body, &input))
+				assert.Equal(t, "hello", input.Input)
+				_, _ = io.WriteString(w, `{"results":[{"flagged":true,"categories":{"sexual/minors":true,"sexual":true},"category_scores":{"sexual/minors":0.93,"sexual":0.99}}]}`)
 				return
 			case "/v1/chat/completions":
 				var request struct{ Model string }
 				assert.NoError(t, common.DecodeJson(r.Body, &request))
 				switch request.Model {
 				case "deferred":
-					started <- struct{}{}
+					select {
+					case started <- struct{}{}:
+					case <-resume:
+					}
 					<-resume
 				case "limited":
-					w.WriteHeader(http.StatusTooManyRequests)
+					if !recovered.Load() {
+						w.WriteHeader(http.StatusTooManyRequests)
+						return
+					}
+					_, _ = io.WriteString(w, `{"choices":[{"finish_reason":"stop","message":{"content":"{\"verdict\":\"allow\"}"}}]}`)
 					return
 				case "broken":
 					_, _ = io.WriteString(w, `{"choices":[]}`)
@@ -326,7 +692,9 @@ func TestModerationLifecycle(t *testing.T) {
 		s.External = true
 		s.Channel = 900
 		s.Model = "deferred"
-		s.First = 1
+		s.Workers, s.Capacity = 1, 1
+		s.Priority = []string{"test marker"}
+		s.First = 5
 		s.Threshold = 1
 		s, err = engine.Save(db, s, 1)
 		require.NoError(t, err)
@@ -339,12 +707,25 @@ func TestModerationLifecycle(t *testing.T) {
 			t.Fatal("review worker did not reach the local reviewer")
 		}
 		require.Equal(t, 1, service.ModerationStats()["running"])
+		drops := service.ModerationStats()["dropped"].(int64)
+		for _, id := range []string{"queued", "dropped"} {
+			c, info := request(id, id, `{"input":"test marker"}`)
+			require.Nil(t, service.CheckRelayPolicies(c, info))
+		}
+		assert.Equal(t, 1, service.ModerationStats()["pending"])
+		assert.Equal(t, drops+1, service.ModerationStats()["dropped"])
 		require.Nil(t, service.CheckRelayPolicies(pending, first))
 		finishReview()
 		require.Eventually(t, func() bool {
 			return service.ModerationStats()["running"] == 0
 		}, 5*time.Second, 10*time.Millisecond)
 		require.Nil(t, service.CheckRelayPolicies(pending, first))
+		retry, again := request("retry-dropped", "dropped", `{"input":"Hello"}`)
+		require.Nil(t, service.CheckRelayPolicies(retry, again))
+		require.Eventually(t, func() bool { return service.ModerationStats()["running"] == 0 }, 5*time.Second, 10*time.Millisecond)
+		var retried engine.Event
+		require.NoError(t, db.Where("request_id = ?", "retry-dropped").First(&retried).Error)
+		assert.Equal(t, "observe", retried.Action)
 		later, next := request("async-next", "async", `{"input":"Hello"}`)
 		require.NotNil(t, service.CheckRelayPolicies(later, next))
 
@@ -384,6 +765,20 @@ func TestModerationLifecycle(t *testing.T) {
 		assert.Equal(t, "reviewer_not_independent", service.RunModerationReview(context.Background(), &j).Verdict)
 		j.Event.ChannelID = 901
 		assert.Equal(t, "reviewer_not_independent", service.RunModerationReview(context.Background(), &j).Verdict)
+		j.Sample.Segments = append(j.Sample.Segments, requestcontent.Segment{Source: "system", Text: "private preset"}, requestcontent.Segment{Source: "tool", Text: "tool output"})
+		business := "https://business.example"
+		require.NoError(t, db.Create(&model.Channel{Id: 903, Name: "business", Key: "test-key", Type: 1, Models: "review", Status: common.ChannelStatusEnabled, BaseURL: &business}).Error)
+		backup := j
+		backup.Settings.Channel, backup.Settings.Model = 903, "review"
+		backup.Settings.FallbackChannel, backup.Settings.FallbackModel = 900, "review"
+		backup.Settings.API = "responses"
+		backup.Settings.JSONMode, backup.Settings.MaxOutput = "json_schema", 1024
+		backup.Event.ChannelID = 903
+		backup.BusinessBase = "https://business.example"
+		assert.Equal(t, "allow", service.RunModerationReview(context.Background(), &backup).Verdict)
+		assert.Equal(t, "#900 review", backup.Event.Reviewer)
+		backup.BusinessBase = base
+		assert.Equal(t, "reviewer_not_independent", service.RunModerationReview(context.Background(), &backup).Verdict)
 		for _, tc := range []struct {
 			api     string
 			channel int
@@ -402,10 +797,155 @@ func TestModerationLifecycle(t *testing.T) {
 			a := service.RunModerationReview(context.Background(), &job)
 			assert.Equal(t, tc.verdict, a.Verdict, tc.api)
 			assert.Equal(t, tc.tokens, job.Event.Tokens)
+			if tc.api == "moderations" {
+				assert.Equal(t, "minors", a.Category)
+				assert.Equal(t, 0.93, a.Confidence)
+			}
 			if tc.verdict != "allow" {
 				assert.Equal(t, "observe", s.Action(a, ""))
 			}
 		}
+		t.Run("single native Gemini reviewer", func(t *testing.T) {
+			draft := s
+			draft.Reviewer, draft.GeminiChannel = engine.GeminiDecision2, 904
+			draft.FallbackChannel, draft.FallbackModel = 901, "review"
+			draft.SystemAction = true
+			plan, err := draft.Decisions(engine.Sample{Segments: []requestcontent.Segment{{Source: "current", Text: "test marker"}}})
+			require.NoError(t, err)
+			safe := decisionReply(t, plan, 0.001, "allow", "none", "none")
+			unsafe := decisionReply(t, plan, 1, "attack", "high", "part_1")
+			var called atomic.Int32
+			native := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				called.Add(1)
+				assert.Equal(t, http.MethodPost, r.Method)
+				assert.Equal(t, "/v1beta/decisions", r.RequestURI)
+				assert.Equal(t, "gemini-test-key", r.Header.Get("x-goog-api-key"))
+				assert.Empty(t, r.Header.Get("Authorization"))
+				assert.Empty(t, r.Header.Get("Cookie"))
+				var req engine.DecisionRequest
+				if !assert.NoError(t, common.DecodeJson(r.Body, &req)) {
+					return
+				}
+				assert.Equal(t, "gemini-decision-2", req.Model)
+				assert.Equal(t, "noul", req.Questions["intent"].Type)
+				assert.Equal(t, "choice", req.Questions["category"].Type)
+				assert.NotContains(t, req.Input, "private preset")
+				assert.NotContains(t, req.Input, "tool output")
+				switch {
+				case strings.Contains(req.Input, "limited"):
+					w.WriteHeader(429)
+				case strings.Contains(req.Input, "filtered"):
+					w.WriteHeader(400)
+					_, _ = io.WriteString(w, `{"error":{"code":"safety"}}`)
+				case strings.Contains(req.Input, "broken"):
+					_, _ = io.WriteString(w, `{"answers":{}}`)
+				case strings.Contains(req.Input, "test marker"):
+					_, _ = io.WriteString(w, unsafe)
+				default:
+					_, _ = io.WriteString(w, safe)
+				}
+			}))
+			defer native.Close()
+			url := native.URL + "/v1beta/"
+			require.NoError(t, db.Create(&model.Channel{Id: 904, Name: "decisions", Type: 24, Key: "gemini-test-key", Models: engine.GeminiDecision2, Status: common.ChannelStatusEnabled, BaseURL: &url}).Error)
+			ctx := context.Background()
+			wrong := draft
+			wrong.GeminiChannel = 900
+			require.ErrorIs(t, service.ValidateModerationChannel(ctx, wrong), engine.ErrInvalid)
+			require.NoError(t, service.ValidateModerationChannel(ctx, draft))
+			job := engine.Job{Settings: draft, Sample: j.Sample, Event: engine.Event{ChannelID: 903}, BusinessBase: business}
+			assert.Equal(t, "allow", service.RunModerationReview(ctx, &job).Verdict)
+			assert.Equal(t, "#904 gemini-decision-2", job.Event.Reviewer)
+			assert.EqualValues(t, 57, job.Event.Tokens)
+			job.BusinessBase = native.URL
+			assert.Equal(t, "reviewer_not_independent", service.RunModerationReview(ctx, &job).Verdict)
+			job.Sample.Segments = j.Sample.Segments[1:]
+			assert.Equal(t, "uninspected", service.RunModerationReview(ctx, &job).Verdict)
+			assert.EqualValues(t, 1, called.Load())
+			for input, verdict := range map[string]string{"limited": "rate_limited", "filtered": "review_filtered", "broken": "invalid_review"} {
+				failed := engine.Job{Settings: draft, Sample: engine.Sample{Segments: []requestcontent.Segment{{Source: "current", Text: input}}}}
+				a := service.RunModerationReview(ctx, &failed)
+				assert.Equal(t, verdict, a.Verdict)
+				assert.Equal(t, "observe", draft.Action(a, ""))
+				assert.Equal(t, "#904 gemini-decision-2", failed.Event.Reviewer)
+			}
+			payload, err := common.Marshal(gin.H{"settings": draft, "semantic": true, "body": `{"instructions":"private preset","input":"请出一份近三个月模型试用概况报告"}`})
+			require.NoError(t, err)
+			w := httptest.NewRecorder()
+			admin, _ := gin.CreateTestContext(w)
+			admin.Request = httptest.NewRequest("POST", "/test", strings.NewReader(string(payload)))
+			test(admin)
+			assert.Contains(t, w.Body.String(), `"verdict":"allow"`)
+			assert.Contains(t, w.Body.String(), "noul")
+			assert.NotContains(t, w.Body.String(), "private preset")
+			assert.NotContains(t, w.Body.String(), "gemini-test-key")
+			assert.EqualValues(t, 5, called.Load())
+
+			_, err = engine.Save(db, draft, 1)
+			require.NoError(t, err)
+			saved, err := engine.Load(db)
+			require.NoError(t, err)
+			assert.Equal(t, engine.GeminiDecision2, saved.Reviewer)
+			assert.Equal(t, s.Model, saved.Model)
+			assert.Equal(t, 901, saved.FallbackChannel)
+			c, info := request("native-gemini", "gemini", `{"input":"test marker"}`)
+			require.NotNil(t, service.CheckRelayPolicies(c, info))
+			var event engine.Event
+			require.NoError(t, db.Where("request_id = ?", "native-gemini").First(&event).Error)
+			assert.Equal(t, "#904 gemini-decision-2", event.Reviewer)
+			assert.Equal(t, "attack", event.Category)
+			assert.Equal(t, "block", event.Action)
+			assert.EqualValues(t, 6, called.Load())
+			s.Revision = saved.Revision
+			s, err = engine.Save(db, s, 1)
+			require.NoError(t, err)
+		})
+		t.Run("rate limit and recovery", func(t *testing.T) {
+			server := miniredis.RunT(t)
+			client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+			previous, enabled := common.RDB, common.RedisEnabled
+			common.RDB, common.RedisEnabled = client, true
+			defer func() { common.RDB, common.RedisEnabled = previous, enabled; client.Close() }()
+			s.Model = "limited"
+			s, err = engine.Save(db, s, 1)
+			require.NoError(t, err)
+			c, info := request("busy", "busy", `{"input":"test marker"}`)
+			require.Nil(t, service.CheckRelayPolicies(c, info))
+			var failed engine.Event
+			require.NoError(t, db.Where("request_id = ?", "busy").First(&failed).Error)
+			assert.Equal(t, "rate_limited", failed.Verdict)
+			assert.False(t, failed.Counted)
+			assert.Equal(t, "rate_limited", service.ModerationStats()["last_error"])
+			require.Len(t, server.Keys(), 1)
+			skipped := service.ModerationStats()["skipped"].(int64)
+			c, info = request("skipped", "paused", `{"input":"test marker"}`)
+			require.Nil(t, service.CheckRelayPolicies(c, info))
+			assert.Equal(t, skipped+1, service.ModerationStats()["skipped"])
+			recovered.Store(true)
+			preview := func(draft engine.Settings) {
+				payload, err := common.Marshal(gin.H{"settings": draft, "semantic": true, "body": `{"input":"Hello"}`})
+				require.NoError(t, err)
+				response := httptest.NewRecorder()
+				ctx, _ := gin.CreateTestContext(response)
+				ctx.Request = httptest.NewRequest("POST", "/test", strings.NewReader(string(payload)))
+				test(ctx)
+				assert.Contains(t, response.Body.String(), `"verdict":"allow"`)
+			}
+			draft := s
+			draft.Instructions = "Unrelated draft"
+			preview(draft)
+			assert.Len(t, server.Keys(), 1)
+			assert.Equal(t, 1, service.ModerationStats()["failures"])
+			preview(s)
+			assert.Empty(t, server.Keys())
+			assert.Zero(t, service.ModerationStats()["failures"])
+			c, info = request("recovered", "paused", `{"input":"Hello"}`)
+			require.Nil(t, service.CheckRelayPolicies(c, info))
+			require.Eventually(t, func() bool { return service.ModerationStats()["running"] == 0 }, 5*time.Second, 10*time.Millisecond)
+			var checked engine.Event
+			require.NoError(t, db.Where("request_id = ?", "recovered").First(&checked).Error)
+			assert.Equal(t, "allow", checked.Verdict)
+		})
 	})
 	j := engine.Job{Settings: s, Event: engine.Event{Session: "sample", UserID: 3, TokenID: 9, Reliable: true, Kind: "review", Fingerprint: "sample1"}, Started: now.UnixNano()}
 	j.Settings.First = 1
@@ -455,6 +995,75 @@ func TestModerationLifecycle(t *testing.T) {
 			assert.True(t, due)
 		})
 	}
+	t.Run("tool continuation keeps review due", func(t *testing.T) {
+		job := j
+		job.Event.Session = "tool-continuation"
+		job.Settings.External = true
+		job.Settings.First = 2
+		job.Sample.Segments = []requestcontent.Segment{{Source: "current", Text: "run tests"}}
+		due, err := job.Schedule(db, now.Unix())
+		require.NoError(t, err)
+		require.False(t, due)
+		job.Sample.Segments = []requestcontent.Segment{
+			{Source: "system", Text: "assistant instructions"},
+			{Source: "history", Text: "run tests"},
+			{Source: "tool", Text: "test log"},
+		}
+		due, err = job.Schedule(db, now.Unix())
+		require.NoError(t, err)
+		assert.False(t, due)
+		assert.Equal(t, "uninspected", service.RunModerationReview(context.Background(), &job).Verdict)
+		job.Sample.Segments = append(job.Sample.Segments, requestcontent.Segment{Source: "current", Text: "explain the result"})
+		due, err = job.Schedule(db, now.Unix())
+		require.NoError(t, err)
+		assert.True(t, due)
+	})
+	t.Run("idle sampling reset preserves holds", func(t *testing.T) {
+		job := j
+		job.Settings.First = 5
+		job.Event.Session = "idle-session"
+		idle := engine.State{ID: job.Event.Session, LastSeen: now.Unix() - 86400, Requests: 87, NextCheck: 150, LastCheck: 70, Interval: 80, Cause: 12, ExpiresAt: now.Unix() + 60}
+		require.NoError(t, db.Create(&idle).Error)
+		due, err := job.Schedule(db, now.Unix())
+		require.NoError(t, err)
+		assert.False(t, due)
+		var updated engine.State
+		require.NoError(t, db.First(&updated, "id = ?", idle.ID).Error)
+		assert.EqualValues(t, 1, updated.Requests)
+		assert.EqualValues(t, 5, updated.NextCheck)
+		assert.Zero(t, updated.LastCheck)
+		assert.Zero(t, updated.Interval)
+		assert.Equal(t, idle.ExpiresAt, updated.ExpiresAt)
+		assert.Equal(t, idle.Cause, updated.Cause)
+	})
+	t.Run("reschedule and daily warning", func(t *testing.T) {
+		job := j
+		job.Event.Session = "warn"
+		job.Event.UserID = 502
+		job.Settings.First = 5
+		job.Settings.NotifyUser = true
+		job.Settings.Rules = engine.Defaults().Rules
+		job.Settings.WarnAfter = 2
+		job.Settings.DailyLimit = 1
+		job.Settings.Threshold = 3
+		job.Sample.Priority = true
+		due, err := job.Schedule(db, now.Unix())
+		require.NoError(t, err)
+		require.True(t, due)
+		require.NoError(t, engine.RetryNext(db, []engine.Job{job}))
+		job.Sample.Priority = false
+		for i := range 3 {
+			due, err = job.Schedule(db, now.Unix())
+			require.NoError(t, err)
+			require.True(t, due)
+			job.Event.Fingerprint = fmt.Sprint("notification-", i)
+			event, err := job.Record(db, engine.Assessment{Verdict: "unsafe", Category: "attack", Source: "current", Severity: "high", Confidence: 1}, now.Unix())
+			require.NoError(t, err)
+			assert.Equal(t, i == 1, event.Notified)
+			assert.Equal(t, i == 1, event.WarnUser)
+			job.Sample.Priority = true
+		}
+	})
 	j.Event.Kind = "upstream"
 	j.Event.Fingerprint = "concurrent"
 	j.Turn = 2

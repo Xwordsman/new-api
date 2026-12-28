@@ -18,9 +18,11 @@ func CheckRelayPolicies(c *gin.Context, info *relaycommon.RelayInfo) *types.NewA
 
 func ObserveRelaySafety(c *gin.Context, info *relaycommon.RelayInfo, data string) {
 	// Skip ordinary streaming tokens before dispatching response events.
-	if !strings.Contains(data, `"error"`) && !strings.Contains(data, `"finish_reason"`) {
-		return
+	hasError := strings.Contains(data, `"error"`)
+	if hasError || strings.Contains(data, `"promptFeedback"`) {
+		ObserveSessionModerationSafety(c, info, data)
 	}
-	ObserveSessionModerationSafety(c, info, data)
-	ObserveRequestProtectionSafety(c, info, data)
+	if hasError || strings.Contains(data, `"finish_reason"`) {
+		ObserveRequestProtectionSafety(c, info, data)
+	}
 }

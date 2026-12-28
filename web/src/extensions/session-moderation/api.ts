@@ -22,15 +22,27 @@ import { api } from '@/lib/api'
 import { splitNonEmptyLines as lines } from '@/lib/content-format'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
+export const geminiDecision2 = 'gemini-decision-2'
 const integer = (max: number) => z.number().int().min(1).max(max)
 export const schema = z
   .object({
     revision: z.number().int(),
     mode: z.enum(['off', 'shadow', 'enforce']),
     external: z.boolean(),
+    reviewer: z.enum(['standard', geminiDecision2]),
+    gemini_channel: z.number().int().nonnegative(),
     channel: z.number().int().nonnegative(),
     model: z.string(),
     api: z.string(),
+    fallback_channel: z.number().int().nonnegative(),
+    fallback_model: z.string(),
+    max_output: integer(65536).min(256),
+    json_mode: z.enum(['text', 'json_object', 'json_schema']),
+    context_chars: integer(12000).min(256),
+    warn_after: z.number().int().min(0).max(100000),
+    additional_keywords: z.boolean(),
+    block_message: z.string().max(500),
+    groups: z.string(),
     timeout: integer(60),
     workers: integer(16),
     capacity: integer(2000),
@@ -74,10 +86,22 @@ export const schema = z
         path: [field],
         message: 'Check this value and the permitted limits',
       })
-    if (s.external && !s.channel) invalid('channel')
-    if (s.external && !s.model) invalid('model')
-    if (s.template === 'custom' && !s.instructions.trim()) {
-      invalid('instructions')
+    if (s.reviewer === geminiDecision2) {
+      if (s.external && !s.gemini_channel) invalid('gemini_channel')
+    } else {
+      if (s.external && !s.channel) invalid('channel')
+      if (s.external && !s.model) invalid('model')
+      if (s.fallback_channel && s.fallback_channel === s.channel) {
+        invalid('fallback_channel')
+      }
+      if (s.fallback_channel && !s.fallback_model) invalid('fallback_model')
+    }
+    if (lines(s.groups).length > 300) invalid('groups')
+    if (
+      lines(s.targets).length > 300 ||
+      lines(s.targets).some((v) => [...v].length > 200)
+    ) {
+      invalid('targets')
     }
     if (s.interval > s.max_interval) invalid('max_interval')
     if (s.key_refusals < s.refusals) invalid('key_refusals')
@@ -93,19 +117,34 @@ export const schema = z
 export type ModerationForm = z.infer<typeof schema>
 export type Settings = Omit<
   ModerationForm,
-  'keywords' | 'priority' | 'exempt'
-> & { keywords: string[]; priority: string[]; exempt: number[] }
+  'keywords' | 'priority' | 'exempt' | 'groups'
+> & {
+  groups: string[]
+  keywords: string[]
+  priority: string[]
+  exempt: number[]
+}
 export function toForm(s: Settings): ModerationForm {
   return {
     ...s,
+    reviewer: s.reviewer ?? 'standard',
+    gemini_channel: s.gemini_channel ?? 0,
+    groups: (s.groups ?? []).join('\n'),
     keywords: s.keywords.join('\n'),
     priority: s.priority.join('\n'),
     exempt: s.exempt.join('\n'),
   }
 }
 export function toSettings(s: ModerationForm): Settings {
+  const fallback =
+    s.fallback_channel !== s.channel && s.fallback_model
+      ? s.fallback_channel
+      : 0
   return {
     ...s,
+    groups: lines(s.groups),
+    fallback_channel: fallback,
+    fallback_model: fallback ? s.fallback_model : '',
     keywords: lines(s.keywords),
     priority: lines(s.priority),
     exempt: lines(s.exempt).map(Number),
@@ -126,32 +165,39 @@ export type Assessment = {
   reason: string
   evidence: string
 }
-export type Row = Assessment & {
-  id: number
+export type RecordUser = {
   user_id: number
-  token_id: number
-  request_id: string
-  created: number
-  mode: string
-  model: string
-  channel_id: number
-  group_name: string
-  session: string
-  reliable: boolean
-  action: string
-  scope: string
-  review: string
-  duplicates: number
-  retry: number
-  excerpt?: string
-  partial: string
-  reviewer: string
-  latency_ms: number
-  tokens: number
+  username: string
 }
-export type Session = {
+export type RecordView = 'users' | 'sessions' | 'records' | 'upstream'
+export type Row = Assessment &
+  RecordUser & {
+    id: number
+    token_id: number
+    request_id: string
+    created: number
+    mode: string
+    model: string
+    channel_id: number
+    group_name: string
+    session: string
+    reliable: boolean
+    action: string
+    scope: string
+    review: string
+    hits?: number
+    sessions?: number
+    first_seen?: number
+    duplicates: number
+    retry: number
+    excerpt?: string
+    partial: string
+    reviewer: string
+    latency_ms: number
+    tokens: number
+  }
+export type Session = RecordUser & {
   id: string
-  user_id: number
   token_id: number
   reliable: boolean
   scope: string
@@ -161,14 +207,19 @@ export type Session = {
   cause: number
   last_seen: number
 }
-export type RiskUser = {
-  user_id: number
+export type RiskUser = RecordUser & {
+  top_category: string
   incidents: number
   sessions: number
   keys: number
 }
 export type Day = {
   day: number
+  errors: number
+  partial: number
+  checked_sessions: number
+  flagged_sessions: number
+  violations: number
   reviews: number
   refusals: number
   risks: number
@@ -177,6 +228,7 @@ export type Day = {
   false_positives: number
 }
 export type Overview = {
+  distribution: { category: string; action: string; hits: number }[]
   days: Day[]
   timings: {
     mode: string
@@ -184,9 +236,15 @@ export type Overview = {
     median_ms: number
     p95_ms: number
   }[]
-  queue: {
+  queue?: {
+    checked: number
+    allowed: number
+    errors: number
+    blocked_requests: number
     pending: number
     running: number
+    skipped: number
+    failures: number
     dropped: number
     last_error: string
     paused_until: number
@@ -194,6 +252,7 @@ export type Overview = {
 }
 export type Simulation = {
   sample: { partial: string; priority: boolean; urgent: boolean }
+  reviewer: string
   prompt: string
   assessment: Assessment
   action: string

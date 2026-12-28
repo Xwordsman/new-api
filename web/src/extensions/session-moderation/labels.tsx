@@ -16,8 +16,29 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import type { Assessment } from './api'
+import { TableId } from '@/components/table-id'
+import { UserInfoButton } from '@/components/user-info-button'
+
+import type { Assessment, RecordUser } from './api'
 import { useLabels } from './use-labels'
+
+export function RecordUsername(props: {
+  user: RecordUser
+  onView: (id: number) => void
+}) {
+  const { user_id, username } = props.user
+  return (
+    <div className='flex min-w-0 items-center gap-1.5'>
+      {username && (
+        <UserInfoButton
+          username={username}
+          onView={() => props.onView(user_id)}
+        />
+      )}
+      <TableId className='text-xs' value={`#${user_id}`} />
+    </div>
+  )
+}
 
 export function Value({ code }: { code: string }) {
   const { labels } = useLabels()

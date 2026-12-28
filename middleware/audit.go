@@ -119,6 +119,12 @@ func beginAdminAudit(c *gin.Context) *auditResponseWriter {
 	return writer
 }
 
+// SetAdminAuditParams adds safe, handler-validated metadata to a write audit.
+// Do not pass request bodies, credentials or other user-supplied values.
+func SetAdminAuditParams(c *gin.Context, params model.AuditFields) {
+	c.Set("admin_audit_params", params)
+}
+
 // finishAdminAudit 在 c.Next() 之后对管理/高危写操作做兜底审计记录。
 // 若 handler 内已手动埋点（设置 ContextKeyAuditLogged），则跳过，避免重复。
 func finishAdminAudit(c *gin.Context, writer *auditResponseWriter) {
@@ -151,7 +157,11 @@ func finishAdminAudit(c *gin.Context, writer *auditResponseWriter) {
 	}
 
 	// op.params 为语言无关参数，供前端 i18n 渲染；generic 时携带 method/route。
-	opParams := map[string]any{}
+	raw, _ := c.Get("admin_audit_params")
+	opParams, _ := raw.(model.AuditFields)
+	if opParams == nil {
+		opParams = model.AuditFields{}
+	}
 	if action == "generic" {
 		opParams["method"] = method
 		opParams["route"] = route

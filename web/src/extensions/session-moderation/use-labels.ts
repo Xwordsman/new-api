@@ -25,6 +25,11 @@ export function useLabels() {
   const { t, i18n } = useTranslation()
   const number = (v: number) => formatNumber(v, toIntlLocale(i18n.language))
   const labels: Record<string, string> = {
+    text: t('Text'),
+    json_object: 'JSON',
+    json_schema: 'JSON Schema',
+    system_limit: t('System instructions truncated'),
+    output_limit: t('Review output token limit reached'),
     off: t('Off'),
     shadow: t('Observe only'),
     enforce: t('Enforce rules'),
@@ -42,6 +47,7 @@ export function useLabels() {
       'Review channel must use a separate provider host'
     ),
     invalid_review: t('Review response is incomplete or invalid'),
+    review_filtered: t('The review provider declined to evaluate this input'),
     body_limit: t('Request body exceeds inspection limit'),
     text_limit: t('Text exceeds inspection limit'),
     binary_media: t('Media is not inspected'),

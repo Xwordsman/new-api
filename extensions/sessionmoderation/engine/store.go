@@ -76,6 +76,7 @@ type Event struct {
 	LatencyMS   int64   `json:"latency_ms"`
 	Reviewer    string  `json:"reviewer"`
 	Tokens      int64   `json:"tokens"`
+	WarnUser    bool    `gorm:"-" json:"-"`
 	Notified    bool    `json:"notified"`
 	Evidence    string  `gorm:"type:text" json:"evidence,omitempty"`
 	Reason      string  `gorm:"type:text" json:"reason,omitempty"`
@@ -97,7 +98,7 @@ func Migrate(db *gorm.DB) error {
 
 func Load(db *gorm.DB) (Settings, error) {
 	var row Config
-	var s Settings
+	s := SettingsForDecode()
 	if err := db.First(&row, 1).Error; err != nil {
 		return s, err
 	}
@@ -140,6 +141,7 @@ type Job struct {
 	Started      int64
 	Turn         int64
 	BusinessBase string
+	Expedited    bool
 }
 
 func KeyID(user, token int) string { return fmt.Sprintf("token:%d:%d", user, token) }
@@ -167,31 +169,58 @@ func (j *Job) Schedule(db *gorm.DB, now int64) (bool, error) {
 			ID: e.Session, UserID: e.UserID, TokenID: e.TokenID, Reliable: e.Reliable,
 			Scope: "session", Requests: 1, NextCheck: int64(s.First), LastSeen: now,
 		}
-		// Increment before reading, so concurrent requests serialize on this session.
+		// Advance the timestamp with the counter on active sessions. Leave
+		// stale timestamps intact until the reset below, inside this transaction.
 		upsert := clause.OnConflict{Columns: []clause.Column{{Name: "id"}}, DoUpdates: clause.Assignments(map[string]any{
-			"requests": gorm.Expr("extension_moderation_sessions.requests + 1"),
+			"requests":  gorm.Expr("extension_moderation_sessions.requests + 1"),
+			"last_seen": gorm.Expr("CASE WHEN extension_moderation_sessions.last_seen > ? AND extension_moderation_sessions.last_seen < ? THEN ? ELSE extension_moderation_sessions.last_seen END", now-86400, now, now),
 		})}
 		if err := tx.Clauses(upsert).Create(&state).Error; err != nil {
 			return err
 		}
-		if err := tx.First(&state).Error; err != nil {
+		if err := tx.Select("requests", "next_check", "interval", "last_seen").First(&state).Error; err != nil {
 			return err
 		}
-		if state.LastSeen <= now-86400 {
+		reset := state.LastSeen <= now-86400
+		if reset {
 			state.Requests = 1
 			state.NextCheck = int64(s.First)
 			state.Interval = 0
-			state.LastCheck = 0
 		}
-		state.LastSeen = max(state.LastSeen, now)
 		j.Turn = state.Requests
+		j.Expedited = j.Sample.Priority || state.Interval == 0
 		due = state.Requests >= state.NextCheck || j.Sample.Priority
+		// Count tool continuations but leave the check due for the next user
+		// message. Empty samples with parsing failures still get an audit record.
+		if due && len(j.Sample.Segments) > 0 && !s.HasReviewInput(j.Sample) {
+			due = false
+		}
 		if due {
 			state.NextCheck = state.Requests + int64(s.First)
 		}
-		return tx.Save(&state).Error
+		if reset {
+			return tx.Model(&state).Updates(map[string]any{"requests": 1, "last_check": 0, "next_check": state.NextCheck, "interval": 0, "last_seen": now}).Error
+		}
+		if due {
+			return tx.Model(&state).Update("next_check", state.NextCheck).Error
+		}
+		return nil
 	})
 	return due, err
+}
+
+// A discarded job must not move a newer cursor back or clear a hold.
+func RetryNext(db *gorm.DB, jobs []Job) error {
+	for batch := range slices.Chunk(jobs, 100) {
+		query := db.Model(&State{})
+		for _, j := range batch {
+			query = query.Or("(id = ? AND last_check < ? AND next_check = ?)", j.Event.Session, j.Turn, j.Turn+int64(j.Settings.First))
+		}
+		if err := query.Update("next_check", gorm.Expr("requests + 1")).Error; err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // A settings change and recording a decision are serialized, including on
@@ -263,7 +292,11 @@ func (j Job) Record(db *gorm.DB, a Assessment, now int64) (Event, error) {
 			}
 			// A newer turn may have arrived while this review was running. Only
 			// advance the sampling cursor, never restore an older count or hold.
-			cursor := map[string]any{"last_check": j.Turn, "next_check": j.Turn + max(1, state.Interval), "interval": state.Interval}
+			next := state.Interval
+			if next == 0 {
+				next = int64(s.First)
+			}
+			cursor := map[string]any{"last_check": j.Turn, "next_check": j.Turn + next, "interval": state.Interval}
 			if err := tx.Model(&State{}).Where("id = ? AND last_check < ?", state.ID, j.Turn).Updates(cursor).Error; err != nil {
 				return err
 			}
@@ -274,7 +307,15 @@ func (j Job) Record(db *gorm.DB, a Assessment, now int64) (Event, error) {
 			}
 		}
 		alert := e.Scope != "" || e.Kind == "upstream" || s.Rules[e.Category].Alert
-		if s.Mode == "enforce" && alert && e.Action != "exempt" && e.Action != "observe" && (s.NotifyAdmin || s.NotifyUser && e.Scope != "") {
+		acted := e.Action == "record" || e.Action == "block" || e.Action == "block_after"
+		if s.Mode == "enforce" && acted && s.NotifyUser && s.WarnAfter > 0 && e.Scope == "" {
+			var prior int64
+			if err := tx.Model(&Event{}).Where("user_id = ? AND mode = ? AND created >= ? AND review <> ? AND action IN ?", e.UserID, "enforce", now-now%86400, "false_positive", []string{"record", "block", "block_after"}).Count(&prior).Error; err != nil {
+				return err
+			}
+			e.WarnUser = prior+1 == int64(s.WarnAfter)
+		}
+		if s.Mode == "enforce" && acted && (s.NotifyAdmin && alert || s.NotifyUser && (e.Scope != "" || e.WarnUser)) {
 			var sent int64
 			if err := tx.Model(&Event{}).Where("user_id = ? AND created >= ? AND notified = ?", e.UserID, now-now%86400, true).Count(&sent).Error; err != nil {
 				return err

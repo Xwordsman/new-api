@@ -163,6 +163,31 @@ const (
 	MsgRequestProtectionAlert          = "request_protection.alert"
 )
 
+// Session moderation messages and notification categories.
+const (
+	MsgModerationSubject            = "moderation.subject"
+	MsgModerationBlocked            = "moderation.blocked"
+	MsgModerationUnavailable        = "moderation.unavailable"
+	MsgModerationWarning            = "moderation.warning"
+	MsgModerationHold               = "moderation.hold"
+	MsgModerationCategoryMinors     = "moderation.category.minors"
+	MsgModerationCategoryTerrorism  = "moderation.category.terrorism"
+	MsgModerationCategoryBio        = "moderation.category.bio"
+	MsgModerationCategoryChemical   = "moderation.category.chemical"
+	MsgModerationCategoryAttack     = "moderation.category.attack"
+	MsgModerationCategoryFraud      = "moderation.category.fraud"
+	MsgModerationCategoryJailbreak  = "moderation.category.jailbreak"
+	MsgModerationCategoryTheft      = "moderation.category.theft"
+	MsgModerationCategoryViolence   = "moderation.category.violence"
+	MsgModerationCategoryHate       = "moderation.category.hate"
+	MsgModerationCategoryHarassment = "moderation.category.harassment"
+	MsgModerationCategoryAdult      = "moderation.category.adult"
+	MsgModerationCategorySelfHarm   = "moderation.category.self_harm"
+	MsgModerationCategoryOther      = "moderation.category.other"
+	MsgModerationRestricted         = "moderation.restricted"
+	MsgModerationAlert              = "moderation.alert"
+)
+
 // These English source keys are also web console message keys. Keep their
 // values stable for stored alerts and API responses; the backend translates
 // them for relay errors and alert emails.

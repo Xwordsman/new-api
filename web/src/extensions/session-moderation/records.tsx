@@ -16,57 +16,52 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import {
+  hashKey,
+  useQuery,
+  useMutation,
+  useQueryClient,
+} from '@tanstack/react-query'
+import type { ColumnDef, PaginationState } from '@tanstack/react-table'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
-import { StaticDataTable } from '@/components/data-table'
+import { DataTablePage, useDataTable } from '@/components/data-table'
+import { Dialog } from '@/components/dialog'
 import { ErrorState } from '@/components/error-state'
-import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
-import { formatTimestamp } from '@/lib/format'
+import { UserInfoDialog } from '@/features/usage-logs/components/dialogs/user-info-dialog'
+import { useMediaQuery } from '@/hooks'
 
 import {
   read,
   review,
-  simulate,
-  type Settings,
-  type Row,
+  type RecordView,
   type RiskUser,
+  type Row,
   type Session,
+  type Settings,
 } from './api'
-import { Verdict, Value } from './labels'
-import { useLabels } from './use-labels'
+import { Value } from './labels'
+import { useRecordColumns } from './record-columns'
+import { RecordDetails } from './record-details'
+import { RecordFilterBar, type RecordFilters } from './record-filters'
 
-export function Records({
-  view,
-  settings,
-}: {
-  view: 'users' | 'sessions' | 'records' | 'upstream'
-  settings: Settings
-}) {
+interface RecordsProps {
+  view: RecordView
+  settings?: Settings
+  canRelease: boolean
+  accessKey: string
+}
+
+export function Records(props: RecordsProps) {
   const { t } = useTranslation()
-  const { number, labels } = useLabels()
   const client = useQueryClient()
-  const [filters, setFilters] = useState({
-    user: '',
-    request_id: '',
-    category: '',
-    active: false,
-    page: 1,
-  })
+  const [filters, setFilters] = useState<RecordFilters>({})
   const [selected, select] = useState(0)
+  const [userId, setUserId] = useState<number | null>(null)
   const [change, setChange] = useState<{ id: number; action: string }>()
-  const events = view === 'records' || view === 'upstream'
-  const query = useQuery({
-    queryKey: ['session-moderation', view, filters],
-    queryFn: () =>
-      read<Row[] | RiskUser[] | Session[]>('/records', { ...filters, view }),
-  })
-  const rows = query.data?.slice(0, 25) ?? []
   const update = useMutation({
     mutationFn: review,
     onSuccess: async () => {
@@ -75,255 +70,49 @@ export function Records({
       await client.invalidateQueries({ queryKey: ['session-moderation'] })
     },
   })
-  function filter(patch: Partial<typeof filters>) {
-    select(0)
-    setFilters({ ...filters, page: 1, ...patch })
-  }
+  const columns = useRecordColumns({
+    canRelease: props.canRelease,
+    grouped: !!filters.grouped,
+    onUser: setUserId,
+    onDetails: select,
+    onRelease: (id) => setChange({ id, action: 'release' }),
+  })
+  const tableProps = { ...props, filters, setFilters }
   return (
-    <div className='space-y-4'>
-      <form
-        className='flex flex-wrap items-center gap-2'
-        onSubmit={(event) => {
-          event.preventDefault()
-          const data = new FormData(event.currentTarget)
-          filter({
-            user: String(data.get('user') ?? ''),
-            request_id: String(data.get('request_id') ?? ''),
-            category: String(data.get('category') ?? ''),
-          })
-        }}
-      >
-        <Input
-          className='w-36'
-          name='user'
-          type='number'
-          min={1}
-          aria-label={t('User ID')}
-          placeholder={t('User ID')}
-        />
-        {events && (
-          <>
-            <Input
-              className='w-64'
-              name='request_id'
-              aria-label={t('Request ID')}
-              placeholder={t('Request ID')}
-            />
-            <NativeSelect name='category' aria-label={t('Category')}>
-              <NativeSelectOption value=''>
-                {t('All categories')}
-              </NativeSelectOption>
-              {Object.keys(settings.rules).map((code) => (
-                <NativeSelectOption key={code} value={code}>
-                  {labels[code]}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
-          </>
-        )}
-        {view === 'sessions' && (
-          <Button
-            type='button'
-            variant={filters.active ? 'default' : 'outline'}
-            aria-pressed={filters.active}
-            onClick={() => filter({ active: !filters.active })}
-          >
-            {t('Active restrictions')}
-          </Button>
-        )}
-        <Button type='submit'>{t('Search')}</Button>
-        <Button
-          variant='outline'
-          type='button'
-          onClick={() => void query.refetch()}
-        >
-          {t('Refresh')}
-        </Button>
-      </form>
-      {query.isPending && <LoadingState />}
-      {query.isError && <ErrorState onRetry={() => void query.refetch()} />}
-      {query.isSuccess && view === 'users' && (
-        <StaticDataTable
-          data={rows as RiskUser[]}
-          getRowKey={(r) => r.user_id}
-          emptyContent={t('No data')}
-          columns={[
-            { id: 'user', header: t('User ID'), cell: (r) => r.user_id },
-            {
-              id: 'incidents',
-              header: t('Requests'),
-              cell: (r) => number(r.incidents),
-            },
-            {
-              id: 'sessions',
-              header: t('Sessions'),
-              cell: (r) => number(r.sessions),
-            },
-            { id: 'keys', header: t('API Keys'), cell: (r) => number(r.keys) },
-          ]}
-        />
+    <>
+      {props.view === 'users' && (
+        <RecordTable {...tableProps} columns={columns.users} />
       )}
-      {query.isSuccess && view === 'sessions' && (
-        <StaticDataTable
-          data={rows as Session[]}
-          getRowKey={(r) => r.id}
-          emptyContent={t('No data')}
-          columns={[
-            {
-              id: 'scope',
-              header: t('Scope'),
-              cell: (r) => <Value code={r.scope} />,
-            },
-            {
-              id: 'session',
-              header: t('Session'),
-              cell: (r) =>
-                r.scope === 'session' ? (
-                  <span title={r.id}>
-                    {r.id.slice(0, 12)} ·{' '}
-                    {r.reliable ? t('Session ID') : t('Sampling only')}
-                  </span>
-                ) : (
-                  '—'
-                ),
-            },
-            { id: 'user', header: t('User ID'), cell: (r) => r.user_id },
-            { id: 'token', header: t('Key ID'), cell: (r) => r.token_id },
-            {
-              id: 'count',
-              header: t('Requests'),
-              cell: (r) => number(r.requests),
-            },
-            {
-              id: 'next',
-              header: t('Next review'),
-              cell: (r) => number(r.next_check),
-            },
-            {
-              id: 'last',
-              header: t('Last seen'),
-              cell: (r) => formatTimestamp(r.last_seen),
-            },
-            {
-              id: 'expires',
-              header: t('Expires at'),
-              cell: (r) => formatTimestamp(r.expires_at),
-            },
-            {
-              id: 'actions',
-              header: t('Actions'),
-              cell: (r) =>
-                r.expires_at * 1000 > Date.now() && (
-                  <Button
-                    size='sm'
-                    variant='outline'
-                    onClick={() =>
-                      setChange({ id: r.cause, action: 'release' })
-                    }
-                  >
-                    {t('Release')}
-                  </Button>
-                ),
-            },
-          ]}
-        />
+      {props.view === 'sessions' && (
+        <RecordTable {...tableProps} columns={columns.sessions} />
       )}
-      {query.isSuccess && events && (
-        <StaticDataTable
-          data={rows as Row[]}
-          getRowKey={(r) => r.id}
-          emptyContent={t('No data')}
-          columns={[
-            {
-              id: 'time',
-              header: t('Time'),
-              cell: (r) => formatTimestamp(r.created),
-            },
-            { id: 'user', header: t('User ID'), cell: (r) => r.user_id },
-            { id: 'key', header: t('Key ID'), cell: (r) => r.token_id },
-            { id: 'model', header: t('Model'), cell: (r) => r.model },
-            {
-              id: 'request',
-              header: t('Request ID'),
-              cell: (r) => (
-                <span title={r.request_id}>{r.request_id.slice(-12)}</span>
-              ),
-            },
-            { id: 'channel', header: t('Channel'), cell: (r) => r.channel_id },
-            {
-              id: 'result',
-              header: t('Result'),
-              cell: (r) => <Verdict data={r} />,
-            },
-            {
-              id: 'mode',
-              header: t('Mode'),
-              cell: (r) => <Value code={r.mode} />,
-            },
-            {
-              id: 'action',
-              header: t('Action'),
-              cell: (r) => (
-                <>
-                  {r.mode === 'shadow' && (
-                    <span className='text-muted-foreground'>
-                      {t('Simulated')} ·{' '}
-                    </span>
-                  )}
-                  <Value code={r.action} />
-                  {r.scope && (
-                    <>
-                      {' '}
-                      · <Value code={r.scope} />
-                    </>
-                  )}
-                </>
-              ),
-            },
-            {
-              id: 'review',
-              header: t('Review'),
-              cell: (r) => <Value code={r.review} />,
-            },
-            {
-              id: 'open',
-              header: t('Details'),
-              cell: (r) => (
-                <Button
-                  size='sm'
-                  variant='outline'
-                  onClick={() => select(selected === r.id ? 0 : r.id)}
-                >
-                  {t('Details')}
-                </Button>
-              ),
-            },
-          ]}
-        />
+      {(props.view === 'records' || props.view === 'upstream') && (
+        <RecordTable {...tableProps} columns={columns.events} />
       )}
-      <div className='flex items-center justify-end gap-3'>
-        <Button
-          variant='outline'
-          disabled={filters.page === 1}
-          onClick={() => filter({ page: filters.page - 1 })}
-        >
-          {t('Previous')}
-        </Button>
-        {number(filters.page)}
-        <Button
-          variant='outline'
-          disabled={(query.data?.length ?? 0) <= 25}
-          onClick={() => filter({ page: filters.page + 1 })}
-        >
-          {t('Next')}
-        </Button>
-      </div>
       {selected > 0 && (
-        <Details
-          key={selected}
-          id={selected}
-          settings={settings}
-          onReview={(action) => setChange({ id: selected, action })}
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (!open) select(0)
+          }}
+          title={`${t('Details')} #${selected}`}
+        >
+          <RecordDetails
+            id={selected}
+            settings={props.settings}
+            accessKey={props.accessKey}
+            onUser={setUserId}
+            onReview={(action) => setChange({ id: selected, action })}
+          />
+        </Dialog>
+      )}
+      {userId !== null && (
+        <UserInfoDialog
+          userId={userId}
+          open
+          onOpenChange={(open) => {
+            if (!open) setUserId(null)
+          }}
         />
       )}
       <ConfirmDialog
@@ -342,78 +131,118 @@ export function Records({
           if (change) update.mutate(change)
         }}
       />
-    </div>
+    </>
   )
 }
-function Details({
-  id,
-  settings,
-  onReview,
-}: {
-  id: number
-  settings: Settings
-  onReview: (action: string) => void
-}) {
+
+const emptyRows: never[] = []
+const eventColumnVisibility = {
+  group_name: false,
+  token_id: false,
+  channel_id: false,
+  mode: false,
+  source: false,
+  confidence: false,
+}
+
+function RecordTable<T extends Row | RiskUser | Session>(
+  props: RecordsProps & {
+    columns: ColumnDef<T>[]
+    filters: RecordFilters
+    setFilters: (filters: RecordFilters) => void
+  }
+) {
   const { t } = useTranslation()
-  const { number } = useLabels()
+  const isMobile = useMediaQuery('(max-width: 640px)')
+  const [pagination, setPagination] = useState<PaginationState>({
+    pageIndex: 0,
+    pageSize: 20,
+  })
+  const params = {
+    ...props.filters,
+    view: props.view,
+    p: pagination.pageIndex + 1,
+    page_size: pagination.pageSize,
+  }
   const query = useQuery({
-    queryKey: ['session-moderation', 'detail', id],
-    queryFn: () => read<Row>(`/records/${id}`),
-    gcTime: 0,
+    queryKey: ['session-moderation', props.accessKey, 'records', params],
+    queryFn: () => read<{ items: T[]; total: number }>('/records', params),
+    staleTime: 0,
   })
-  const replay = useMutation({
-    mutationFn: () => simulate({ settings, event_id: id, semantic: true }),
+  const { table } = useDataTable({
+    columns: props.columns,
+    data: query.isError ? emptyRows : (query.data?.items ?? emptyRows),
+    getRowId: (row) => String('id' in row ? row.id : row.user_id),
+    totalCount: query.isError ? 0 : (query.data?.total ?? 0),
+    pagination,
+    onPaginationChange: (updater) => {
+      setPagination((current) => {
+        const next = typeof updater === 'function' ? updater(current) : updater
+        return next.pageSize === current.pageSize
+          ? next
+          : { ...next, pageIndex: 0 }
+      })
+    },
+    ensurePageInRange: (pages) => {
+      if (query.isSuccess && pagination.pageIndex >= Math.max(1, pages)) {
+        setPagination({ ...pagination, pageIndex: Math.max(0, pages - 1) })
+      }
+    },
+    enableRowSelection: false,
+    enableSorting: false,
+    manualFiltering: true,
+    manualPagination: true,
+    initialColumnVisibility:
+      props.view === 'records' || props.view === 'upstream'
+        ? eventColumnVisibility
+        : undefined,
+    columnVisibilityStorageKey: `session-moderation:${props.view}:column-visibility`,
   })
-  if (query.isPending) return <LoadingState />
-  if (query.isError) return <ErrorState onRetry={() => void query.refetch()} />
-  const r = query.data
   return (
-    <section className='console-surface bg-card space-y-3 rounded-xl border p-5 text-sm'>
-      <h3 className='font-semibold break-all'>
-        #{id} · {t('Request ID')} {r.request_id}
-      </h3>
-      <p className='break-all'>
-        {r.group_name} · {r.session} ·{' '}
-        {r.reliable ? t('Session ID') : t('Sampling only')}
-      </p>
-      <p>
-        {t('Retries')} {number(r.retry)} · {t('Duplicates')}{' '}
-        {number(r.duplicates)} · {r.reviewer} {number(r.latency_ms)} ms ·{' '}
-        {t('Review tokens')} {number(r.tokens)}
-      </p>
-      <Verdict data={r} />
-      {r.partial && <Value code={r.partial} />}
-      {r.excerpt && (
-        <pre className='bg-muted max-h-72 overflow-auto rounded-md p-3 whitespace-pre-wrap'>
-          {r.excerpt}
-        </pre>
-      )}
-      <div className='flex flex-wrap gap-2'>
-        {!r.review && (
-          <>
-            <Button
-              variant='outline'
-              onClick={() => onReview('false_positive')}
-            >
-              {t('False positive')}
-            </Button>
-            <Button variant='outline' onClick={() => onReview('confirmed')}>
-              {t('Confirmed violation')}
-            </Button>
-          </>
-        )}
-        {r.excerpt && settings.external && (
-          <Button disabled={replay.isPending} onClick={() => replay.mutate()}>
-            {t('Replay with review model')}
+    <DataTablePage
+      table={table}
+      columns={props.columns}
+      isLoading={query.isPending}
+      isFetching={query.isFetching}
+      emptyTitle={query.isError ? t('Failed to load logs') : t('No records')}
+      emptyAction={
+        query.isError ? (
+          <Button variant='outline' onClick={() => void query.refetch()}>
+            {t('Retry')}
           </Button>
-        )}
-      </div>
-      {replay.data && (
-        <>
-          <Verdict data={replay.data.assessment} />
-          <Value code={replay.data.action} />
-        </>
-      )}
-    </section>
+        ) : undefined
+      }
+      mobile={
+        query.isError ? (
+          <ErrorState onRetry={() => void query.refetch()} />
+        ) : undefined
+      }
+      showPagination={!query.isError}
+      compactPagination={isMobile}
+      applyHeaderSize
+      pinnedColumns={[{ columnId: 'actions', side: 'right' }]}
+      getColumnClassName={() => 'py-2'}
+      tableClassName='[&_[data-slot=table]]:text-[13px] [&_[data-slot=table]_td]:text-[13px] [&_[data-slot=table]_td_*]:text-[13px] [&_[data-slot=table]_th]:text-[13px] [&_[data-slot=table]_th_*]:text-[13px]'
+      toolbar={
+        <RecordFilterBar
+          table={table}
+          view={props.view}
+          settings={props.settings}
+          isFetching={query.isFetching}
+          applied={props.filters}
+          onApply={(filters) => {
+            if (
+              pagination.pageIndex === 0 &&
+              hashKey([filters]) === hashKey([props.filters])
+            ) {
+              void query.refetch()
+              return
+            }
+            props.setFilters(filters)
+            setPagination({ ...pagination, pageIndex: 0 })
+          }}
+        />
+      }
+    />
   )
 }

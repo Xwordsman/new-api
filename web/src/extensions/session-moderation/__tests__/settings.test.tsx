@@ -25,15 +25,29 @@ import { api } from '@/lib/api'
 import { createAppQueryClient } from '@/lib/query-client'
 
 import type { Settings } from '../api'
-import { SessionModerationSettingsPage } from '../settings-page'
+import {
+  ModerationPanel,
+  SessionModerationSettingsPage,
+} from '../settings-page'
 
 const settings: Settings = {
   revision: 3,
   mode: 'shadow',
   external: false,
+  reviewer: 'standard',
+  gemini_channel: 0,
   channel: 0,
   model: '',
   api: 'chat_completions',
+  fallback_channel: 0,
+  fallback_model: '',
+  max_output: 600,
+  json_mode: 'text',
+  context_chars: 6000,
+  groups: [],
+  block_message: '',
+  warn_after: 0,
+  additional_keywords: false,
   timeout: 10,
   workers: 4,
   capacity: 200,
@@ -72,6 +86,56 @@ const settings: Settings = {
 
 afterEach(() => {
   vi.restoreAllMocks()
+})
+
+it('keeps reviewer settings and release actions out of read-only access', async () => {
+  const client = createAppQueryClient()
+  const user = userEvent.setup()
+  const get = vi.spyOn(api, 'get').mockImplementation(async (url) => ({
+    data: {
+      success: true,
+      data: url.endsWith('/overview')
+        ? { days: [] }
+        : {
+            total: 1,
+            items: [
+              {
+                id: 'active-session',
+                user_id: 7,
+                username: '',
+                token_id: 42,
+                scope: 'session',
+                requests: 1,
+                next_check: 2,
+                last_seen: 86400,
+                cause: 11,
+                expires_at: 4102444800,
+              },
+            ],
+          },
+    },
+  }))
+  render(
+    <QueryClientProvider client={client}>
+      <ModerationPanel accessKey='staff' canRelease={false} />
+    </QueryClientProvider>
+  )
+  await screen.findByRole('combobox', { name: 'Days' })
+  expect(
+    screen.queryByRole('tab', { name: 'Settings' })
+  ).not.toBeInTheDocument()
+  expect(screen.queryByText('Review queue')).not.toBeInTheDocument()
+  await user.click(screen.getByRole('tab', { name: 'Sessions' }))
+  await screen.findByTitle('active-session')
+  expect(screen.getByText('#7')).toBeInTheDocument()
+  expect(
+    screen.queryByRole('button', { name: 'Release' })
+  ).not.toBeInTheDocument()
+  expect(get.mock.calls.map(([url]) => url.split('/').pop())).toEqual([
+    'overview',
+    'records',
+  ])
+  client.clear()
 })
 
 it('uses independent modes and confirms enforcement across tabs', async () => {
@@ -155,18 +219,24 @@ it('loads records and review channels only through session moderation', async ()
     },
     [`${base}/channels`]: [
       { id: 5, name: 'Reviewer', type: 1, models: 'sample' },
+      { id: 6, name: 'Backup', type: 1, models: 'fallback' },
     ],
-    [`${base}/records`]: [
-      {
-        id: 7,
-        created: 86400,
-        request_id: 'session-123',
-        mode: 'shadow',
-        action: 'allow',
-        verdict: 'allow',
-        old_decision: 'previous-result',
-      },
-    ],
+    [`${base}/records`]: {
+      total: 30,
+      items: [
+        {
+          id: 7,
+          username: 'sample-user',
+          user_id: 42,
+          created: 86400,
+          request_id: 'session-123',
+          mode: 'shadow',
+          action: 'allow',
+          verdict: 'allow',
+          old_decision: 'previous-result',
+        },
+      ],
+    },
   }
   const get = vi.spyOn(api, 'get').mockImplementation(async (url) => ({
     data: { success: true, data: responses[url] },
@@ -180,12 +250,161 @@ it('loads records and review channels only through session moderation', async ()
     await screen.findByRole('tab', { name: 'Moderation records' })
   )
   await screen.findByText('session-123')
+  expect(
+    screen.getByRole('button', { name: 'sample-user' })
+  ).toBeInTheDocument()
+  expect(screen.getByText('#42')).toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: 'Go to next page' }))
+  await waitFor(() =>
+    expect(get).toHaveBeenCalledWith(`${base}/records`, {
+      params: { view: 'records', p: 2, page_size: 20 },
+    })
+  )
+  await user.type(
+    screen.getByRole('textbox', { name: 'Username' }),
+    ' sample-user {Enter}'
+  )
+  await waitFor(() =>
+    expect(get).toHaveBeenCalledWith(`${base}/records`, {
+      params: { view: 'records', p: 1, page_size: 20, username: 'sample-user' },
+    })
+  )
+  await user.click(screen.getByRole('button', { name: 'Group by hour' }))
+  await screen.findByText('Requests / Sessions')
   expect(screen.queryByText('previous-result')).not.toBeInTheDocument()
   await user.click(screen.getByRole('tab', { name: 'Settings' }))
   await user.click(
     screen.getByRole('switch', { name: 'Enable semantic review' })
   )
-  await screen.findByRole('option', { name: 'Reviewer (#5)' })
+  await user.selectOptions(
+    screen.getByRole('combobox', { name: 'Review channel' }),
+    await screen.findByRole('option', { name: 'Reviewer (#5)' })
+  )
+  const fallback = screen.getByRole('combobox', {
+    name: 'Fallback review channel',
+  })
+  await user.selectOptions(fallback, '6')
+  await user.selectOptions(
+    screen.getByRole('combobox', { name: 'Fallback review model' }),
+    'fallback'
+  )
+  expect(
+    screen.getByRole('combobox', { name: 'Fallback review model' })
+  ).toHaveValue('fallback')
+  await user.selectOptions(fallback, '0')
+  expect(
+    screen.getByRole('combobox', { name: 'Fallback review model' })
+  ).toBeDisabled()
   expect(get.mock.calls.every(([url]) => url.startsWith(`${base}/`))).toBe(true)
+  client.clear()
+})
+
+it('switches reviewers, tests the selected Gemini channel and keeps the DeepSeek settings', async () => {
+  const client = createAppQueryClient()
+  const user = userEvent.setup()
+  const current = {
+    ...settings,
+    external: true,
+    channel: 5,
+    model: 'deepseek-v4.1-flash',
+    fallback_channel: 6,
+    fallback_model: 'backup',
+  }
+  const selected = {
+    ...current,
+    reviewer: 'gemini-decision-2',
+    gemini_channel: 8,
+  }
+  const channels = [
+    { id: 5, name: 'DeepSeek', type: 1, models: current.model },
+    { id: 6, name: 'Backup', type: 1, models: current.fallback_model },
+    { id: 7, name: 'Other Gemini', type: 24, models: 'gemini-flash' },
+    {
+      id: 8,
+      name: 'Decisions',
+      type: 24,
+      models: 'gemini-flash,gemini-decision-2',
+    },
+    { id: 9, name: 'Wrong API', type: 1, models: 'gemini-decision-2' },
+  ]
+  const base = '/api/extensions/session-moderation/admin'
+  const responses: Record<string, unknown> = {
+    [`${base}/settings`]: current,
+    [`${base}/channels`]: channels,
+    [`${base}/overview`]: { days: [] },
+  }
+  vi.spyOn(api, 'get').mockImplementation(async (url) => ({
+    data: { success: true, data: responses[url] },
+  }))
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        reviewer: '#8 gemini-decision-2',
+        sample: {},
+        assessment: { verdict: 'review_filtered' },
+        action: 'observe',
+        prompt: 'Gemini questions',
+        tokens: 0,
+        latency_ms: 10,
+      },
+    },
+  })
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true, data: selected } })
+  render(
+    <QueryClientProvider client={client}>
+      <SessionModerationSettingsPage />
+    </QueryClientProvider>
+  )
+  await user.click(await screen.findByRole('tab', { name: 'Settings' }))
+  const provider = () =>
+    screen.getByRole('combobox', { name: 'Review provider' })
+  const channel = () => screen.getByRole('combobox', { name: 'Review channel' })
+  await screen.findByRole('option', { name: 'DeepSeek (#5)' })
+  expect(provider()).toHaveValue('standard')
+  await user.selectOptions(provider(), 'gemini-decision-2')
+  expect(
+    screen.queryByRole('combobox', { name: 'Fallback review channel' })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('combobox', { name: 'Response format' })
+  ).not.toBeInTheDocument()
+  expect(channel().querySelectorAll('option')).toHaveLength(2)
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  expect(put).not.toHaveBeenCalled()
+  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+  await user.selectOptions(channel(), '8')
+  await user.click(screen.getByRole('tab', { name: 'Test current policy' }))
+  await user.click(screen.getByRole('button', { name: 'Test review model' }))
+  await screen.findByText('The review provider declined to evaluate this input')
+  expect(post).toHaveBeenCalledTimes(1)
+  expect(post).toHaveBeenCalledWith(
+    `${base}/test`,
+    expect.objectContaining({ settings: selected, semantic: true })
+  )
+  await user.click(screen.getByRole('tab', { name: 'Review model' }))
+  await user.selectOptions(provider(), 'standard')
+  expect(channel()).toHaveValue('5')
+  expect(screen.getByRole('combobox', { name: 'Review model' })).toHaveValue(
+    current.model
+  )
+  expect(
+    screen.getByRole('combobox', { name: 'Fallback review model' })
+  ).toHaveValue('backup')
+  await user.click(screen.getByRole('tab', { name: 'Test current policy' }))
+  expect(screen.queryByText('Gemini questions')).not.toBeInTheDocument()
+  await user.click(screen.getByRole('tab', { name: 'Review model' }))
+  await user.selectOptions(provider(), 'gemini-decision-2')
+  expect(channel()).toHaveValue('8')
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  expect(await screen.findByRole('alertdialog')).toHaveTextContent(
+    'gemini-decision-2 (#8)'
+  )
+  await user.click(screen.getByRole('button', { name: 'Continue' }))
+  await waitFor(() =>
+    expect(put).toHaveBeenCalledWith(`${base}/settings`, selected)
+  )
   client.clear()
 })

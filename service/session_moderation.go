@@ -107,7 +107,8 @@ func newModerationJob(c *gin.Context, info *relaycommon.RelayInfo, s engine.Sett
 				}
 			}
 		}
-		if storage.Size() > 4<<20 {
+		const maxBody = 32 << 20
+		if storage.Size() > maxBody {
 			in.Uninspected = "body_limit"
 		} else {
 			if session == "" && !strings.HasPrefix(c.ContentType(), "multipart/") {
@@ -130,7 +131,13 @@ func newModerationJob(c *gin.Context, info *relaycommon.RelayInfo, s engine.Sett
 					}
 				}
 			}
-			if err := requestcontent.Read(c.GetHeader("Content-Type"), storage, 4<<20, 4<<20, &in); err != nil {
+			if strings.HasPrefix(c.ContentType(), "multipart/") {
+				if err := requestcontent.Read(c.GetHeader("Content-Type"), storage, maxBody, 1<<20, &in); err != nil {
+					in.Uninspected = "unsupported_payload"
+				}
+			} else if body, err := storage.Bytes(); err == nil {
+				in.Segments, in.Uninspected = requestcontent.Conversation(body, in.Protocol)
+			} else {
 				in.Uninspected = "unsupported_payload"
 			}
 		}
@@ -167,20 +174,27 @@ func newModerationJob(c *gin.Context, info *relaycommon.RelayInfo, s engine.Sett
 }
 
 func moderationDenied(c *gin.Context, until int64) *types.NewAPIError {
+	moderationWork.mu.Lock()
+	moderationWork.blocked++
+	moderationWork.mu.Unlock()
 	if seconds := until - time.Now().Unix(); seconds > 0 {
 		c.Header("Retry-After", strconv.FormatInt(seconds, 10))
 	}
-	code, message := "session_moderation_restricted", "moderation.restricted"
+	code, message := "session_moderation_restricted", i18n.MsgModerationRestricted
 	if until == 0 {
-		code, message = "session_moderation_blocked", "moderation.blocked"
+		code, message = "session_moderation_blocked", i18n.MsgModerationBlocked
 	}
 	RequestPolicy(c).AddEvent(PolicyEvent{ErrorCode: code, ErrorSource: "local", Decision: PolicyDecision{Action: "stop", Reason: "local_rejection", Source: "session_moderation"}, Health: "unchanged"})
-	return types.NewErrorWithStatusCode(errors.New(i18n.T(c, message)), types.ErrorCode(code), http.StatusForbidden, types.ErrOptionWithSkipRetry())
+	body := i18n.T(c, message)
+	if j, ok := moderationJob(c); ok && strings.TrimSpace(j.Settings.BlockMessage) != "" {
+		body = j.Settings.BlockMessage
+	}
+	return types.NewErrorWithStatusCode(errors.New(body), types.ErrorCode(code), http.StatusForbidden, types.ErrOptionWithSkipRetry())
 }
 
 func moderationUnavailable(c *gin.Context, err error) *types.NewAPIError {
 	common.SysError("session moderation check failed: " + err.Error())
-	return types.NewErrorWithStatusCode(errors.New(i18n.T(c, "moderation.unavailable")), types.ErrorCode("session_moderation_unavailable"), http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
+	return types.NewErrorWithStatusCode(errors.New(i18n.T(c, i18n.MsgModerationUnavailable)), types.ErrorCode("session_moderation_unavailable"), http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
 }
 
 // CheckSessionModeration pins the configuration to one logical request across routing and retries.
@@ -207,7 +221,7 @@ func CheckSessionModeration(c *gin.Context, info *relaycommon.RelayInfo) *types.
 			}
 			return moderationUnavailable(c, err)
 		}
-		if s.Mode == "off" || slices.Contains(s.Exempt, info.UserId) {
+		if s.Mode == "off" || slices.Contains(s.Exempt, info.UserId) || (len(s.Groups) > 0 && !slices.Contains(s.Groups, info.UsingGroup)) {
 			j = engine.Job{Settings: engine.Settings{Mode: "off"}, Event: engine.Event{RequestID: request}}
 		} else {
 			j = newModerationJob(c, info, s, request)
@@ -381,11 +395,8 @@ func ObserveSessionModerationSafety(c *gin.Context, info *relaycommon.RelayInfo,
 		recordUpstreamModeration(c, info, upstreamSafety(root.Get("message").String(), root.Get("code").String()))
 		return
 	}
-	for _, choice := range root.Get("choices").Array() {
-		if choice.Get("finish_reason").String() == "content_filter" {
-			recordUpstreamModeration(c, info, "content_filter")
-			return
-		}
+	if reason := root.Get("promptFeedback.blockReason").String(); reason != "" {
+		ObserveGeminiPromptBlock(c, info, reason)
 	}
 }
 

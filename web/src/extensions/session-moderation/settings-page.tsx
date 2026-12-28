@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
 import { ShieldCheck } from 'lucide-react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { StaticDataTable } from '@/components/data-table'
@@ -25,6 +26,7 @@ import { ErrorState } from '@/components/error-state'
 import { SectionPageLayout } from '@/components/layout'
 import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { formatTimestamp } from '@/lib/format'
 
@@ -42,7 +44,7 @@ export function SessionModerationSettingsPage() {
   })
   const data = settings.data
   return (
-    <SectionPageLayout>
+    <SectionPageLayout fixedContent>
       <SectionPageLayout.Title
         icon={ShieldCheck}
         eyebrow='SESSION MODERATION'
@@ -58,57 +60,93 @@ export function SessionModerationSettingsPage() {
           <ErrorState onRetry={() => void settings.refetch()} />
         )}
         {data && (
-          <Tabs defaultValue='overview' className='gap-6 pb-6'>
-            <div className='flex flex-wrap items-center justify-between gap-3'>
-              <TabsList className='h-auto max-w-full flex-wrap justify-start'>
-                <TabsTrigger value='overview'>{t('Overview')}</TabsTrigger>
-                <TabsTrigger value='records'>
-                  {t('Moderation records')}
-                </TabsTrigger>
-                <TabsTrigger value='upstream'>
-                  {t('Upstream refusal')}
-                </TabsTrigger>
-                <TabsTrigger value='sessions'>{t('Sessions')}</TabsTrigger>
-                <TabsTrigger value='users'>{t('Risk users')}</TabsTrigger>
-                <TabsTrigger value='settings'>{t('Settings')}</TabsTrigger>
-              </TabsList>
-              <span className='text-sm font-medium'>
-                <Value code={data.mode} />
-              </span>
-            </div>
-            <TabsContent value='overview'>
-              <Dashboard />
-            </TabsContent>
-            {(['records', 'upstream', 'sessions', 'users'] as const).map(
-              (view) => (
-                <TabsContent key={view} value={view}>
-                  <Records view={view} settings={data} />
-                </TabsContent>
-              )
-            )}
-            <TabsContent value='settings' keepMounted>
-              <SettingsForm settings={data} />
-            </TabsContent>
-          </Tabs>
+          <ModerationPanel settings={data} canRelease accessKey='root' />
         )}
       </SectionPageLayout.Content>
     </SectionPageLayout>
   )
 }
-function Dashboard() {
+
+export function ModerationPanel({
+  settings: data,
+  canRelease,
+  accessKey,
+}: {
+  settings?: Settings
+  canRelease: boolean
+  accessKey: string
+}) {
+  const { t } = useTranslation()
+  return (
+    <Tabs defaultValue='overview' className='h-full min-h-0 gap-3'>
+      <div className='flex shrink-0 items-center justify-between gap-3'>
+        <TabsList className='max-w-full min-w-0 justify-start overflow-x-auto'>
+          <TabsTrigger value='overview'>{t('Overview')}</TabsTrigger>
+          <TabsTrigger value='records'>{t('Moderation records')}</TabsTrigger>
+          <TabsTrigger value='upstream'>{t('Upstream refusal')}</TabsTrigger>
+          <TabsTrigger value='sessions'>{t('Sessions')}</TabsTrigger>
+          <TabsTrigger value='users'>{t('Risk users')}</TabsTrigger>
+          {data && <TabsTrigger value='settings'>{t('Settings')}</TabsTrigger>}
+        </TabsList>
+        {data && (
+          <span className='hidden shrink-0 text-sm font-medium sm:block'>
+            <Value code={data.mode} />
+          </span>
+        )}
+      </div>
+      <TabsContent value='overview' className='min-h-0 overflow-auto'>
+        <Dashboard accessKey={accessKey} />
+      </TabsContent>
+      {(['records', 'upstream', 'sessions', 'users'] as const).map((view) => (
+        <TabsContent key={view} value={view} className='min-h-0 min-w-0'>
+          <Records
+            key={accessKey}
+            view={view}
+            settings={data}
+            accessKey={accessKey}
+            canRelease={canRelease}
+          />
+        </TabsContent>
+      ))}
+      {data && (
+        <TabsContent
+          value='settings'
+          className='min-h-0 overflow-auto'
+          keepMounted
+        >
+          <SettingsForm settings={data} />
+        </TabsContent>
+      )}
+    </Tabs>
+  )
+}
+function Dashboard({ accessKey }: { accessKey: string }) {
+  const [range, setRange] = useState(7)
   const { t } = useTranslation()
   const { number } = useLabels()
   const query = useQuery({
-    queryKey: ['session-moderation', 'overview'],
-    queryFn: () => read<Overview>('/overview'),
+    queryKey: ['session-moderation', accessKey, 'overview', range],
+    queryFn: () => read<Overview>('/overview', { days: range }),
   })
   if (query.isPending) return <LoadingState />
   if (query.isError) return <ErrorState onRetry={() => void query.refetch()} />
-  const { days, queue, timings } = query.data
+  const { days, queue, timings = [], distribution = [] } = query.data
   return (
     <div className='space-y-5'>
       <div className='flex flex-wrap items-center justify-between gap-3'>
-        <h3 className='font-semibold'>{t('Review queue')}</h3>
+        <label className='flex items-center gap-2 text-sm'>
+          {t('Days')}
+          <NativeSelect
+            value={String(range)}
+            onChange={(event) => setRange(Number(event.target.value))}
+          >
+            {Array.from({ length: 30 }, (_, i) => (
+              <NativeSelectOption key={i} value={String(i + 1)}>
+                {number(i + 1)}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+        </label>
         <Button
           variant='outline'
           disabled={query.isFetching}
@@ -117,24 +155,38 @@ function Dashboard() {
           {t('Refresh')}
         </Button>
       </div>
-      <dl className='grid gap-3 sm:grid-cols-3'>
-        {[
-          { label: t('Pending'), value: queue.pending },
-          { label: t('Running'), value: queue.running },
-          { label: t('Dropped'), value: queue.dropped },
-        ].map(({ label, value }) => (
-          <div
-            key={label}
-            className='console-surface bg-card space-y-2 rounded-xl border p-4'
-          >
-            <dt className='text-muted-foreground text-sm'>{label}</dt>
-            <dd className='text-xl font-semibold tabular-nums'>
-              {number(value)}
-            </dd>
-          </div>
-        ))}
-      </dl>
-      {queue.last_error && (
+      {queue && (
+        <>
+          <h3 className='font-semibold'>{t('Review queue')}</h3>
+          <dl className='grid gap-3 sm:grid-cols-3'>
+            {[
+              { label: t('Checked'), value: queue.checked ?? 0 },
+              { label: t('Allowed'), value: queue.allowed ?? 0 },
+              {
+                label: t('Blocked requests'),
+                value: queue.blocked_requests ?? 0,
+              },
+              { label: t('Errors'), value: queue.errors ?? 0 },
+              { label: t('Pending'), value: queue.pending },
+              { label: t('Running'), value: queue.running },
+              { label: t('Dropped'), value: queue.dropped },
+              { label: t('Skipped'), value: queue.skipped ?? 0 },
+              { label: t('Consecutive failures'), value: queue.failures ?? 0 },
+            ].map(({ label, value }) => (
+              <div
+                key={label}
+                className='console-surface bg-card space-y-2 rounded-xl border p-4'
+              >
+                <dt className='text-muted-foreground text-sm'>{label}</dt>
+                <dd className='text-xl font-semibold tabular-nums'>
+                  {number(value)}
+                </dd>
+              </div>
+            ))}
+          </dl>
+        </>
+      )}
+      {queue?.last_error && (
         <p className='text-sm'>
           {t('Last error')} · <Value code={queue.last_error} /> ·{' '}
           {formatTimestamp(queue.paused_until)}
@@ -184,6 +236,32 @@ function Dashboard() {
             cell: (d) => number(d.reviews),
           },
           {
+            id: 'errors',
+            header: t('Errors'),
+            cell: (d) => number(d.errors ?? 0),
+          },
+          {
+            id: 'partial',
+            header: t('Partial reviews'),
+            cell: (d) => number(d.partial ?? 0),
+          },
+          {
+            id: 'violations',
+            header: t('Violation rate'),
+            cell: (d) =>
+              d.reviews
+                ? `${number((100 * (d.violations ?? 0)) / d.reviews)}%`
+                : '—',
+          },
+          {
+            id: 'flagged',
+            header: t('Flagged session rate'),
+            cell: (d) =>
+              d.checked_sessions
+                ? `${number((100 * d.flagged_sessions) / d.checked_sessions)}%`
+                : '—',
+          },
+          {
             id: 'risk',
             header: t('Risk sessions'),
             cell: (d) => number(d.risks),
@@ -208,6 +286,25 @@ function Dashboard() {
           },
         ]}
       />
+      {distribution.length > 0 && (
+        <StaticDataTable
+          data={distribution}
+          getRowKey={(r) => `${r.category}-${r.action}`}
+          columns={[
+            {
+              id: 'category',
+              header: t('Category'),
+              cell: (r) => <Value code={r.category} />,
+            },
+            {
+              id: 'action',
+              header: t('Action'),
+              cell: (r) => <Value code={r.action} />,
+            },
+            { id: 'hits', header: t('Requests'), cell: (r) => number(r.hits) },
+          ]}
+        />
+      )}
     </div>
   )
 }

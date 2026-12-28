@@ -2,8 +2,12 @@ package service
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
+	"fmt"
+	"html"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -11,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/extensions/sessionmoderation/engine"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/requestcontent"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 )
 
@@ -21,7 +26,11 @@ type moderationQueue struct {
 	revision  int64
 	failures  int
 	until     time.Time
-	timer     *time.Timer
+	checked   int64
+	blocked   int64
+	allowed   int64
+	failed    int64
+	skipped   int64
 	dropped   int64
 	lastError string
 }
@@ -32,7 +41,10 @@ func ModerationStats() map[string]any {
 	q := &moderationWork
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	return map[string]any{"pending": len(q.pending), "running": len(q.running), "dropped": q.dropped, "last_error": q.lastError, "paused_until": max(0, q.until.Unix())}
+	return map[string]any{
+		"failures": q.failures, "checked": q.checked, "allowed": q.allowed, "blocked_requests": q.blocked, "errors": q.failed, "skipped": q.skipped,
+		"pending": len(q.pending), "running": len(q.running), "dropped": q.dropped, "last_error": q.lastError, "paused_until": max(0, q.until.Unix()),
+	}
 }
 
 func (q *moderationQueue) configure(revision int64) {
@@ -47,10 +59,6 @@ func (q *moderationQueue) configure(revision int64) {
 	q.failures = 0
 	q.until = time.Time{}
 	q.lastError = ""
-	if q.timer != nil {
-		q.timer.Stop()
-		q.timer = nil
-	}
 }
 
 func ResetModerationQueue(revision int64) {
@@ -60,50 +68,69 @@ func ResetModerationQueue(revision int64) {
 	q.configure(revision)
 }
 
+func retryModeration(jobs ...engine.Job) {
+	if len(jobs) == 0 || jobs[0].Settings.First == 1 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := engine.RetryNext(model.DB.WithContext(ctx), jobs); err != nil {
+		common.SysError("session moderation reschedule failed")
+	}
+}
+
 func (q *moderationQueue) enqueue(j engine.Job) {
 	q.mu.Lock()
-	defer q.mu.Unlock()
+	dropped := q.admit(j)
+	q.dispatch()
+	q.mu.Unlock()
+	if dropped != nil {
+		retryModeration(*dropped)
+	}
+}
+
+func (q *moderationQueue) admit(j engine.Job) *engine.Job {
 	q.configure(j.Settings.Revision)
 	if j.Settings.Revision != q.revision {
-		return
+		return nil
+	}
+	if time.Now().Before(q.until) {
+		q.skipped++
+		return &j
 	}
 	for i, old := range q.pending {
 		if old.Event.Session == j.Event.Session {
 			if old.Turn < j.Turn && (!old.Sample.Priority || j.Sample.Priority) && (!old.Sample.Urgent || j.Sample.Urgent) {
+				j.Expedited = j.Expedited || old.Expedited
 				q.pending[i] = j
+			} else if old.Turn < j.Turn {
+				q.skipped++
+				return &j
 			}
-			return
+			return nil
 		}
 	}
-	if len(q.pending) >= j.Settings.Capacity {
-		q.dropped++
-		if j.Sample.Priority {
-			for i, old := range q.pending {
-				if !old.Sample.Priority {
-					q.pending[i] = j
-					break
-				}
+	if len(q.pending) < j.Settings.Capacity {
+		q.pending = append(q.pending, j)
+		return nil
+	}
+	q.dropped++
+	if j.Expedited {
+		for i, old := range q.pending {
+			if !old.Expedited {
+				q.pending[i] = j
+				return &old
 			}
 		}
-		return
 	}
-	q.pending = append(q.pending, j)
-	q.dispatch()
+	return &j
 }
 
 // Called under mu. Launch at most the configured number of workers, including
 // synchronous requests, and never overlap two checks of the same session.
 func (q *moderationQueue) dispatch() {
 	for len(q.pending) > 0 && len(q.running) < q.pending[0].Settings.Workers {
-		if delay := time.Until(q.until); delay > 0 {
-			if q.timer == nil {
-				q.timer = time.AfterFunc(delay, func() {
-					q.mu.Lock()
-					defer q.mu.Unlock()
-					q.timer = nil
-					q.dispatch()
-				})
-			}
+		if time.Now().Before(q.until) {
 			return
 		}
 		index := -1
@@ -115,7 +142,7 @@ func (q *moderationQueue) dispatch() {
 				index = i
 				break
 			}
-			if index < 0 || (j.Sample.Priority && !q.pending[index].Sample.Priority) {
+			if index < 0 || (j.Expedited && !q.pending[index].Expedited) {
 				index = i
 			}
 		}
@@ -142,6 +169,98 @@ func (q *moderationQueue) syncReview(ctx context.Context, j engine.Job) engine.E
 	return q.execute(ctx, j)
 }
 
+// Redis coordinates short-lived worker leases only. SQL remains authoritative
+// for holds and sampling cursors even after Redis eviction or failover.
+func moderationPauseKey(s engine.Settings) string {
+	return "session_moderation:v1:pause:" + s.Digest("revision", fmt.Sprint(s.Revision))
+}
+
+func claimModeration(ctx context.Context, j engine.Job) (func(), bool) {
+	client := common.RDB
+	if !common.RedisEnabled || client == nil || !j.Settings.External {
+		return nil, true
+	}
+	ctx, cancel := context.WithTimeout(ctx, 150*time.Millisecond)
+	defer cancel()
+	key := "session_moderation:v1:worker:" + j.Event.Session
+	owner := rand.Text()
+	const claim = `if redis.call('exists', KEYS[1]) == 1 then return 0 end
+ if redis.call('set', KEYS[2],ARGV[1],'NX','EX',ARGV[2]) then return 1 end
+ return 0`
+	acquired, err := client.Eval(ctx, claim, []string{moderationPauseKey(j.Settings), key}, owner, j.Settings.Timeout+5).Int()
+	if err != nil {
+		return nil, true
+	}
+	if acquired == 0 {
+		return nil, false
+	}
+	return func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+		defer cancel()
+		client.Eval(cleanup, `if redis.call('get',KEYS[1]) == ARGV[1] then return redis.call('del',KEYS[1]) end return 0`, []string{key}, owner)
+	}, true
+}
+
+func (q *moderationQueue) finish(j engine.Job, verdict string) {
+	q.mu.Lock()
+	delete(q.running, j.Event.Session)
+	var discarded []engine.Job
+	var pause time.Duration
+	if j.Settings.Revision == q.revision {
+		switch verdict {
+		case "invalid_review", "output_limit", "reviewer_unavailable", "rate_limited":
+			q.failed++
+			q.failures++
+			q.lastError = verdict
+			delay := min(300, 5<<min(q.failures-1, 6))
+			if verdict == "rate_limited" {
+				delay = max(30, delay)
+			}
+			pause = time.Duration(delay) * time.Second
+			q.until = time.Now().Add(pause)
+			discarded, q.pending = q.pending, nil
+			q.skipped += int64(len(discarded))
+		case "allow", "unsafe", "uncertain":
+			q.checked++
+			if verdict == "allow" && j.Sample.Partial == "" {
+				q.allowed++
+			}
+			// A concurrent success from before the failure cannot clear a pause.
+			if !time.Now().Before(q.until) {
+				q.failures, q.lastError, q.until = 0, "", time.Time{}
+			}
+		default:
+			q.skipped++
+		}
+	}
+	q.dispatch()
+	q.mu.Unlock()
+	if pause > 0 && common.RedisEnabled && common.RDB != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+		defer cancel()
+		common.RDB.Set(ctx, moderationPauseKey(j.Settings), verdict, pause)
+	}
+	retryModeration(discarded...)
+}
+
+// A test of an unrelated draft must never clear the live circuit breaker.
+func ResumeModeration(ctx context.Context, draft engine.Settings) {
+	saved, err := engine.Load(model.DB.WithContext(ctx))
+	if err != nil || !saved.SamePolicy(draft) {
+		return
+	}
+	q := &moderationWork
+	q.mu.Lock()
+	if q.revision == saved.Revision {
+		q.failures, q.lastError, q.until = 0, "", time.Time{}
+		q.dispatch()
+	}
+	q.mu.Unlock()
+	if common.RedisEnabled && common.RDB != nil {
+		common.RDB.Del(ctx, moderationPauseKey(saved))
+	}
+}
+
 func (q *moderationQueue) execute(ctx context.Context, j engine.Job) (result engine.Event) {
 	var verdict string
 	defer func() {
@@ -149,34 +268,25 @@ func (q *moderationQueue) execute(ctx context.Context, j engine.Job) (result eng
 			verdict = "reviewer_unavailable"
 			common.SysError("session moderation worker failed")
 		}
-		q.mu.Lock()
-		defer q.mu.Unlock()
-		delete(q.running, j.Event.Session)
-		if j.Settings.Revision == q.revision {
-			switch verdict {
-			case "invalid_review", "reviewer_unavailable", "rate_limited":
-				q.failures++
-				q.lastError = verdict
-				delay := min(300, 5<<min(q.failures-1, 6))
-				if verdict == "rate_limited" {
-					delay = max(30, delay)
-				}
-				q.until = time.Now().Add(time.Duration(delay) * time.Second)
-			case "allow", "unsafe", "uncertain":
-				if time.Now().After(q.until) {
-					q.failures = 0
-					q.lastError = ""
-					q.until = time.Time{}
-				}
-			}
-		}
-		q.dispatch()
+		q.finish(j, verdict)
 	}()
 	var cfg engine.Config
 	if model.DB.WithContext(ctx).Select("revision").First(&cfg, 1).Error != nil || cfg.Revision != j.Settings.Revision {
 		return result
 	}
+	release, ok := claimModeration(ctx, j)
+	if !ok {
+		retryModeration(j)
+		return result
+	}
+	if release != nil {
+		defer release()
+	}
 	a := RunModerationReview(ctx, &j)
+	if ctx.Err() != nil {
+		retryModeration(j)
+		return result
+	}
 	verdict = a.Verdict
 	return recordModeration(j, a)
 }
@@ -202,18 +312,36 @@ func notifyModeration(e engine.Event, s engine.Settings) {
 	if model.DB.Select("revision").First(&cfg, 1).Error != nil || cfg.Revision != s.Revision || s.Mode != "enforce" {
 		return
 	}
-	if s.NotifyAdmin {
+	if s.NotifyAdmin && (e.Scope != "" || e.Kind == "upstream" || s.Rules[e.Category].Alert) {
 		NotifyChannelWatchers("session_moderation", func(lang string) (string, string) {
-			return i18n.Translate(lang, "moderation.subject"), i18n.Translate(lang, "moderation.alert", map[string]any{"user": e.UserID, "channel": e.ChannelID, "event": e.ID})
+			return i18n.Translate(lang, i18n.MsgModerationSubject), i18n.Translate(lang, i18n.MsgModerationAlert, map[string]any{"user": e.UserID, "channel": e.ChannelID, "event": e.ID})
 		})
 	}
-	if s.NotifyUser && e.Scope != "" {
+	if s.NotifyUser && (e.Scope != "" || e.WarnUser) {
 		user, err := model.GetUserById(e.UserID, false)
 		if err != nil {
 			return
 		}
 		settings := user.GetSetting()
-		err = NotifyUser(user.Id, user.Email, settings, dto.NewNotify("session_moderation", i18n.Translate(settings.Language, "moderation.subject"), i18n.Translate(settings.Language, "moderation.restricted"), nil))
+		fields := map[string]any{
+			"count": s.WarnAfter, "event": e.ID, "token": e.TokenID,
+			"model": requestcontent.Redact(strings.Join(strings.Fields(e.Model), " ")),
+			"time":  time.Unix(e.Created, 0).UTC().Format("2006-01-02 15:04 UTC"), "minutes": s.HoldMinutes,
+			"category": i18n.Translate(settings.Language, "moderation.category."+e.Category),
+		}
+		var message string
+		if e.WarnUser {
+			message = i18n.Translate(settings.Language, i18n.MsgModerationWarning, fields)
+		} else {
+			message = i18n.Translate(settings.Language, i18n.MsgModerationHold, fields)
+			if s.BlockMessage != "" {
+				message += " " + requestcontent.Redact(s.BlockMessage)
+			}
+		}
+		if settings.NotifyType != dto.NotifyTypeBark && settings.NotifyType != dto.NotifyTypeGotify {
+			message = html.EscapeString(message)
+		}
+		err = NotifyUser(user.Id, user.Email, settings, dto.NewNotify("session_moderation", i18n.Translate(settings.Language, i18n.MsgModerationSubject), message, nil))
 		if err != nil {
 			common.SysError("session moderation notification failed")
 		}

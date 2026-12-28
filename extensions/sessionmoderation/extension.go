@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"reflect"
 	"strconv"
 	"time"
 
@@ -13,23 +14,27 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/requestcontent"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
 	"gorm.io/gorm"
 )
 
 func RegisterRoutes(api *gin.RouterGroup) {
-	admin := api.Group("/extensions/session-moderation/admin", middleware.RootAuth(), middleware.DisableCache())
+	const prefix = "/extensions/session-moderation/admin"
+	admin := api.Group(prefix, middleware.RootAuth(), middleware.DisableCache())
+	staff := api.Group(prefix, middleware.AdminAuth(), middleware.DisableCache(), middleware.RequirePermission(authz.ModerationView))
 	admin.GET("/settings", func(c *gin.Context) {
 		s, err := engine.Load(model.DB.WithContext(c.Request.Context()))
 		respond(c, s, err)
 	})
 	admin.GET("/channels", channels)
-	admin.GET("/overview", overview)
-	admin.GET("/records", records)
-	admin.GET("/records/:id", detail)
+	staff.GET("/overview", overview)
+	staff.GET("/records", records)
+	staff.GET("/records/:id", detail)
 	write := admin.Group("", middleware.StrictSessionCookieOriginGuard(), middleware.UserCriticalRateLimit("session-moderation"))
 	write.PUT("/settings", save)
-	write.POST("/review", review)
+	staff.POST("/review", middleware.RequirePermission(authz.ModerationUnblock), middleware.StrictSessionCookieOriginGuard(), middleware.UserCriticalRateLimit("session-moderation"), review)
 	write.POST("/test", test)
 }
 
@@ -52,18 +57,82 @@ func channels(c *gin.Context) {
 	respond(c, rows, err)
 }
 
+// Only validate the submitted document strictly. Persisted settings can come
+// from an older gateway version and are upgraded by engine.Load.
+func decodePolicy(data common.RawMessage) (engine.Settings, error) {
+	s := engine.SettingsForDecode()
+	if common.Unmarshal(data, &s) != nil || s.Validate() != nil {
+		return s, engine.ErrInvalid
+	}
+	root := gjson.ParseBytes(data)
+	if !validPolicyFields(root, reflect.TypeFor[engine.Settings]()) {
+		return s, engine.ErrInvalid
+	}
+	seen := map[string]bool{}
+	valid := true
+	root.Get("rules").ForEach(func(k, v gjson.Result) bool {
+		if seen[k.String()] || !validPolicyFields(v, reflect.TypeFor[engine.Rule]()) {
+			valid = false
+			return false
+		}
+		seen[k.String()] = true
+		return true
+	})
+	if !valid || len(seen) != len(s.Rules) {
+		return s, engine.ErrInvalid
+	}
+	return s, nil
+}
+
+func validPolicyFields(value gjson.Result, typ reflect.Type) bool {
+	allowed := map[string]bool{}
+	for i := range typ.NumField() {
+		if name := typ.Field(i).Tag.Get("json"); name != "" {
+			allowed[name] = true
+		}
+	}
+	valid := value.IsObject()
+	value.ForEach(func(k, v gjson.Result) bool {
+		valid = allowed[k.String()] && v.Type != gjson.Null
+		delete(allowed, k.String())
+		return valid
+	})
+	return valid
+}
+
 func save(c *gin.Context) {
-	var s engine.Settings
+	var raw common.RawMessage
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 128<<10)
-	if common.DecodeJsonBody(c.Request.Body, &s) != nil || s.Validate() != nil || (s.Mode != "off" && service.ValidateModerationChannel(c.Request.Context(), s) != nil) {
+	if common.DecodeJsonBody(c.Request.Body, &raw) != nil {
 		respond(c, nil, engine.ErrInvalid)
 		return
 	}
-	s, err := engine.Save(model.DB.WithContext(c.Request.Context()), s, c.GetInt("id"))
-	if err == nil {
-		service.ResetModerationQueue(s.Revision)
+	s, err := decodePolicy(raw)
+	if err != nil || (s.Mode != "off" && service.ValidateModerationChannel(c.Request.Context(), s) != nil) {
+		respond(c, nil, engine.ErrInvalid)
+		return
 	}
-	respond(c, s, err)
+	db := model.DB.WithContext(c.Request.Context())
+	previous, err := engine.Load(db)
+	if err != nil {
+		respond(c, nil, err)
+		return
+	}
+	updated, err := engine.Save(db, s, c.GetInt("id"))
+	if err == nil {
+		var changed []string
+		typ := reflect.TypeFor[engine.Settings]()
+		before, after := reflect.ValueOf(previous), reflect.ValueOf(s)
+		for i := range typ.NumField() {
+			name := typ.Field(i).Tag.Get("json")
+			if name != "" && !reflect.DeepEqual(before.Field(i).Interface(), after.Field(i).Interface()) {
+				changed = append(changed, name)
+			}
+		}
+		middleware.SetAdminAuditParams(c, model.AuditFields{"fields": changed})
+		service.ResetModerationQueue(updated.Revision)
+	}
+	respond(c, updated, err)
 }
 
 func review(c *gin.Context) {
@@ -76,22 +145,35 @@ func review(c *gin.Context) {
 		respond(c, nil, engine.ErrInvalid)
 		return
 	}
-	respond(c, nil, engine.Review(model.DB.WithContext(c.Request.Context()), req.ID, req.Action, c.GetInt("id"), time.Now()))
+	if c.GetInt("role") != common.RoleRootUser && req.Action != "release" {
+		c.AbortWithStatus(http.StatusForbidden)
+		return
+	}
+	err := engine.Review(model.DB.WithContext(c.Request.Context()), req.ID, req.Action, c.GetInt("id"), time.Now())
+	if err == nil {
+		middleware.SetAdminAuditParams(c, model.AuditFields{"event_id": req.ID, "decision": req.Action})
+	}
+	respond(c, nil, err)
 }
 
 func test(c *gin.Context) {
 	var req struct {
-		Settings engine.Settings
+		Settings common.RawMessage
 		Body     string
 		Semantic bool
 		EventID  int64 `json:"event_id"`
 	}
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
-	if common.DecodeJsonBody(c.Request.Body, &req) != nil || req.Settings.Validate() != nil || (req.Semantic && !req.Settings.External) {
+	if common.DecodeJsonBody(c.Request.Body, &req) != nil {
 		respond(c, nil, engine.ErrInvalid)
 		return
 	}
-	j := engine.Job{Settings: req.Settings}
+	s, err := decodePolicy(req.Settings)
+	if err != nil || (req.Semantic && !s.External) {
+		respond(c, nil, engine.ErrInvalid)
+		return
+	}
+	j := engine.Job{Settings: s}
 	if req.EventID > 0 {
 		var event engine.Event
 		if err := model.DB.WithContext(c.Request.Context()).First(&event, req.EventID).Error; err != nil {
@@ -104,16 +186,71 @@ func test(c *gin.Context) {
 			return
 		}
 		j.Event.ChannelID, j.Event.Kind = event.ChannelID, event.Kind
-		j.Sample = req.Settings.Sample(requestcontent.Input{Segments: segments, Uninspected: event.Partial})
+		j.Sample = s.Sample(requestcontent.Input{Segments: segments, Uninspected: event.Partial})
 	} else if req.Body != "" {
-		segments, partial := requestcontent.Extract([]byte(req.Body), "openai_responses")
-		j.Sample = req.Settings.Sample(requestcontent.Input{Segments: segments, Uninspected: partial})
+		segments, partial := requestcontent.Conversation([]byte(req.Body), "openai_responses")
+		j.Sample = s.Sample(requestcontent.Input{Segments: segments, Uninspected: partial})
 	}
 	a := engine.Assessment{Verdict: "uninspected"}
 	if req.Semantic {
 		a = service.RunModerationReview(c.Request.Context(), &j)
+		if a.Verdict == "unsafe" || a.Verdict == "allow" || a.Verdict == "uncertain" {
+			service.ResumeModeration(c.Request.Context(), s)
+		}
 	}
-	respond(c, gin.H{"sample": j.Sample, "assessment": a, "action": req.Settings.Action(a, j.Sample.Partial), "prompt": req.Settings.Prompt(), "tokens": j.Event.Tokens, "latency_ms": j.Event.LatencyMS}, nil)
+	var prompt string
+	if s.Reviewer == engine.GeminiDecision2 {
+		decisions, err := s.Decisions(j.Sample)
+		if err != nil {
+			respond(c, nil, err)
+			return
+		}
+		data, err := common.Marshal(decisions.Questions)
+		if err != nil {
+			respond(c, nil, err)
+			return
+		}
+		formatted, err := common.IndentJson(data)
+		if err != nil {
+			respond(c, nil, err)
+			return
+		}
+		prompt = string(formatted)
+	} else {
+		prompt = s.Prompt()
+	}
+	respond(c, gin.H{"reviewer": j.Event.Reviewer, "sample": j.Sample, "assessment": a, "action": s.Action(a, j.Sample.Partial), "prompt": prompt, "tokens": j.Event.Tokens, "latency_ms": j.Event.LatencyMS}, nil)
+}
+
+func visibleEvents(c *gin.Context) *gorm.DB {
+	db := model.DB.WithContext(c.Request.Context()).Model(&engine.Event{})
+	if c.GetInt("role") != common.RoleRootUser {
+		db = db.Where("mode = ? AND action <> ?", "enforce", "observe")
+	}
+	return db
+}
+
+type eventRecord struct {
+	engine.Event
+	Username string `json:"username"`
+	*hourlyGroup
+}
+
+// Resolve only the users on the visible page. Deleted accounts keep their IDs.
+func recordUsernames(ctx context.Context, ids []int) (map[int]string, error) {
+	names := make(map[int]string, len(ids))
+	if len(ids) == 0 {
+		return names, nil
+	}
+	var users []struct {
+		ID       int
+		Username string
+	}
+	err := model.DB.WithContext(ctx).Model(&model.User{}).Select("id", "username").Where("id IN ?", ids).Find(&users).Error
+	for _, user := range users {
+		names[user.ID] = user.Username
+	}
+	return names, err
 }
 
 func detail(c *gin.Context) {
@@ -123,14 +260,55 @@ func detail(c *gin.Context) {
 		return
 	}
 	var e engine.Event
-	err = model.DB.WithContext(c.Request.Context()).First(&e, id).Error
-	respond(c, e, err)
+	db := visibleEvents(c)
+	if !authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ModerationExcerpts) {
+		db = db.Omit("excerpt", "reason", "evidence")
+	}
+	err = db.First(&e, id).Error
+	if err != nil {
+		respond(c, nil, err)
+		return
+	}
+	names, err := recordUsernames(c.Request.Context(), []int{e.UserID})
+	respond(c, eventRecord{Event: e, Username: names[e.UserID]}, err)
+}
+
+// Older clients use page and expect a bare array with a 26th lookahead row.
+// For the console, count the filtered result (including any GROUP BY) before paging.
+func recordPage(c *gin.Context, db *gorm.DB, order string, rows any) (*common.PageInfo, error) {
+	if !c.Request.URL.Query().Has("p") && !c.Request.URL.Query().Has("page_size") {
+		page, _ := strconv.Atoi(c.Query("page"))
+		page = min(100000, max(1, page))
+		return nil, db.Order(order).Offset((page - 1) * 25).Limit(26).Find(rows).Error
+	}
+	page := common.GetPageQuery(c)
+	page.Page = min(100000, max(1, page.Page))
+	page.PageSize = max(1, page.PageSize)
+	var total int64
+	matches := db.Session(&gorm.Session{}).Select("1")
+	err := model.DB.WithContext(c.Request.Context()).Table("(?) AS matches", matches).Count(&total).Error
+	if err != nil {
+		return nil, err
+	}
+	page.SetTotal(int(total))
+	err = db.Order(order).Offset(page.GetStartIdx()).Limit(page.PageSize).Find(rows).Error
+	return page, err
+}
+
+func respondPage(c *gin.Context, page *common.PageInfo, rows any, err error) {
+	if page == nil {
+		respond(c, rows, err)
+		return
+	}
+	page.SetItems(rows)
+	respond(c, page, err)
 }
 
 func records(c *gin.Context) {
-	db := model.DB.WithContext(c.Request.Context())
-	page, _ := strconv.Atoi(c.Query("page"))
-	page = min(100000, max(1, page))
+	db := visibleEvents(c)
+	if c.Query("view") == "sessions" {
+		db = model.DB.WithContext(c.Request.Context()).Model(&engine.State{})
+	}
 	if uid := c.Query("user"); uid != "" {
 		id, err := strconv.Atoi(uid)
 		if err != nil || id <= 0 {
@@ -139,66 +317,203 @@ func records(c *gin.Context) {
 		}
 		db = db.Where("user_id = ?", id)
 	}
-	db = db.Offset((page - 1) * 25).Limit(26)
+	if username := c.Query("username"); username != "" {
+		users := model.DB.WithContext(c.Request.Context()).Model(&model.User{}).Select("id").Where("username = ?", username)
+		db = db.Where("user_id IN (?)", users)
+	}
 	switch c.Query("view") {
 	case "sessions":
-		var rows []engine.State
-		if c.Query("active") == "true" {
+		var rows []struct {
+			engine.State
+			Username string `gorm:"-" json:"username"`
+		}
+		if c.Query("active") == "true" || c.GetInt("role") != common.RoleRootUser {
 			db = db.Where("expires_at > ?", time.Now().Unix())
 		}
-		err := db.Order("expires_at DESC, last_seen DESC, id").Find(&rows).Error
-		respond(c, rows, err)
-	case "users":
-		var rows []struct {
-			UserID    int   `json:"user_id"`
-			Incidents int64 `json:"incidents"`
-			Sessions  int64 `json:"sessions"`
-			Keys      int64 `gorm:"column:key_count" json:"keys"`
-		}
-		err := db.Model(&engine.Event{}).Select("user_id, COUNT(DISTINCT request_id) AS incidents, COUNT(DISTINCT session) AS sessions, COUNT(DISTINCT token_id) AS key_count").Where("(kind = ? OR verdict = ?) AND review <> ?", "upstream", "unsafe", "false_positive").Group("user_id").Order("incidents DESC, user_id").Scan(&rows).Error
-		respond(c, rows, err)
-	default:
-		var rows []engine.Event
-		if c.Query("view") == "upstream" {
-			db = db.Where("kind = ?", "upstream")
-		}
-		for _, key := range []string{"request_id", "category", "session", "mode", "action", "verdict"} {
-			if value := c.Query(key); value != "" {
-				db = db.Where(key+" = ?", value)
-			}
-		}
-		err := db.Omit("excerpt", "reason", "evidence").Order("id DESC").Find(&rows).Error
-		respond(c, rows, err)
-	}
-}
-
-func overview(c *gin.Context) {
-	db := model.DB.WithContext(c.Request.Context()).Model(&engine.Event{})
-	today := time.Now().UTC().Truncate(24 * time.Hour).Unix()
-	type stats struct {
-		Day            int64 `json:"day"`
-		Reviews        int64 `json:"reviews"`
-		Refusals       int64 `json:"refusals"`
-		Risks          int64 `json:"risks"`
-		Tokens         int64 `json:"tokens"`
-		FalsePositives int64 `json:"false_positives"`
-		Reviewed       int64 `json:"reviewed"`
-	}
-	days := make([]stats, 7)
-	for i := range days {
-		day := today - int64(i)*86400
-		err := db.Session(&gorm.Session{}).Select(`COUNT(CASE WHEN kind = 'review' AND verdict <> 'uninspected' THEN 1 END) AS reviews,
- COUNT(CASE WHEN kind = 'upstream' THEN 1 END) AS refusals,
- COUNT(DISTINCT CASE WHEN verdict = 'unsafe' OR kind = 'upstream' THEN session END) AS risks,
- COALESCE(SUM(tokens),0) AS tokens, COUNT(CASE WHEN review = 'false_positive' THEN 1 END) AS false_positives,
- COUNT(CASE WHEN review <> '' THEN 1 END) AS reviewed`).Where("created >= ? AND created < ?", day, day+86400).Scan(&days[i]).Error
+		page, err := recordPage(c, db, "expires_at DESC, last_seen DESC, id", &rows)
 		if err != nil {
 			respond(c, nil, err)
 			return
 		}
-		days[i].Day = day
+		ids := make([]int, len(rows))
+		for i := range rows {
+			ids[i] = rows[i].UserID
+		}
+		names, err := recordUsernames(c.Request.Context(), ids)
+		for i := range rows {
+			rows[i].Username = names[rows[i].UserID]
+		}
+		respondPage(c, page, rows, err)
+	case "users":
+		var rows []struct {
+			Username    string `gorm:"-" json:"username"`
+			UserID      int    `json:"user_id"`
+			Incidents   int64  `json:"incidents"`
+			Sessions    int64  `json:"sessions"`
+			Keys        int64  `gorm:"column:key_count" json:"keys"`
+			TopCategory string `gorm:"-" json:"top_category"`
+		}
+		risks := db.Where("(kind = ? OR verdict = ?) AND review <> ?", "upstream", "unsafe", "false_positive")
+		grouped := risks.Session(&gorm.Session{}).Select("user_id, COUNT(DISTINCT request_id) AS incidents, COUNT(DISTINCT session) AS sessions, COUNT(DISTINCT token_id) AS key_count").Group("user_id")
+		page, err := recordPage(c, grouped, "incidents DESC, user_id", &rows)
+		if err != nil || len(rows) == 0 {
+			respondPage(c, page, rows, err)
+			return
+		}
+		ids := make([]int, len(rows))
+		for i := range rows {
+			ids[i] = rows[i].UserID
+		}
+		names, err := recordUsernames(c.Request.Context(), ids)
+		if err != nil {
+			respond(c, nil, err)
+			return
+		}
+		var categories []struct {
+			UserID   int
+			Category string
+		}
+		err = risks.Where("user_id IN ? AND category <> ?", ids, "").Select("user_id, category, COUNT(DISTINCT request_id) AS hits").Group("user_id, category").Order("hits DESC, category").Scan(&categories).Error
+		top := map[int]string{}
+		for _, r := range categories {
+			if top[r.UserID] == "" {
+				top[r.UserID] = r.Category
+			}
+		}
+		for i := range rows {
+			rows[i].Username = names[rows[i].UserID]
+			rows[i].TopCategory = top[rows[i].UserID]
+		}
+		respondPage(c, page, rows, err)
+	default:
+		if c.Query("view") == "upstream" {
+			db = db.Where("kind = ?", "upstream")
+		}
+		for _, key := range []string{"request_id", "category", "session", "mode", "action", "verdict", "severity", "review", "group_name", "model"} {
+			if value := c.Query(key); value != "" {
+				db = db.Where(key+" = ?", value)
+			}
+		}
+		for key, condition := range map[string]string{"from": "created >= ?", "until": "created < ?"} {
+			if raw := c.Query(key); raw != "" {
+				value, err := strconv.ParseInt(raw, 10, 64)
+				if err != nil || value < 0 {
+					respond(c, nil, engine.ErrInvalid)
+					return
+				}
+				db = db.Where(condition, value)
+			}
+		}
+		eventRecords(c, db)
 	}
-	respond(c, gin.H{"days": days, "queue": service.ModerationStats(), "timings": service.ModerationTimings()}, nil)
+}
+
+type hourlyGroup struct {
+	Latest    int64 `json:"-"`
+	Hits      int64 `json:"hits"`
+	Sessions  int64 `json:"sessions"`
+	FirstSeen int64 `json:"first_seen"`
+}
+
+// Merge only the presentation. Each original event retains its own review,
+// notification and release history. Holds and individual blocks stay separate.
+func eventRecords(c *gin.Context, db *gorm.DB) {
+	var events []engine.Event
+	var page *common.PageInfo
+	var err error
+	var byID map[int64]*hourlyGroup
+	if c.Query("grouped") == "true" {
+		var groups []hourlyGroup
+		grouped := db.Select("MAX(id) AS latest, COUNT(*) AS hits, COUNT(DISTINCT session) AS sessions, MIN(created) AS first_seen").
+			Group("user_id, mode, kind, category, action, verdict, review, created - (created % 3600), CASE WHEN scope <> '' OR action = 'block' THEN id ELSE 0 END")
+		page, err = recordPage(c, grouped, "latest DESC", &groups)
+		if err != nil {
+			respond(c, nil, err)
+			return
+		}
+		ids := make([]int64, len(groups))
+		byID = make(map[int64]*hourlyGroup, len(groups))
+		for i := range groups {
+			ids[i] = groups[i].Latest
+			byID[ids[i]] = &groups[i]
+		}
+		err = visibleEvents(c).Where("id IN ?", ids).Omit("excerpt", "reason", "evidence").Order("id DESC").Find(&events).Error
+	} else {
+		page, err = recordPage(c, db.Omit("excerpt", "reason", "evidence"), "id DESC", &events)
+	}
+	if err != nil {
+		respond(c, nil, err)
+		return
+	}
+	ids := make([]int, len(events))
+	for i := range events {
+		ids[i] = events[i].UserID
+	}
+	names, err := recordUsernames(c.Request.Context(), ids)
+	rows := make([]eventRecord, len(events))
+	for i, event := range events {
+		rows[i] = eventRecord{Event: event, Username: names[event.UserID], hourlyGroup: byID[event.ID]}
+	}
+	respondPage(c, page, rows, err)
+}
+
+func overview(c *gin.Context) {
+	count, err := strconv.Atoi(c.DefaultQuery("days", "7"))
+	if err != nil || count < 1 || count > 30 {
+		respond(c, nil, engine.ErrInvalid)
+		return
+	}
+	today := time.Now().UTC().Truncate(24 * time.Hour).Unix()
+	db := visibleEvents(c).Where("created >= ? AND created < ?", today-int64(count-1)*86400, today+86400)
+	type stats struct {
+		Day             int64 `json:"day"`
+		Reviews         int64 `json:"reviews"`
+		Refusals        int64 `json:"refusals"`
+		Risks           int64 `json:"risks"`
+		Tokens          int64 `json:"tokens"`
+		FalsePositives  int64 `json:"false_positives"`
+		Reviewed        int64 `json:"reviewed"`
+		Errors          int64 `json:"errors"`
+		Partial         int64 `json:"partial"`
+		Violations      int64 `json:"violations"`
+		CheckedSessions int64 `json:"checked_sessions"`
+		FlaggedSessions int64 `json:"flagged_sessions"`
+	}
+	var totals []stats
+	err = db.Session(&gorm.Session{}).Select(`created - (created % 86400) AS day,
+ COUNT(CASE WHEN kind='review' AND verdict IN ('allow','unsafe','uncertain') THEN 1 END) AS reviews,
+ COUNT(CASE WHEN kind='review' AND verdict NOT IN ('allow','unsafe','uncertain','uninspected') THEN 1 END) AS errors,
+ COUNT(CASE WHEN kind='review' AND partial <> '' THEN 1 END) AS partial,
+ COUNT(CASE WHEN verdict='unsafe' AND review <> 'false_positive' THEN 1 END) AS violations,
+ COUNT(DISTINCT CASE WHEN kind='review' AND verdict IN ('allow','unsafe','uncertain') THEN session END) AS checked_sessions,
+ COUNT(DISTINCT CASE WHEN verdict='unsafe' AND review <> 'false_positive' THEN session END) AS flagged_sessions,
+ COUNT(CASE WHEN kind='upstream' THEN 1 END) AS refusals,
+ COUNT(DISTINCT CASE WHEN (verdict='unsafe' OR kind='upstream') AND review <> 'false_positive' THEN session END) AS risks,
+ COALESCE(SUM(tokens),0) AS tokens, COUNT(CASE WHEN review='false_positive' THEN 1 END) AS false_positives,
+ COUNT(CASE WHEN review <> '' THEN 1 END) AS reviewed`).Group("created - (created % 86400)").Scan(&totals).Error
+	if err != nil {
+		respond(c, nil, err)
+		return
+	}
+	days := make([]stats, count)
+	for i := range days {
+		days[i].Day = today - int64(i)*86400
+	}
+	for _, total := range totals {
+		days[(today-total.Day)/86400] = total
+	}
+	var distribution []struct {
+		Category string `json:"category"`
+		Action   string `json:"action"`
+		Hits     int64  `json:"hits"`
+	}
+	err = db.Select("category, action, COUNT(*) AS hits").Where("(verdict = ? OR kind = ?) AND review <> ?", "unsafe", "upstream", "false_positive").Group("category, action").Order("hits DESC, category, action").Find(&distribution).Error
+	data := gin.H{"days": days, "distribution": distribution}
+	if c.GetInt("role") == common.RoleRootUser {
+		data["queue"] = service.ModerationStats()
+		data["timings"] = service.ModerationTimings()
+	}
+	respond(c, data, err)
 }
 
 type maintenance struct{}
