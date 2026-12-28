@@ -26,6 +26,7 @@ import (
 	"github.com/QuantumNous/new-api/extensions/referral"
 	"github.com/QuantumNous/new-api/extensions/registrationrisk"
 	"github.com/QuantumNous/new-api/extensions/requestprotection"
+	"github.com/QuantumNous/new-api/extensions/sessionmoderation"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/middleware"
@@ -205,6 +206,7 @@ func main() {
 	registrationrisk.RegisterTasks()
 	referral.RegisterTasks()
 	requestprotection.RegisterTasks()
+	sessionmoderation.RegisterTasks()
 	service.StartSystemTaskRunner()
 
 	if os.Getenv("BATCH_UPDATE_ENABLED") == "true" {

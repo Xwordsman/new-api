@@ -44,6 +44,10 @@ const EXTENSION_NAV_ITEMS = [
     url: '/system-settings/email-templates',
   },
   {
+    titleKey: 'Session moderation',
+    url: '/system-settings/session-moderation',
+  },
+  {
     titleKey: 'Request protection',
     url: '/system-settings/request-protection',
   },

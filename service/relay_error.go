@@ -22,7 +22,10 @@ func DecideRelayRetry(c *gin.Context, err *types.NewAPIError, retryTimes int) Po
 	if err == nil {
 		return PolicyDecision{Action: "stop", Reason: "request_completed", Source: "system"}
 	}
-	if requestProtectionErrorCode(err) != "" {
+	if moderationEnforcing(c) && (c.GetBool("session-moderation-stop") || moderationError(err) != "") {
+		return PolicyDecision{Action: "stop", Reason: "upstream_safety", Source: "session_moderation"}
+	}
+	if !moderationEnforcing(c) && requestProtectionErrorCode(err) != "" {
 		return PolicyDecision{Action: "stop", Reason: "upstream_safety", Source: "request_protection"}
 	}
 	if ShouldSkipRetryAfterChannelAffinityFailure(c) {
@@ -76,8 +79,13 @@ func ProcessChannelError(c *gin.Context, channelError types.ChannelError, err *t
 	if err == nil {
 		return
 	}
-	if code := requestProtectionErrorCode(err); code != "" {
-		RecordRequestProtectionSafety(c, relayInfo, code)
+	if _, ok := moderationJob(c); ok {
+		recordUpstreamModeration(c, relayInfo, moderationError(err))
+	}
+	if !moderationEnforcing(c) {
+		if code := requestProtectionErrorCode(err); code != "" {
+			RecordRequestProtectionSafety(c, relayInfo, code)
+		}
 	}
 	if err.GetErrorType() == types.ErrorTypeOpenAIError {
 		if upstream, ok := err.RelayError.(types.OpenAIError); ok {

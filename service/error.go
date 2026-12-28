@@ -111,6 +111,9 @@ func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFai
 			logger.LogError(ctx, common.LogText("bad response status code %d, body: %s", resp.StatusCode, responseBodyPreview))
 			newApiErr.Err = fmt.Errorf("bad response status code %d", resp.StatusCode)
 		}
+		if code := upstreamSafety(responseBodyText); code != "" {
+			newApiErr.Err = moderationRefusal{error: newApiErr.Err, code: code}
+		}
 		return
 	}
 

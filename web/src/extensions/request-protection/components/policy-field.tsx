@@ -16,7 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useFormContext, type FieldPath } from 'react-hook-form'
+import {
+  useFormContext,
+  type FieldPath,
+  type FieldValues,
+} from 'react-hook-form'
 
 import {
   FormControl,
@@ -35,17 +39,18 @@ import type { ProtectionForm } from '../lib/schema'
 
 // Business fields share this form context while retaining the shared Form
 // components' label, error, accessibility and translation behavior.
-export function PolicyField(props: {
-  name: FieldPath<ProtectionForm>
+export function PolicyField<T extends FieldValues = ProtectionForm>(props: {
+  name: FieldPath<T>
   label: string
   description?: string
   kind?: 'number' | 'switch' | 'lines'
   min?: number
   max?: number
+  step?: number
   options?: { value: string; label: string }[]
   disabled?: boolean
 }) {
-  const form = useFormContext<ProtectionForm>()
+  const form = useFormContext<T>()
   return (
     <FormField
       control={form.control}
@@ -65,7 +70,7 @@ export function PolicyField(props: {
               type='number'
               min={props.min}
               max={props.max}
-              step={1}
+              step={props.step ?? 1}
               value={Number.isNaN(field.value) ? '' : Number(field.value)}
               onChange={(event) =>
                 field.onChange(

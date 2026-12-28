@@ -72,6 +72,20 @@ var keywordMetadata = func() map[string]keywordDefinition {
 	return metadata
 }()
 
+// OriginalKeywords selects the operator's initial list without importing the
+// old plugin's actions or subsequent additions into a new policy.
+func OriginalKeywords() (ordinary, priority []string) {
+	for _, item := range library.Keywords {
+		switch item.Origin {
+		case "friend_original_114":
+			ordinary = append(ordinary, item.Keyword)
+		case "friend_original_5":
+			priority = append(priority, item.Keyword)
+		}
+	}
+	return ordinary, priority
+}
+
 func DefaultKeywords() KeywordSettings {
 	s := KeywordSettings{Enabled: true, Combinations: true, Block: []string{}, Suspend: []string{}}
 	for _, item := range library.Keywords {

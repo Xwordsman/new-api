@@ -48,6 +48,9 @@ func AuditRequestProtection(c *gin.Context) {
 	}
 	startedAt := time.Now().Unix()
 	defer func() {
+		if moderationEnforcing(c) {
+			return
+		}
 		userID, requestID := common.GetContextKeyInt(c, constant.ContextKeyUserId), c.GetString(common.RequestIdKey)
 		if userID <= 0 || requestID == "" || c.GetInt64("request-protection-event:"+requestID) > 0 || c.GetBool("request-protection-upstream-safety") || time.Now().Unix()-startedAt >= policy.RoutineRetentionSeconds {
 			return
@@ -120,9 +123,9 @@ func AuditRequestProtection(c *gin.Context) {
 	c.Next()
 }
 
-// CheckRequestProtection never changes billing or credential state. The marker
+// checkLegacyProtection never changes billing or credential state. The marker
 // is bound to the logical request/model/group, not a connection or retry index.
-func CheckRequestProtection(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
+func checkLegacyProtection(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
 	if !requestProtectionInstalled.Load() || model.DB == nil || info.UserId <= 0 || info.IsChannelTest {
 		return nil
 	}
@@ -353,7 +356,7 @@ func MarkRequestProtectionForwarded(c *gin.Context, info *relaycommon.RelayInfo)
 // Structured upstream codes may trigger a protective manual hold. Refusal
 // prose, generic statuses and client-supplied safety fields are not evidence.
 func RecordRequestProtectionSafety(c *gin.Context, info *relaycommon.RelayInfo, code string) {
-	if !requestProtectionInstalled.Load() || model.DB == nil || info == nil || info.UserId <= 0 || info.IsChannelTest {
+	if moderationEnforcing(c) || !requestProtectionInstalled.Load() || model.DB == nil || info == nil || info.UserId <= 0 || info.IsChannelTest {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 5*time.Second)
@@ -422,7 +425,16 @@ func requestProtectionErrorCode(err *types.NewAPIError) string {
 
 func ObserveRequestProtectionSafety(c *gin.Context, info *relaycommon.RelayInfo, data string) {
 	// The fast path avoids decoding every normal streaming token.
-	if !requestProtectionInstalled.Load() || (!strings.Contains(data, `"error"`) && !strings.Contains(data, `"finish_reason"`)) {
+	if !strings.Contains(data, `"error"`) && !strings.Contains(data, `"finish_reason"`) {
+		return
+	}
+	if _, ok := moderationJob(c); ok {
+		ObserveSessionModerationSafety(c, info, data)
+		if moderationEnforcing(c) {
+			return
+		}
+	}
+	if !requestProtectionInstalled.Load() {
 		return
 	}
 	type upstreamError struct {

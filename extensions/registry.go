@@ -25,6 +25,8 @@ import (
 	"github.com/QuantumNous/new-api/extensions/registrationrisk"
 	"github.com/QuantumNous/new-api/extensions/requestprotection"
 	requestpolicy "github.com/QuantumNous/new-api/extensions/requestprotection/policy"
+	"github.com/QuantumNous/new-api/extensions/sessionmoderation"
+	moderationengine "github.com/QuantumNous/new-api/extensions/sessionmoderation/engine"
 	"github.com/QuantumNous/new-api/extensions/studio"
 	"github.com/QuantumNous/new-api/extensions/tickets"
 	"github.com/QuantumNous/new-api/service"
@@ -39,6 +41,9 @@ func Migrate(db *gorm.DB) error {
 		return err
 	}
 	if err := requestpolicy.Migrate(db); err != nil {
+		return err
+	}
+	if err := moderationengine.Migrate(db); err != nil {
 		return err
 	}
 	if err := keypricepolicy.Migrate(db); err != nil {
@@ -83,6 +88,7 @@ func Migrate(db *gorm.DB) error {
 func Initialize(db *gorm.DB) {
 	emailtemplate.Initialize()
 	service.InstallRequestProtection()
+	service.InstallSessionModeration()
 	service.InstallKeyPriceProtection()
 	referral.Initialize(db)
 	checkin.Initialize(db)
@@ -101,6 +107,7 @@ func RegisterRoutes(apiRouter *gin.RouterGroup) {
 	concurrency.RegisterRoutes(apiRouter)
 	emailtemplate.RegisterRoutes(apiRouter)
 	requestprotection.RegisterRoutes(apiRouter)
+	sessionmoderation.RegisterRoutes(apiRouter)
 	keypricing.RegisterRoutes(apiRouter)
 	benchmark.RegisterRoutes(apiRouter)
 	channelmonitor.RegisterRoutes(apiRouter)

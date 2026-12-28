@@ -214,6 +214,9 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		}
 		if relayFormat != types.RelayFormatOpenAIRealtime {
 			perfmetrics.RecordRelayResult(c.Request.Context(), relayInfo, resultErr)
+			if resultErr == nil {
+				service.ObserveModerationTiming(c, relayInfo)
+			}
 		}
 		if recovered != nil {
 			panic(recovered)

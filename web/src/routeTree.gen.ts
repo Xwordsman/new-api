@@ -76,6 +76,7 @@ import { Route as AuthenticatedSystemSettingsRedemptionStoresRouteImport } from 
 import { Route as AuthenticatedSystemSettingsReferralsRouteImport } from './routes/_authenticated/system-settings/referrals'
 import { Route as AuthenticatedSystemSettingsRegistrationRiskRouteImport } from './routes/_authenticated/system-settings/registration-risk'
 import { Route as AuthenticatedSystemSettingsRequestProtectionRouteImport } from './routes/_authenticated/system-settings/request-protection'
+import { Route as AuthenticatedSystemSettingsSessionModerationRouteImport } from './routes/_authenticated/system-settings/session-moderation'
 import { Route as AuthenticatedSystemSettingsStudioRouteImport } from './routes/_authenticated/system-settings/studio'
 import { Route as AuthenticatedTaskPluginsIndexRouteImport } from './routes/_authenticated/task-plugins/index'
 import { Route as AuthenticatedTicketsIndexRouteImport } from './routes/_authenticated/tickets/index'
@@ -476,6 +477,12 @@ const AuthenticatedSystemSettingsRequestProtectionRoute =
     path: '/request-protection',
     getParentRoute: () => AuthenticatedSystemSettingsRouteRoute,
   } as any)
+const AuthenticatedSystemSettingsSessionModerationRoute =
+  AuthenticatedSystemSettingsSessionModerationRouteImport.update({
+    id: '/session-moderation',
+    path: '/session-moderation',
+    getParentRoute: () => AuthenticatedSystemSettingsRouteRoute,
+  } as any)
 const AuthenticatedSystemSettingsStudioRoute =
   AuthenticatedSystemSettingsStudioRouteImport.update({
     id: '/studio',
@@ -695,6 +702,7 @@ export interface FileRoutesByFullPath {
   '/system-settings/referrals': typeof AuthenticatedSystemSettingsReferralsRoute
   '/system-settings/registration-risk': typeof AuthenticatedSystemSettingsRegistrationRiskRoute
   '/system-settings/request-protection': typeof AuthenticatedSystemSettingsRequestProtectionRoute
+  '/system-settings/session-moderation': typeof AuthenticatedSystemSettingsSessionModerationRoute
   '/system-settings/studio': typeof AuthenticatedSystemSettingsStudioRoute
   '/usage-logs/$section': typeof AuthenticatedUsageLogsSectionRoute
   '/usage-logs/audit': typeof AuthenticatedUsageLogsAuditRoute
@@ -790,6 +798,7 @@ export interface FileRoutesByTo {
   '/system-settings/referrals': typeof AuthenticatedSystemSettingsReferralsRoute
   '/system-settings/registration-risk': typeof AuthenticatedSystemSettingsRegistrationRiskRoute
   '/system-settings/request-protection': typeof AuthenticatedSystemSettingsRequestProtectionRoute
+  '/system-settings/session-moderation': typeof AuthenticatedSystemSettingsSessionModerationRoute
   '/system-settings/studio': typeof AuthenticatedSystemSettingsStudioRoute
   '/usage-logs/$section': typeof AuthenticatedUsageLogsSectionRoute
   '/usage-logs/audit': typeof AuthenticatedUsageLogsAuditRoute
@@ -889,6 +898,7 @@ export interface FileRoutesById {
   '/_authenticated/system-settings/referrals': typeof AuthenticatedSystemSettingsReferralsRoute
   '/_authenticated/system-settings/registration-risk': typeof AuthenticatedSystemSettingsRegistrationRiskRoute
   '/_authenticated/system-settings/request-protection': typeof AuthenticatedSystemSettingsRequestProtectionRoute
+  '/_authenticated/system-settings/session-moderation': typeof AuthenticatedSystemSettingsSessionModerationRoute
   '/_authenticated/system-settings/studio': typeof AuthenticatedSystemSettingsStudioRoute
   '/_authenticated/usage-logs/$section': typeof AuthenticatedUsageLogsSectionRoute
   '/_authenticated/usage-logs/audit': typeof AuthenticatedUsageLogsAuditRoute
@@ -987,6 +997,7 @@ export interface FileRouteTypes {
     | '/system-settings/referrals'
     | '/system-settings/registration-risk'
     | '/system-settings/request-protection'
+    | '/system-settings/session-moderation'
     | '/system-settings/studio'
     | '/usage-logs/$section'
     | '/usage-logs/audit'
@@ -1082,6 +1093,7 @@ export interface FileRouteTypes {
     | '/system-settings/referrals'
     | '/system-settings/registration-risk'
     | '/system-settings/request-protection'
+    | '/system-settings/session-moderation'
     | '/system-settings/studio'
     | '/usage-logs/$section'
     | '/usage-logs/audit'
@@ -1180,6 +1192,7 @@ export interface FileRouteTypes {
     | '/_authenticated/system-settings/referrals'
     | '/_authenticated/system-settings/registration-risk'
     | '/_authenticated/system-settings/request-protection'
+    | '/_authenticated/system-settings/session-moderation'
     | '/_authenticated/system-settings/studio'
     | '/_authenticated/usage-logs/$section'
     | '/_authenticated/usage-logs/audit'
@@ -1724,6 +1737,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedSystemSettingsRequestProtectionRouteImport
       parentRoute: typeof AuthenticatedSystemSettingsRouteRoute
     }
+    '/_authenticated/system-settings/session-moderation': {
+      id: '/_authenticated/system-settings/session-moderation'
+      path: '/session-moderation'
+      fullPath: '/system-settings/session-moderation'
+      preLoaderRoute: typeof AuthenticatedSystemSettingsSessionModerationRouteImport
+      parentRoute: typeof AuthenticatedSystemSettingsRouteRoute
+    }
     '/_authenticated/system-settings/studio': {
       id: '/_authenticated/system-settings/studio'
       path: '/studio'
@@ -1972,6 +1992,7 @@ interface AuthenticatedSystemSettingsRouteRouteChildren {
   AuthenticatedSystemSettingsReferralsRoute: typeof AuthenticatedSystemSettingsReferralsRoute
   AuthenticatedSystemSettingsRegistrationRiskRoute: typeof AuthenticatedSystemSettingsRegistrationRiskRoute
   AuthenticatedSystemSettingsRequestProtectionRoute: typeof AuthenticatedSystemSettingsRequestProtectionRoute
+  AuthenticatedSystemSettingsSessionModerationRoute: typeof AuthenticatedSystemSettingsSessionModerationRoute
   AuthenticatedSystemSettingsStudioRoute: typeof AuthenticatedSystemSettingsStudioRoute
   AuthenticatedSystemSettingsIndexRoute: typeof AuthenticatedSystemSettingsIndexRoute
   AuthenticatedSystemSettingsAuthSectionRoute: typeof AuthenticatedSystemSettingsAuthSectionRoute
@@ -2026,6 +2047,8 @@ const AuthenticatedSystemSettingsRouteRouteChildren: AuthenticatedSystemSettings
       AuthenticatedSystemSettingsRegistrationRiskRoute,
     AuthenticatedSystemSettingsRequestProtectionRoute:
       AuthenticatedSystemSettingsRequestProtectionRoute,
+    AuthenticatedSystemSettingsSessionModerationRoute:
+      AuthenticatedSystemSettingsSessionModerationRoute,
     AuthenticatedSystemSettingsStudioRoute:
       AuthenticatedSystemSettingsStudioRoute,
     AuthenticatedSystemSettingsIndexRoute:
