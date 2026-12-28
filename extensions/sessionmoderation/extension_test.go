@@ -420,6 +420,41 @@ func TestModerationLifecycle(t *testing.T) {
 	var state engine.State
 	require.NoError(t, db.Where("id = ?", "sample").First(&state).Error)
 	assert.EqualValues(t, 21, state.NextCheck)
+	for _, tc := range []struct {
+		partial string
+		verdict string
+	}{
+		{"text_limit", "allow"},
+		{"body_limit", "uninspected"},
+	} {
+		t.Run(tc.partial, func(t *testing.T) {
+			job := j
+			job.Settings.External = true
+			job.Settings.Interval = 3
+			job.Event.Session = tc.partial
+			job.Event.Fingerprint = tc.partial
+			job.Sample.Partial = tc.partial
+			due, err := job.Schedule(db, now.Unix())
+			require.NoError(t, err)
+			require.True(t, due)
+			event, err := job.Record(db, engine.Assessment{Verdict: tc.verdict}, now.Unix())
+			require.NoError(t, err)
+			assert.Equal(t, "observe", event.Action)
+			assert.False(t, event.Counted)
+			for turn := 2; turn <= job.Settings.Interval+1; turn++ {
+				due, err = job.Schedule(db, now.Unix())
+				require.NoError(t, err)
+				require.Equal(t, turn == job.Settings.Interval+1, due, "request %d", turn)
+			}
+			job.Event.Fingerprint += "-second"
+			_, err = job.Record(db, engine.Assessment{Verdict: tc.verdict}, now.Unix())
+			require.NoError(t, err)
+			job.Sample.Priority = true
+			due, err = job.Schedule(db, now.Unix())
+			require.NoError(t, err)
+			assert.True(t, due)
+		})
+	}
 	j.Event.Kind = "upstream"
 	j.Event.Fingerprint = "concurrent"
 	j.Turn = 2

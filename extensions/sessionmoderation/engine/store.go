@@ -254,6 +254,10 @@ func (j Job) Record(db *gorm.DB, a Assessment, now int64) (Event, error) {
 		} else if e.Kind == "review" && j.Turn > state.LastCheck {
 			if e.Action == "allow" || (!s.External && e.Verdict == "uninspected") {
 				state.Interval = min(int64(s.MaxInterval), max(int64(s.Interval), 2*state.Interval))
+			} else if e.Partial != "" && (e.Verdict == "allow" || e.Verdict == "uninspected") {
+				// A persistent input limit should neither force review on every turn
+				// nor earn the longer intervals reserved for complete reviews.
+				state.Interval = int64(s.Interval)
 			} else {
 				state.Interval = 0
 			}
