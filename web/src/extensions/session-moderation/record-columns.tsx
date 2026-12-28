@@ -20,6 +20,7 @@ import type { ColumnDef } from '@tanstack/react-table'
 import { useTranslation } from 'react-i18next'
 
 import { CopyButton } from '@/components/copy-button'
+import { TruncatedCell } from '@/components/data-table'
 import { GroupBadge } from '@/components/group-badge'
 import { StatusBadge, type StatusVariant } from '@/components/status-badge'
 import { TableId } from '@/components/table-id'
@@ -75,6 +76,16 @@ export function useRecordColumns(props: {
       accessorKey: 'incidents',
       header: t('Requests'),
       cell: ({ row }) => number(row.original.incidents),
+    },
+    {
+      accessorKey: 'flagged',
+      header: t('Flagged by AI'),
+      cell: ({ row }) => number(row.original.flagged ?? 0),
+    },
+    {
+      accessorKey: 'refusals',
+      header: t('Upstream refusal'),
+      cell: ({ row }) => number(row.original.refusals ?? 0),
     },
     {
       accessorKey: 'sessions',
@@ -221,6 +232,35 @@ export function useRecordColumns(props: {
       },
     },
     {
+      accessorKey: 'preview',
+      header: t('Request content'),
+      size: 266,
+      cell: ({ row: { original } }) => (
+        <div>
+          <TruncatedCell className='max-w-64'>
+            {original.preview ||
+              (original.excerpt_status === 'expired' ? t('Expired') : '—')}
+          </TruncatedCell>
+          {original.partial && (
+            <span className='text-muted-foreground text-xs'>
+              <Value code={original.partial} />
+            </span>
+          )}
+        </div>
+      ),
+    },
+    {
+      accessorKey: 'reason',
+      header: t('Review reason'),
+      size: 266,
+      cell: ({ row: { original } }) => (
+        <TruncatedCell className='max-w-64'>
+          {original.reason ||
+            (original.source === 'upstream' ? original.verdict : '—')}
+        </TruncatedCell>
+      ),
+    },
+    {
       accessorKey: 'category',
       header: t('Category'),
       size: 118,
@@ -266,9 +306,24 @@ export function useRecordColumns(props: {
       ? {
           accessorKey: 'hits',
           header: `${t('Requests')} / ${t('Sessions')}`,
-          size: 120,
-          cell: ({ row }) =>
-            `${number(row.original.hits ?? 1)} / ${number(row.original.sessions ?? 1)}`,
+          size: 176,
+          cell: ({ row: { original } }) => (
+            <div className='whitespace-normal tabular-nums'>
+              {number(original.hits ?? 1)} / {number(original.sessions ?? 1)}
+              {original.reliable_sessions !== undefined &&
+                original.reliable_sessions < (original.sessions ?? 1) && (
+                  <div className='text-muted-foreground text-xs'>
+                    {t('Reliable session IDs')} ·{' '}
+                    {number(original.reliable_sessions)}
+                  </div>
+                )}
+              {!!original.duplicate_hits && (
+                <div className='text-muted-foreground text-xs'>
+                  {t('Duplicates')} · {number(original.duplicate_hits)}
+                </div>
+              )}
+            </div>
+          ),
         }
       : {
           accessorKey: 'request_id',

@@ -28,6 +28,11 @@ type Input struct {
 }
 
 func Read(contentType string, storage common.BodyStorage, maxBodyBytes, maxTextBytes int, in *Input) error {
+	return ReadForReview(contentType, storage, maxBodyBytes, maxTextBytes, in, true)
+}
+
+// Skip inactive system parts before they can consume the multipart text budget.
+func ReadForReview(contentType string, storage common.BodyStorage, maxBodyBytes, maxTextBytes int, in *Input, includeSystem bool) error {
 	if storage.Size() > int64(maxBodyBytes) {
 		in.Uninspected = "body_limit"
 	} else {
@@ -61,6 +66,10 @@ func Read(contentType string, storage common.BodyStorage, maxBodyBytes, maxTextB
 				case "prompt", "negative_prompt", "input", "text":
 					source = "current"
 				case "instructions", "system", "systemInstruction", "system_instruction":
+					if !includeSystem {
+						part.Close()
+						continue
+					}
 					source = "system"
 				default:
 					part.Close()
@@ -83,7 +92,11 @@ func Read(contentType string, storage common.BodyStorage, maxBodyBytes, maxTextB
 			if e != nil {
 				return e
 			}
-			in.Segments, in.Uninspected = Extract(body, in.Protocol)
+			if includeSystem {
+				in.Segments, in.Uninspected = Extract(body, in.Protocol)
+			} else {
+				in.Segments, in.Uninspected = ReviewConversation(body, in.Protocol, false)
+			}
 		}
 	}
 	return nil

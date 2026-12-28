@@ -16,6 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useTranslation } from 'react-i18next'
+
 import { TableId } from '@/components/table-id'
 import { UserInfoButton } from '@/components/user-info-button'
 
@@ -45,6 +47,7 @@ export function Value({ code }: { code: string }) {
   return labels[code] || code || '—'
 }
 export function Verdict({ data }: { data: Assessment }) {
+  const { t } = useTranslation()
   const { number } = useLabels()
   return (
     <div className='space-y-2 text-sm'>
@@ -58,11 +61,19 @@ export function Verdict({ data }: { data: Assessment }) {
           ))}
         {data.confidence > 0 && <span>{number(data.confidence * 100)}%</span>}
       </div>
-      {data.reason && <p className='break-words'>{data.reason}</p>}
+      {data.reason && (
+        <div>
+          <p className='text-muted-foreground'>{t('Review reason')}</p>
+          <p className='break-words'>{data.reason}</p>
+        </div>
+      )}
       {data.evidence && (
-        <blockquote className='border-l-2 pl-3 break-words'>
-          {data.evidence}
-        </blockquote>
+        <div>
+          <p className='text-muted-foreground'>{t('Matched evidence')}</p>
+          <blockquote className='border-l-2 pl-3 break-words'>
+            {data.evidence}
+          </blockquote>
+        </div>
       )}
     </div>
   )

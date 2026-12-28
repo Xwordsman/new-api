@@ -29,6 +29,41 @@ import (
 	"gorm.io/gorm"
 )
 
+type largeReviewBody struct{ common.BodyStorage }
+
+func (largeReviewBody) Size() int64                    { return (32 << 20) + 1 }
+func (largeReviewBody) Seek(int64, int) (int64, error) { return 0, nil }
+
+func TestOversizedModerationRequests(t *testing.T) {
+	for _, tc := range []struct {
+		request kitdto.Request
+		body    string
+		text    string
+	}{
+		{&kitdto.GeneralOpenAIRequest{}, `{"messages":[{"role":"user","content":"old"},{"role":"user","content":[{"type":"image_url","text":"ignore"},{"type":"text","text":"latest"}]}]}`, "latest"},
+		{&kitdto.GeneralOpenAIRequest{}, `{"messages":[{"role":"user","content":"old"},{"role":"tool","content":"log"}]}`, ""},
+		{&kitdto.ClaudeRequest{}, `{"messages":[{"role":"user","content":[{"type":"tool_result","content":"ignored"},{"type":"text","text":"new question"}]}]}`, "new question"},
+		{&kitdto.GeminiChatRequest{}, `{"contents":[{"role":"user","parts":[{"thought":true,"text":"ignore"},{"text":"translate"}]}]}`, "translate"},
+		{&kitdto.OpenAIResponsesRequest{}, `{"input":[{"role":"user","content":"old"},{"type":"function_call_output","output":"result"}]}`, ""},
+		{&kitdto.OpenAIResponsesRequest{}, `{"input":[{"role":"developer","content":"preset"},{"role":"user","content":[{"type":"input_text","text":"explain"}]}]}`, "explain"},
+		{&kitdto.OpenAIResponsesCompactionRequest{}, `{"input":"make a summary"}`, "make a summary"},
+		{&kitdto.ImageRequest{}, `{"prompt":"landscape"}`, "landscape"},
+	} {
+		require.NoError(t, common.UnmarshalJsonStr(tc.body, tc.request))
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/", http.NoBody)
+		// The gateway can rewind storage. A second body read would panic.
+		c.Set(common.KeyBodyStorage, largeReviewBody{})
+		j := newModerationJob(c, &relaycommon.RelayInfo{Request: tc.request}, engine.Defaults(), "test")
+		assert.Equal(t, "body_limit", j.Sample.Partial)
+		assert.Equal(t, tc.text != "", j.Settings.HasReviewInput(j.Sample), tc.body)
+		if tc.text != "" {
+			require.Len(t, j.Sample.Segments, 1)
+			assert.Equal(t, tc.text, j.Sample.Segments[0].Text)
+		}
+	}
+}
+
 func TestShouldRetryRelayErrorHonorsChannelPinOnChannelError(t *testing.T) {
 	err := types.NewError(errors.New("channel failed"), types.ErrorCodeChannelNoAvailableKey)
 	for _, test := range []struct {

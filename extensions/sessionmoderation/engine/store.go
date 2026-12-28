@@ -3,9 +3,11 @@ package engine
 import (
 	"crypto/rand"
 	"fmt"
+	randv2 "math/rand/v2"
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/pkg/requestcontent"
@@ -98,19 +100,13 @@ func Migrate(db *gorm.DB) error {
 
 func Load(db *gorm.DB) (Settings, error) {
 	var row Config
-	s := SettingsForDecode()
 	if err := db.First(&row, 1).Error; err != nil {
-		return s, err
+		return Settings{}, err
 	}
-	if err := common.UnmarshalJsonStr(row.Content, &s); err != nil {
-		return s, err
-	}
+	s, err := DecodeSettings([]byte(row.Content))
 	s.Revision = row.Revision
 	s.digestKey = row.DigestKey
-	if err := s.Validate(); err != nil {
-		return s, err
-	}
-	return s, nil
+	return s, err
 }
 
 func Save(db *gorm.DB, s Settings, actor int) (Settings, error) {
@@ -239,6 +235,88 @@ func lockRevision(tx *gorm.DB, revision int64) error {
 	return nil
 }
 
+func (s Settings) ExcerptCutoff(now int64) int64 {
+	return now - int64(min(s.Retention, s.ExcerptRetention))*86400
+}
+
+func (s Settings) keepExcerpt(e Event) bool {
+	if !s.StoreExcerpts {
+		return false
+	}
+	if e.Kind == "upstream" {
+		return s.ExcerptUpstream
+	}
+	switch e.Verdict {
+	case "unsafe":
+		return s.ExcerptUnsafe
+	case "uncertain":
+		return s.ExcerptUncertain
+	case "allow":
+		return randv2.IntN(100) < s.AllowSamplePercent
+	default:
+		return s.ExcerptFailures && (s.External || e.Priority)
+	}
+}
+
+type excerptSegment struct {
+	requestcontent.Segment
+	Matches []string `json:"matches,omitempty"`
+}
+
+// Replays decode plain Segments, keeping local keyword metadata out of the
+// review prompt. Prioritize the current message, then optional context.
+func (j Job) excerpt(source string) string {
+	remaining := 4000
+	var saved []excerptSegment
+	omitted := false
+	for _, label := range []string{"current", "system", "history"} {
+		budget := remaining
+		if label == "history" {
+			budget = min(budget, 512)
+		}
+		start := len(saved)
+		for _, segment := range slices.Backward(j.Sample.Segments) {
+			if segment.Source != label {
+				continue
+			}
+			if budget == 0 || label == "system" && source != "system" || label == "history" && (!j.Settings.ExcerptHistory || len(saved) == 0) {
+				omitted = true
+				break
+			}
+			size := utf8.RuneCountInString(segment.Text)
+			if size > budget {
+				segment.Text = string([]rune(segment.Text)[size-budget:])
+				size = budget
+				omitted = true
+			}
+			part := excerptSegment{Segment: segment}
+			if terms := j.Sample.matches[label]; len(terms) > 0 {
+				normalized := requestcontent.Normalize(segment.Text)
+				for _, term := range terms {
+					if strings.Contains(normalized, term) {
+						part.Matches = append(part.Matches, term)
+					}
+				}
+			}
+			saved = append(saved, part)
+			budget -= size
+			remaining -= size
+		}
+		slices.Reverse(saved[start:])
+	}
+	if len(saved) == 0 {
+		return ""
+	}
+	if omitted || len(saved) < len(j.Sample.Segments) {
+		saved = append(saved, excerptSegment{Segment: requestcontent.Segment{Source: "omitted"}})
+	}
+	data, err := common.Marshal(saved)
+	if err != nil || len(data) > 60000 {
+		return ""
+	}
+	return string(data)
+}
+
 func (j Job) Record(db *gorm.DB, a Assessment, now int64) (Event, error) {
 	e, s := j.Event, j.Settings
 	e.Category, e.Verdict, e.Source, e.Severity, e.Confidence = a.Category, a.Verdict, a.Source, a.Severity, a.Confidence
@@ -251,12 +329,15 @@ func (j Job) Record(db *gorm.DB, a Assessment, now int64) (Event, error) {
 	if slices.Contains(s.Exempt, e.UserID) {
 		e.Action = "exempt"
 	}
-	if s.StoreExcerpts {
+	e.Excerpt, e.Evidence, e.Reason = "", "", ""
+	if s.StoreReasons {
 		e.Reason = requestcontent.Redact(strings.ReplaceAll(a.Reason, "\x00", ""))
+	}
+	if s.StoreEvidence {
 		e.Evidence = requestcontent.Redact(strings.ReplaceAll(a.Evidence, "\x00", ""))
-		if data, err := common.Marshal(j.Sample.Segments); err == nil && len(j.Sample.Segments) > 0 && len(data) <= 60000 {
-			e.Excerpt = string(data)
-		}
+	}
+	if s.keepExcerpt(e) {
+		e.Excerpt = j.excerpt(a.Source)
 	}
 	err := db.Transaction(func(tx *gorm.DB) error {
 		if err := lockRevision(tx, s.Revision); err != nil {

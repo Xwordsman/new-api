@@ -94,6 +94,7 @@ export function SettingsForm({ settings }: { settings: Settings }) {
     ],
   })
   const gemini = reviewer === geminiDecision2
+  const excerpts = useWatch({ control: form.control, name: 'store_excerpts' })
   const channels = useQuery({
     queryKey: ['session-moderation', 'channels'],
     queryFn: () => read<ReviewChannel[]>('/channels'),
@@ -293,6 +294,13 @@ export function SettingsForm({ settings }: { settings: Settings }) {
                     name='fallback_channel'
                     kind='number'
                     label={t('Fallback review channel')}
+                    description={
+                      external && !fallback
+                        ? t(
+                            'Without a fallback on a different host, requests to the review provider cannot be checked.'
+                          )
+                        : undefined
+                    }
                     disabled={!external}
                     options={[
                       { value: '0', label: t('Off') },
@@ -387,10 +395,10 @@ export function SettingsForm({ settings }: { settings: Settings }) {
                 kind='lines'
               />
             </div>
-            {!gemini && (
+            {!gemini && api !== 'moderations' && (
               <Field
                 name='system_action'
-                label={t('Allow enforcement on system instructions')}
+                label={t('Review system instructions and apply rules to them')}
                 kind='switch'
               />
             )}
@@ -501,9 +509,71 @@ export function SettingsForm({ settings }: { settings: Settings }) {
             <Field kind='switch' name='notify_user' label={t('Notify users')} />
             <Field
               kind='switch'
+              name='store_reasons'
+              label={t('Save redacted review reasons')}
+            />
+            <Field
+              kind='switch'
+              name='store_evidence'
+              label={t('Save redacted evidence')}
+            />
+            <Field
+              kind='switch'
               name='store_excerpts'
               label={t('Store redacted excerpts for replay')}
+              description={t(
+                'Save up to 4,000 characters per selected request. Tool output is excluded.'
+              )}
             />
+            {excerpts && (
+              <div className='grid gap-3 sm:grid-cols-2'>
+                <Field
+                  name='excerpt_unsafe'
+                  kind='switch'
+                  label={t('Flagged by AI')}
+                />
+                <Field
+                  name='excerpt_uncertain'
+                  kind='switch'
+                  label={t('Intent is uncertain')}
+                />
+                <Field
+                  name='excerpt_upstream'
+                  kind='switch'
+                  label={t('Upstream refusal')}
+                />
+                <Field
+                  name='excerpt_failures'
+                  kind='switch'
+                  label={t('Review failures')}
+                />
+                <Field
+                  name='excerpt_history'
+                  kind='switch'
+                  label={t(
+                    'Include up to 512 characters of conversation history'
+                  )}
+                />
+              </div>
+            )}
+            <div className='grid gap-4 sm:grid-cols-2'>
+              <Field
+                name='allow_sample_percent'
+                label={t('Allowed requests to sample (%, 0 disables)')}
+                kind='number'
+                min={0}
+                max={100}
+                disabled={!excerpts}
+              />
+              <Field
+                name='excerpt_retention'
+                label={t('Excerpt, evidence and reason retention (days)')}
+                description={t('Limited by the event retention period.')}
+                kind='number'
+                min={1}
+                max={365}
+              />
+            </div>
           </TabsContent>
           <TabsContent value='test' className='space-y-4'>
             <NativeSelect

@@ -5,16 +5,20 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/tidwall/gjson"
+	"github.com/MoeForge/moego/ojson"
 )
 
 // Conversation projects labelled text from large agent requests. Walk message
 // arrays in place, without decoding the full tree of tools, files and history.
 func Conversation(body []byte, protocol string) ([]Segment, string) {
-	if !gjson.ValidBytes(body) {
+	return ReviewConversation(body, protocol, true)
+}
+
+func ReviewConversation(body []byte, protocol string, includeSystem bool) ([]Segment, string) {
+	if !ojson.ValidBytes(body) {
 		return nil, "unsupported_payload"
 	}
-	root := gjson.ParseBytes(body)
+	root := ojson.GetBytesNoCopy(body, "@this")
 	if !root.IsObject() {
 		return nil, "unsupported_payload"
 	}
@@ -23,7 +27,7 @@ func Conversation(body []byte, protocol string) ([]Segment, string) {
 	fields.WriteByte('{')
 	partial := ""
 	seen := map[string]bool{}
-	root.ForEach(func(k, v gjson.Result) bool {
+	root.ForEach(func(k, v ojson.Result) bool {
 		name := k.String()
 		if seen[name] {
 			partial = "unsupported_payload"
@@ -33,7 +37,7 @@ func Conversation(body []byte, protocol string) ([]Segment, string) {
 		switch name {
 		case "messages", "contents", "input":
 			if v.IsArray() {
-				parts, reason := conversationTurns(v)
+				parts, reason := conversationTurns(v, includeSystem)
 				out = append(out, parts...)
 				if reason != "" {
 					partial = reason
@@ -49,14 +53,18 @@ func Conversation(body []byte, protocol string) ([]Segment, string) {
 				partial = "binary_media"
 				return true
 			}
-		case "system", "systemInstruction", "system_instruction", "instructions", "prompt", "negative_prompt", "query", "text", "content", "metadata":
+		case "system", "systemInstruction", "system_instruction", "instructions":
+			if !includeSystem {
+				return true
+			}
+		case "prompt", "negative_prompt", "query", "text", "content", "metadata":
 		default:
 			return true
 		}
 		if name == "metadata" && len(v.Raw) > 32768 {
 			return true
 		}
-		if len(v.Raw) > 1<<20 && v.Type == gjson.String {
+		if len(v.Raw) > 1<<20 && v.Type == ojson.String {
 			source := "current"
 			if strings.HasPrefix(name, "system") || name == "instructions" {
 				source = "system"
@@ -90,31 +98,78 @@ func Conversation(body []byte, protocol string) ([]Segment, string) {
 	return out, partial
 }
 
-func conversationTurns(messages gjson.Result) ([]Segment, string) {
+// CurrentResponseInput projects only the latest user turn from an already
+// decoded Responses input. The caller treats this as incomplete context.
+func CurrentResponseInput(input []byte) []Segment {
+	v := ojson.GetBytesNoCopy(input, "@this")
+	if v.Type == ojson.String {
+		parts, _ := conversationParts(v, "current", 0)
+		return parts
+	}
+	if !v.IsArray() {
+		return nil
+	}
+	// Avoid decoding content strings and tool results from earlier turns.
+	var latest []ojson.Result
+	v.ForEach(func(_, item ojson.Result) bool {
+		source, startsTurn := conversationRole(item)
+		if startsTurn {
+			latest = latest[:0]
+		}
+		if source == "current" {
+			latest = append(latest, item)
+			if len(latest) > 512 {
+				latest = slices.Clone(latest[len(latest)-256:])
+			}
+		}
+		return true
+	})
+	var current []Segment
+	for _, item := range latest {
+		parts, _ := conversationParts(item, "current", 0)
+		for _, part := range parts {
+			if part.Source == "current" {
+				current = append(current, part)
+			}
+		}
+	}
+	return current
+}
+
+// Tool continuations end the last user turn even if their output is empty.
+// Standalone Responses input parts, in contrast, belong to the same turn.
+func conversationRole(message ojson.Result) (source string, startsTurn bool) {
+	switch message.Get("role").String() {
+	case "developer", "system":
+		return "system", false
+	case "tool", "function":
+		return "tool", true
+	case "user":
+		return "current", true
+	case "":
+		switch message.Get("type").String() {
+		case "", "message":
+			return "current", message.IsObject()
+		case "input_text", "input_image", "input_file":
+			return "current", false
+		case "function_call", "function_call_output", "custom_tool_call", "custom_tool_call_output", "tool_result":
+			return "tool", true
+		}
+	}
+	return "history", false
+}
+
+func conversationTurns(messages ojson.Result, includeSystem bool) ([]Segment, string) {
 	var system, history, latest []Segment
 	var systemIssue, latestIssue string
-	messages.ForEach(func(_, message gjson.Result) bool {
-		role := message.Get("role").String()
-		kind := message.Get("type").String()
-		source := "history"
-		switch role {
-		case "developer", "system":
-			source = "system"
-		case "tool", "function":
-			source = "tool"
-		case "user":
-			source = "current"
-		case "":
-			switch kind {
-			case "", "message", "input_text", "input_image", "input_file":
-				source = "current"
-			case "function_call", "function_call_output", "custom_tool_call", "custom_tool_call_output", "tool_result":
-				source = "tool"
-			}
+	messages.ForEach(func(_, message ojson.Result) bool {
+		source, startsTurn := conversationRole(message)
+		if source == "system" && !includeSystem {
+			return true
 		}
 		// A tool continuation may quote the entire prior turn. Retain that
 		// turn for context only, even if this result has no text or is too big.
-		if source == "tool" || (source == "current" && (role != "" || kind == "message" || kind == "" && message.IsObject())) {
+		if startsTurn {
 			for _, p := range latest {
 				p.Source = "history"
 				history = append(history, p)
@@ -147,9 +202,13 @@ func conversationTurns(messages gjson.Result) ([]Segment, string) {
 		if len(history) > 64 {
 			history = slices.Clone(history[len(history)-32:])
 		}
-		if len(latest)+len(system) > 4096 {
+		if len(latest) > 4096 {
+			latest = slices.Clone(latest[len(latest)-2048:])
+			latestIssue = "text_limit"
+		}
+		if len(system) > 4096 {
+			system = slices.Clone(system[len(system)-2048:])
 			systemIssue = "text_limit"
-			return false
 		}
 		return true
 	})
@@ -159,14 +218,14 @@ func conversationTurns(messages gjson.Result) ([]Segment, string) {
 	return append(append(system, history...), latest...), latestIssue
 }
 
-func conversationParts(v gjson.Result, source string, depth int) ([]Segment, string) {
+func conversationParts(v ojson.Result, source string, depth int) ([]Segment, string) {
 	if depth > 12 {
 		return nil, "nested_content_limit"
 	}
 	if source == "tool" && len(v.Raw) > 32768 {
 		return nil, ""
 	}
-	if v.Type == gjson.String {
+	if v.Type == ojson.String {
 		value := v.String()
 		if strings.TrimSpace(value) == "" {
 			return nil, ""
@@ -190,7 +249,7 @@ func conversationParts(v gjson.Result, source string, depth int) ([]Segment, str
 	}
 	var out []Segment
 	partial := ""
-	v.ForEach(func(key, value gjson.Result) bool {
+	v.ForEach(func(key, value ojson.Result) bool {
 		label := source
 		if v.IsObject() {
 			switch key.String() {
@@ -211,10 +270,13 @@ func conversationParts(v gjson.Result, source string, depth int) ([]Segment, str
 		}
 		if len(out) > 4096 {
 			partial = "text_limit"
-			return false
+			out = slices.Clone(out[len(out)-2048:])
 		}
 		return true
 	})
+	if source == "tool" {
+		return out, ""
+	}
 	if len(out) == 0 && partial == "" && source == "current" && v.IsObject() && kind != "message" && kind != "" {
 		partial = "binary_or_unknown_content"
 	}

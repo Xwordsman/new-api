@@ -25,6 +25,7 @@ import { api } from '@/lib/api'
 import { createAppQueryClient } from '@/lib/query-client'
 
 import type { Settings } from '../api'
+import { RecordDetails } from '../record-details'
 import {
   ModerationPanel,
   SessionModerationSettingsPage,
@@ -79,6 +80,15 @@ const settings: Settings = {
   exempt: [42],
   retention: 30,
   store_excerpts: false,
+  store_reasons: true,
+  store_evidence: false,
+  excerpt_unsafe: true,
+  excerpt_uncertain: true,
+  excerpt_upstream: true,
+  excerpt_failures: true,
+  excerpt_history: false,
+  allow_sample_percent: 0,
+  excerpt_retention: 7,
   notify_user: false,
   notify_admin: true,
   daily_limit: 3,
@@ -152,6 +162,8 @@ it('uses independent modes and confirms enforcement across tabs', async () => {
               {
                 day: 86400,
                 reviews: 2,
+                attempts: 4,
+                complete: 1,
                 refusals: 1,
                 risks: 1,
                 tokens: 60,
@@ -160,6 +172,7 @@ it('uses independent modes and confirms enforcement across tabs', async () => {
               },
             ],
             timings: [],
+            failures: [{ verdict: 'invalid_review', partial: '', hits: 2 }],
           }
         : settings,
     },
@@ -173,6 +186,11 @@ it('uses independent modes and confirms enforcement across tabs', async () => {
     </QueryClientProvider>
   )
   await screen.findByText('1970-01-02')
+  expect(screen.getByText('50%')).toBeInTheDocument()
+  expect(screen.getByText('25%')).toBeInTheDocument()
+  expect(
+    screen.getByText('Review response is incomplete or invalid')
+  ).toBeInTheDocument()
   expect(screen.queryByText(/legacy/i)).not.toBeInTheDocument()
   await user.click(await screen.findByRole('tab', { name: 'Settings' }))
   const mode = screen.getByRole('combobox', {
@@ -230,6 +248,8 @@ it('loads records and review channels only through session moderation', async ()
           user_id: 42,
           created: 86400,
           request_id: 'session-123',
+          preview: 'Review this example',
+          reason: 'Example assessment',
           mode: 'shadow',
           action: 'allow',
           verdict: 'allow',
@@ -250,6 +270,8 @@ it('loads records and review channels only through session moderation', async ()
     await screen.findByRole('tab', { name: 'Moderation records' })
   )
   await screen.findByText('session-123')
+  expect(screen.getByText('Review this example')).toBeInTheDocument()
+  expect(screen.getByText('Example assessment')).toBeInTheDocument()
   expect(
     screen.getByRole('button', { name: 'sample-user' })
   ).toBeInTheDocument()
@@ -295,9 +317,89 @@ it('loads records and review channels only through session moderation', async ()
   expect(
     screen.getByRole('combobox', { name: 'Fallback review model' })
   ).toBeDisabled()
+  await user.click(screen.getByRole('tab', { name: 'Restrictions' }))
+  expect(
+    screen.getByRole('switch', { name: 'Save redacted review reasons' })
+  ).toBeChecked()
+  expect(
+    screen.getByRole('switch', { name: 'Save redacted evidence' })
+  ).not.toBeChecked()
+  await user.click(
+    screen.getByRole('switch', { name: 'Store redacted excerpts for replay' })
+  )
+  expect(screen.getByRole('switch', { name: 'Flagged by AI' })).toBeChecked()
+  expect(
+    screen.getByRole('spinbutton', { name: /Allowed requests to sample/ })
+  ).toHaveValue(0)
+  expect(
+    screen.getByRole('spinbutton', {
+      name: /Excerpt, evidence and reason retention/,
+    })
+  ).toHaveValue(7)
   expect(get.mock.calls.every(([url]) => url.startsWith(`${base}/`))).toBe(true)
   client.clear()
 })
+
+it.each([
+  ['available', 'Example from the current user'],
+  ['restricted', 'You do not have permission to view excerpts.'],
+  ['expired', 'This excerpt has expired.'],
+  ['missing', 'No excerpt was saved for this request.'],
+] as const)(
+  'explains %s excerpts and only offers replay for stored text',
+  async (status, message) => {
+    const client = createAppQueryClient()
+    const excerpt =
+      status === 'available'
+        ? JSON.stringify([
+            { source: 'current', text: message, matches: ['current'] },
+            { source: 'omitted', text: '' },
+          ])
+        : undefined
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: {
+        success: true,
+        data: {
+          id: 7,
+          user_id: 42,
+          created: 86400,
+          source: 'upstream',
+          verdict: 'content_filter',
+          local_verdict: 'allow',
+          excerpt_status: status,
+          excerpt,
+        },
+      },
+    })
+    render(
+      <QueryClientProvider client={client}>
+        <RecordDetails
+          id={7}
+          settings={{ ...settings, external: true }}
+          accessKey='root'
+          onReview={vi.fn()}
+          onUser={vi.fn()}
+        />
+      </QueryClientProvider>
+    )
+    expect(await screen.findByText(message)).toBeInTheDocument()
+    const replay = screen.queryByRole('button', {
+      name: 'Replay with review model',
+    })
+    if (status === 'available') {
+      expect(screen.getByText('Current input')).toBeInTheDocument()
+      expect(
+        screen.getByText(/Matched keywords · current \(#18\)/)
+      ).toBeInTheDocument()
+      expect(
+        screen.getByText('Only part of the reviewed context was saved.')
+      ).toBeInTheDocument()
+      expect(screen.getByText('Allow')).toBeInTheDocument()
+      expect(replay).toBeEnabled()
+    } else expect(replay).toBeNull()
+    client.clear()
+  }
+)
 
 it('switches reviewers, tests the selected Gemini channel and keeps the DeepSeek settings', async () => {
   const client = createAppQueryClient()

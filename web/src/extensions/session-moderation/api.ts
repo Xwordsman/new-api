@@ -75,6 +75,15 @@ export const schema = z
     exempt: z.string(),
     retention: integer(365),
     store_excerpts: z.boolean(),
+    store_reasons: z.boolean(),
+    store_evidence: z.boolean(),
+    excerpt_unsafe: z.boolean(),
+    excerpt_uncertain: z.boolean(),
+    excerpt_upstream: z.boolean(),
+    excerpt_failures: z.boolean(),
+    excerpt_history: z.boolean(),
+    allow_sample_percent: z.number().int().min(0).max(100),
+    excerpt_retention: integer(365),
     notify_user: z.boolean(),
     notify_admin: z.boolean(),
     daily_limit: integer(100),
@@ -129,6 +138,15 @@ export function toForm(s: Settings): ModerationForm {
     ...s,
     reviewer: s.reviewer ?? 'standard',
     gemini_channel: s.gemini_channel ?? 0,
+    store_reasons: s.store_reasons ?? true,
+    store_evidence: s.store_evidence ?? s.store_excerpts,
+    excerpt_unsafe: s.excerpt_unsafe ?? true,
+    excerpt_uncertain: s.excerpt_uncertain ?? true,
+    excerpt_upstream: s.excerpt_upstream ?? true,
+    excerpt_failures: s.excerpt_failures ?? true,
+    excerpt_history: s.excerpt_history ?? false,
+    allow_sample_percent: s.allow_sample_percent ?? 0,
+    excerpt_retention: s.excerpt_retention ?? 7,
     groups: (s.groups ?? []).join('\n'),
     keywords: s.keywords.join('\n'),
     priority: s.priority.join('\n'),
@@ -188,9 +206,14 @@ export type Row = Assessment &
     hits?: number
     sessions?: number
     first_seen?: number
+    reliable_sessions?: number
+    duplicate_hits?: number
+    local_verdict?: string
     duplicates: number
     retry: number
     excerpt?: string
+    preview?: string
+    excerpt_status?: 'available' | 'restricted' | 'missing' | 'expired'
     partial: string
     reviewer: string
     latency_ms: number
@@ -208,6 +231,8 @@ export type Session = RecordUser & {
   last_seen: number
 }
 export type RiskUser = RecordUser & {
+  refusals: number
+  flagged: number
   top_category: string
   incidents: number
   sessions: number
@@ -221,6 +246,8 @@ export type Day = {
   flagged_sessions: number
   violations: number
   reviews: number
+  attempts: number
+  complete: number
   refusals: number
   risks: number
   tokens: number
@@ -228,6 +255,7 @@ export type Day = {
   false_positives: number
 }
 export type Overview = {
+  failures: { verdict: string; partial: string; hits: number }[]
   distribution: { category: string; action: string; hits: number }[]
   days: Day[]
   timings: {

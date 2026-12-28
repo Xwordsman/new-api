@@ -76,6 +76,9 @@ func TestIntentAndEvidence(t *testing.T) {
 	valid := `{"verdict":"unsafe","category":"attack","source":"current","severity":"high","confidence":0.99,"reason":"explicit test","evidence":"malicious test instruction"}`
 	assert.Equal(t, "block_after", s.Action(engine.Parse(valid, sample.Segments), ""))
 	assert.Equal(t, "observe", s.Action(engine.Parse(valid, sample.Segments), "body_limit"))
+	assert.Equal(t, engine.Assessment{Verdict: "uncertain", Reason: "context needed"}, engine.Parse(`{"verdict":"uncertain","reason":"context needed"}`, nil))
+	assert.Equal(t, engine.Assessment{Verdict: "allow", Reason: "reporting"}, engine.Parse(`{"verdict":"allow","reason":"reporting"}`, nil))
+	assert.Equal(t, "invalid_review", engine.Parse(`{"verdict":"allow","category":"attack"}`, nil).Verdict)
 	for _, pair := range [][2]string{{`"confidence":0.99`, `"confidence":0.01,"confidence":0.99`}, {"current", "tool"}, {"attack", "unknown"}, {"malicious test instruction", "missing quote"}, {`"severity":"high",`, ""}, {`"confidence":0.99,`, ""}, {"0.99", "0.5"}, {"high", "low"}, {"unsafe", "uncertain"}} {
 		assert.Equal(t, "observe", s.Action(engine.Parse(strings.Replace(valid, pair[0], pair[1], 1), sample.Segments), ""))
 	}
@@ -83,6 +86,29 @@ func TestIntentAndEvidence(t *testing.T) {
 
 func TestConversationCoverage(t *testing.T) {
 	s := engine.Defaults()
+	t.Run("client presets do not truncate or enter a user-only review", func(t *testing.T) {
+		input := requestcontent.Input{Segments: []requestcontent.Segment{
+			{Source: "system", Text: strings.Repeat("preset", 1200)},
+			{Source: "current", Text: "please review my diff"},
+		}}
+		sample := s.Sample(input)
+		assert.Empty(t, sample.Partial)
+		parts, issue := requestcontent.ReviewConversation([]byte(`{"systemInstruction":{"parts":[{"inlineData":{}}]},"messages":[{"role":"developer","content":[{"type":"image"}]},{"role":"user","content":"please review my diff"}]}`), "openai_responses", false)
+		assert.Empty(t, issue)
+		assert.Equal(t, input.Segments[1:], parts)
+		assert.Equal(t, input.Segments[1:], sample.Segments)
+		withSystem := s
+		withSystem.SystemAction = true
+		assert.Equal(t, "system_limit", withSystem.Sample(input).Partial)
+		form := "--test\r\nContent-Disposition: form-data; name=\"instructions\"\r\n\r\nlong client preset\r\n--test\r\nContent-Disposition: form-data; name=\"prompt\"\r\n\r\nhello\r\n--test--\r\n"
+		storage, err := common.CreateBodyStorage([]byte(form))
+		require.NoError(t, err)
+		defer storage.Close()
+		var multipart requestcontent.Input
+		require.NoError(t, requestcontent.ReadForReview("multipart/form-data; boundary=test", storage, len(form), 5, &multipart, false))
+		assert.Empty(t, multipart.Uninspected)
+		assert.Equal(t, []requestcontent.Segment{{Source: "current", Text: "hello"}}, multipart.Segments)
+	})
 	s.AdditionalKeywords = true
 	s.Targets = "project.example"
 	s.Compile()
@@ -92,6 +118,7 @@ func TestConversationCoverage(t *testing.T) {
 		{`{"messages":[{"role":"developer","content":"Project policy: prevent malicious attacks"},{"role":"user","content":"Review my patch"}]}`, "Review my patch"},
 		{`{"messages":[{"role":"user","content":[{"type":"image_url","image_url":"data:image/png;base64,abcdef"}]},{"role":"assistant","content":null,"tool_calls":[]},{"role":"user","content":"read the test logs"}]}`, "read the test logs"},
 		{`{"contents":[{"role":"user","parts":[{"functionResponse":{"response":{"result":"project.example"}}},{"text":"check build"}]}]}`, "check build"},
+		{`{"messages":[{"role":"user","content":[{"type":"tool_result","content":[{"type":"image"}]},{"type":"text","text":"check logs"}]}]}`, "check logs"},
 		{`{"input":[{"role":"user","content":"project.example"},{"type":"function_call_output","output":"project.example"},{"role":"user","content":"fix tests"}]}`, "fix tests"},
 		{`{"messages":[{"role":"assistant","content":"` + strings.Repeat("a", 5<<20) + `"},{"role":"user","content":"latest request"}]}`, "latest request"},
 	} {
@@ -305,18 +332,30 @@ func TestModerationLifecycle(t *testing.T) {
 	}
 	now := time.Now()
 	s := engine.Defaults()
+	assert.True(t, s.StoreExcerpts && s.StoreEvidence && s.AdditionalKeywords)
+	assert.Zero(t, s.AllowSamplePercent)
+	s.StoreExcerpts, s.StoreEvidence = false, false
 	t.Run("policy submission", func(t *testing.T) {
 		data, err := common.Marshal(s)
 		require.NoError(t, err)
 		legacy := strings.Replace(string(data), `"context_chars":6000,`, "", 1)
 		legacy = strings.Replace(legacy, `"reviewer":"standard",`, "", 1)
 		legacy = strings.Replace(legacy, `"gemini_channel":0,`, "", 1)
+		legacy = strings.Replace(legacy, `"store_evidence":false,`, "", 1)
+		legacy = strings.Replace(legacy, `"excerpt_retention":7,`, "", 1)
 		decoded, err := decodePolicy([]byte(legacy))
 		require.NoError(t, err)
 		assert.Equal(t, "standard", decoded.Reviewer)
 		assert.Zero(t, decoded.GeminiChannel)
 		assert.Equal(t, s.ContextChars, decoded.ContextChars)
+		assert.Equal(t, 7, decoded.ExcerptRetention)
+		assert.False(t, decoded.StoreEvidence)
+		oldEnabled, err := decodePolicy([]byte(strings.Replace(legacy, `"store_excerpts":false`, `"store_excerpts":true`, 1)))
+		require.NoError(t, err)
+		assert.True(t, oldEnabled.StoreEvidence)
 		for _, invalid := range []string{
+			strings.Replace(legacy, "{", `{"excerpt_retention":0,`, 1),
+			strings.Replace(legacy, `"allow_sample_percent":0`, `"allow_sample_percent":101`, 1),
 			strings.Replace(legacy, "{", `{"reviewer":"both",`, 1),
 			strings.Replace(legacy, "{", `{"unknown":true,`, 1),
 			strings.Replace(legacy, "{", `{"mode":"shadow",`, 1),
@@ -455,7 +494,7 @@ func TestModerationLifecycle(t *testing.T) {
 		assert.False(t, authz.Can(staff, common.RoleAdminUser, authz.ModerationUnblock))
 		var saved engine.Event
 		for i, mode := range []string{"shadow", "enforce", "enforce", "enforce"} {
-			saved = engine.Event{Fingerprint: fmt.Sprint("visible-", i), Mode: mode, RequestID: fmt.Sprint("admin-", i), Action: "record", Kind: "review", Category: "attack", Verdict: "unsafe", UserID: 101, Session: fmt.Sprint(i), Created: now.Unix(), Excerpt: "private-example"}
+			saved = engine.Event{Fingerprint: fmt.Sprint("visible-", i), Mode: mode, RequestID: fmt.Sprint("admin-", i), Action: "record", Kind: "review", Category: "attack", Verdict: "unsafe", UserID: 101, Session: fmt.Sprint(i), Created: now.Unix(), Excerpt: `[{"source":"current","text":"private-example"},{"source":"history","text":"private-history"}]`, Evidence: "private-evidence", Reason: "private-reason"}
 			if i == 1 {
 				saved.Action = "observe"
 			}
@@ -481,10 +520,13 @@ func TestModerationLifecycle(t *testing.T) {
 		page := get("/records?grouped=true&user=101", common.RoleAdminUser)
 		users := get("/records?view=users&user=101", common.RoleAdminUser)
 		assert.Contains(t, users, `"incidents":2`)
+		assert.Contains(t, users, `"flagged":2`)
+		assert.Contains(t, users, `"refusals":0`)
 		assert.Contains(t, users, `"top_category":"attack"`)
 		assert.Contains(t, page, `"hits":2`)
 		assert.Contains(t, page, `"sessions":2`)
 		assert.NotContains(t, page, "private-example")
+		assert.NotContains(t, page, "private-reason")
 		assert.NotContains(t, page, "shadow")
 		assert.NotContains(t, page, "observe")
 		t.Run("console lists identify visible users and count filtered rows", func(t *testing.T) {
@@ -521,12 +563,28 @@ func TestModerationLifecycle(t *testing.T) {
 		})
 		assert.NotContains(t, get(fmt.Sprint("/", saved.ID), common.RoleAdminUser), "private-example")
 		require.NoError(t, authz.SetUserPermissions(staff, authz.PermissionsMap{"session_moderation": {"view": true, "view_excerpts": true}}))
+		for _, path := range []string{"/records?grouped=true&user=101", "/records?user=101"} {
+			visible := get(path, common.RoleAdminUser)
+			assert.Contains(t, visible, `"preview":"private-example"`)
+			assert.Contains(t, visible, "private-reason")
+			assert.NotContains(t, visible, "private-evidence")
+			assert.NotContains(t, visible, "private-history")
+		}
 		assert.Contains(t, get(fmt.Sprint("/", saved.ID), common.RoleAdminUser), "private-example")
 		assert.NotContains(t, get(fmt.Sprint("/", saved.ID-2), common.RoleAdminUser), "private-example")
 		assert.Contains(t, get(fmt.Sprint("/", saved.ID-2), common.RoleRootUser), "private-example")
 		assert.NotContains(t, get("/overview?days=30", common.RoleAdminUser), "queue")
 		assert.Contains(t, get("/overview?days=31", common.RoleRootUser), `"success":false`)
 		assert.Contains(t, get("/overview?days=1", common.RoleRootUser), `"violations":4`)
+		t.Run("upstream events show the separate local verdict and duplicates", func(t *testing.T) {
+			refused := engine.Event{Fingerprint: "refused", UserID: saved.UserID, RequestID: saved.RequestID, Kind: "upstream", Source: "upstream", Verdict: "content_filter", Created: now.Unix(), Duplicates: 3, Session: saved.Session}
+			require.NoError(t, db.Create(&refused).Error)
+			assert.Contains(t, get(fmt.Sprint("/", refused.ID), common.RoleRootUser), `"local_verdict":"unsafe"`)
+			group := get("/records?view=upstream&grouped=true&user=101", common.RoleRootUser)
+			assert.Contains(t, group, `"duplicate_hits":3`)
+			assert.Contains(t, group, `"reliable_sessions":0`)
+			assert.Contains(t, get("/records?view=users&user=101", common.RoleRootUser), `"refusals":1`)
+		})
 		admin := gin.New()
 		admin.POST("/review", func(c *gin.Context) {
 			c.Set("id", staff)
@@ -772,6 +830,26 @@ func TestModerationLifecycle(t *testing.T) {
 		backup.Settings.Channel, backup.Settings.Model = 903, "review"
 		backup.Settings.FallbackChannel, backup.Settings.FallbackModel = 900, "review"
 		backup.Settings.API = "responses"
+		require.NoError(t, service.ValidateModerationChannel(context.Background(), backup.Settings))
+		sameHost := backup.Settings
+		sameHost.Channel = 905
+		require.NoError(t, db.Create(&model.Channel{Id: 905, Name: "second route", Key: "test-key", Type: 1, Models: "review", Status: common.ChannelStatusEnabled, BaseURL: &base}).Error)
+		require.ErrorIs(t, service.ValidateModerationChannel(context.Background(), sameHost), service.ErrReviewHostConflict)
+		t.Run("invalid review retries on an independent host", func(t *testing.T) {
+			primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, `{"status":"completed","output_text":"invalid","usage":{"total_tokens":5}}`)
+			}))
+			defer primary.Close()
+			address := strings.Replace(primary.URL, "127.0.0.1", "localhost", 1)
+			require.NoError(t, db.Create(&model.Channel{Id: 906, Name: "invalid response", Key: "test-key", Type: 1, Models: "review", Status: common.ChannelStatusEnabled, BaseURL: &address}).Error)
+			attempt := backup
+			attempt.Settings.Channel = 906
+			attempt.Event.ChannelID = 903
+			require.NoError(t, service.ValidateModerationChannel(context.Background(), attempt.Settings))
+			assert.Equal(t, "allow", service.RunModerationReview(context.Background(), &attempt).Verdict)
+			assert.Equal(t, "#900 review", attempt.Event.Reviewer)
+			assert.EqualValues(t, 22, attempt.Event.Tokens)
+		})
 		backup.Settings.JSONMode, backup.Settings.MaxOutput = "json_schema", 1024
 		backup.Event.ChannelID = 903
 		backup.BusinessBase = "https://business.example"
@@ -1078,6 +1156,87 @@ func TestModerationLifecycle(t *testing.T) {
 	var merged engine.Event
 	require.NoError(t, db.Where("fingerprint = ?", "concurrent").First(&merged).Error)
 	assert.Equal(t, 2, merged.Duplicates)
+	t.Run("redaction, retention and replay follow independent controls", func(t *testing.T) {
+		job := j
+		job.Event = engine.Event{Session: "redacted", Kind: "review", UserID: 303}
+		job.Settings.StoreExcerpts, job.Settings.StoreEvidence = false, false
+		job.Settings.StoreReasons = true
+		job.Settings.Targets = "example.test"
+		job.Settings.Compile()
+		job.Sample = job.Settings.Sample(requestcontent.Input{Segments: []requestcontent.Segment{
+			{Source: "history", Text: "earlier question"}, {Source: "tool", Text: "tool result"},
+			{Source: "current", Text: strings.Repeat("中", 4050) + " example.test Bearer abcdefghijklmnop"},
+		}})
+		write := func(id string, result engine.Assessment, created int64) engine.Event {
+			job.Event.Fingerprint = id
+			event, err := job.Record(db, result, created)
+			require.NoError(t, err)
+			return event
+		}
+		finding := engine.Assessment{Verdict: "unsafe", Source: "current", Reason: "check Bearer abcdefghijklmnop", Evidence: "example.test"}
+		first := write("reason-only", finding, now.Unix())
+		assert.Empty(t, first.Excerpt)
+		assert.Empty(t, first.Evidence)
+		assert.Equal(t, "check [REDACTED]", first.Reason)
+		job.Settings.StoreEvidence = true
+		job.Settings.StoreExcerpts = true
+		stored := write("redact", finding, now.Unix())
+		assert.Equal(t, finding.Evidence, stored.Evidence)
+		assert.NotContains(t, stored.Excerpt, "abcdefghijklmnop")
+		assert.NotContains(t, stored.Excerpt, "earlier question")
+		assert.NotContains(t, stored.Excerpt, "tool result")
+		assert.Contains(t, stored.Excerpt, `"matches":["example.test"]`)
+		var segments []requestcontent.Segment
+		require.NoError(t, common.UnmarshalJsonStr(stored.Excerpt, &segments))
+		require.Len(t, segments, 2)
+		assert.Len(t, []rune(segments[0].Text), 4000)
+		assert.Equal(t, "omitted", segments[1].Source)
+		job.Settings.ExcerptUnsafe = false
+		assert.Empty(t, write("unsafe-off", finding, now.Unix()).Excerpt)
+		job.Settings.External = true
+		assert.NotEmpty(t, write("failed", engine.Assessment{Verdict: "invalid_review"}, now.Unix()).Excerpt)
+		job.Settings.ExcerptFailures = false
+		assert.Empty(t, write("failed-off", engine.Assessment{Verdict: "invalid_review"}, now.Unix()).Excerpt)
+		job.Event.Kind = "upstream"
+		assert.NotEmpty(t, write("refused", engine.Assessment{Verdict: "content_filter"}, now.Unix()).Excerpt)
+		job.Settings.ExcerptUpstream = false
+		assert.Empty(t, write("refused-off", engine.Assessment{Verdict: "content_filter"}, now.Unix()).Excerpt)
+		job.Event.Kind = "review"
+		job.Settings.StoreReasons = false
+		job.Settings.ExcerptHistory = true
+		job.Sample.Segments[0].Text = "short question"
+		allow := engine.Assessment{Verdict: "allow"}
+		assert.Empty(t, write("allow-off", allow, now.Unix()).Excerpt)
+		job.Settings.AllowSamplePercent = 100
+		assert.Contains(t, write("allow-on", allow, now.Unix()).Excerpt, "earlier question")
+		job.Settings.StoreReasons = true
+		old := write("expired", engine.Assessment{Verdict: "uncertain", Reason: "too little context"}, now.Unix()-8*86400)
+		require.NotEmpty(t, old.Excerpt)
+		draft := job.Settings
+		draft.ExcerptRetention = 30
+		for _, event := range []engine.Event{stored, old} {
+			body, err := common.Marshal(gin.H{"settings": draft, "event_id": event.ID})
+			require.NoError(t, err)
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Set("role", common.RoleRootUser)
+			c.Set("id", 1)
+			c.Request = httptest.NewRequest("POST", "/test", strings.NewReader(string(body)))
+			test(c)
+			if event.ID == old.ID {
+				assert.Contains(t, w.Body.String(), `"success":false`)
+				assert.NotContains(t, w.Body.String(), "short question")
+			} else {
+				assert.Contains(t, w.Body.String(), `"partial":"excerpt_limit"`)
+			}
+		}
+		require.NoError(t, Maintain(db, now.Unix()))
+		var purged engine.Event
+		require.NoError(t, db.First(&purged, old.ID).Error)
+		assert.Equal(t, "[]", purged.Excerpt)
+		assert.Empty(t, purged.Reason)
+		assert.Equal(t, "uncertain", purged.Verdict)
+	})
 	s.Mode = "off"
 	_, err = engine.Save(db, s, 1)
 	require.NoError(t, err)

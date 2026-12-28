@@ -58,7 +58,9 @@ interface RecordsProps {
 export function Records(props: RecordsProps) {
   const { t } = useTranslation()
   const client = useQueryClient()
-  const [filters, setFilters] = useState<RecordFilters>({})
+  const [filters, setFilters] = useState<RecordFilters>(
+    props.view === 'upstream' ? { grouped: true } : {}
+  )
   const [selected, select] = useState(0)
   const [userId, setUserId] = useState<number | null>(null)
   const [change, setChange] = useState<{ id: number; action: string }>()
@@ -87,7 +89,16 @@ export function Records(props: RecordsProps) {
         <RecordTable {...tableProps} columns={columns.sessions} />
       )}
       {(props.view === 'records' || props.view === 'upstream') && (
-        <RecordTable {...tableProps} columns={columns.events} />
+        <>
+          {props.settings && !props.settings.store_excerpts && (
+            <p className='text-muted-foreground text-sm'>
+              {t(
+                'Excerpts are off. Enable them in Settings → Restrictions to see future request content.'
+              )}
+            </p>
+          )}
+          <RecordTable {...tableProps} columns={columns.events} />
+        </>
       )}
       {selected > 0 && (
         <Dialog
@@ -168,6 +179,7 @@ function RecordTable<T extends Row | RiskUser | Session>(
     queryKey: ['session-moderation', props.accessKey, 'records', params],
     queryFn: () => read<{ items: T[]; total: number }>('/records', params),
     staleTime: 0,
+    gcTime: 0,
   })
   const { table } = useDataTable({
     columns: props.columns,

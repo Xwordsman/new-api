@@ -3,7 +3,9 @@ package service
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
@@ -63,15 +65,21 @@ func moderationChannel(ctx context.Context, j engine.Job) (*model.Channel, strin
 	return channel, name, strings.TrimSuffix(base, "/v1") + "/v1/", ""
 }
 
+var ErrReviewHostConflict = fmt.Errorf("%w: review channels share a host", engine.ErrInvalid)
+
 func ValidateModerationChannel(ctx context.Context, s engine.Settings) error {
 	if !s.External {
 		return nil
 	}
 	s = s.ActiveReviewer()
-	_, _, _, failure := moderationChannel(ctx, engine.Job{Settings: s})
+	_, _, base, failure := moderationChannel(ctx, engine.Job{Settings: s})
 	if failure == "" && s.FallbackChannel > 0 {
+		primary := s.Channel
 		s.Channel, s.Model = s.FallbackChannel, s.FallbackModel
-		_, _, _, failure = moderationChannel(ctx, engine.Job{Settings: s})
+		_, _, _, failure = moderationChannel(ctx, engine.Job{Settings: s, Event: engine.Event{ChannelID: primary}, BusinessBase: base})
+		if failure == "reviewer_not_independent" {
+			return ErrReviewHostConflict
+		}
 	}
 	if failure != "" {
 		return engine.ErrInvalid
@@ -98,9 +106,13 @@ func RunModerationReview(ctx context.Context, j *engine.Job) engine.Assessment {
 		return a
 	}
 	switch a.Verdict {
-	case "reviewer_not_independent", "reviewer_unavailable", "rate_limited":
+	case "reviewer_not_independent", "reviewer_unavailable", "rate_limited", "invalid_review", "output_limit":
 		s.Channel, s.Model = s.FallbackChannel, s.FallbackModel
-		return reviewAttempt(ctx, j, s)
+		primaryTokens := j.Event.Tokens
+		j.Event.Tokens = 0
+		result := reviewAttempt(ctx, j, s)
+		j.Event.Tokens += min(primaryTokens, math.MaxInt64-j.Event.Tokens)
+		return result
 	}
 	return a
 }

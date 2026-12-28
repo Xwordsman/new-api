@@ -21,6 +21,7 @@ import (
 	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
 	"github.com/QuantumNous/new-api/pkg/requestcontent"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
@@ -110,6 +111,7 @@ func newModerationJob(c *gin.Context, info *relaycommon.RelayInfo, s engine.Sett
 		const maxBody = 32 << 20
 		if storage.Size() > maxBody {
 			in.Uninspected = "body_limit"
+			in.Segments = largeModerationInput(info.Request)
 		} else {
 			if session == "" && !strings.HasPrefix(c.ContentType(), "multipart/") {
 				values, err := common.ReadBodyJSONFields(storage, "session_id", "conversation_id", "conversation.id", "conversation", "metadata.session_id", "metadata.user_id", "prompt_cache_key", "previous_response_id")
@@ -132,11 +134,11 @@ func newModerationJob(c *gin.Context, info *relaycommon.RelayInfo, s engine.Sett
 				}
 			}
 			if strings.HasPrefix(c.ContentType(), "multipart/") {
-				if err := requestcontent.Read(c.GetHeader("Content-Type"), storage, maxBody, 1<<20, &in); err != nil {
+				if err := requestcontent.ReadForReview(c.GetHeader("Content-Type"), storage, maxBody, 1<<20, &in, s.ReviewSystem()); err != nil {
 					in.Uninspected = "unsupported_payload"
 				}
 			} else if body, err := storage.Bytes(); err == nil {
-				in.Segments, in.Uninspected = requestcontent.Conversation(body, in.Protocol)
+				in.Segments, in.Uninspected = requestcontent.ReviewConversation(body, in.Protocol, s.ReviewSystem())
 			} else {
 				in.Uninspected = "unsupported_payload"
 			}
@@ -171,6 +173,78 @@ func newModerationJob(c *gin.Context, info *relaycommon.RelayInfo, s engine.Sett
 	e.Fingerprint = s.Digest("review:"+scope, logical)
 	j.Event = e
 	return j
+}
+
+// Use the relay's parsed request instead of reading a large upload a second
+// time. Partial input may trigger an asynchronous review, never enforcement.
+func largeModerationInput(request dto.Request) []requestcontent.Segment {
+	var content any
+	switch r := request.(type) {
+	case *dto.OpenAIResponsesRequest:
+		return requestcontent.CurrentResponseInput(r.Input)
+	case *dto.OpenAIResponsesCompactionRequest:
+		return requestcontent.CurrentResponseInput(r.Input)
+	case *dto.ImageRequest:
+		content = r.Prompt
+	case *dto.GeneralOpenAIRequest:
+		if len(r.Messages) == 0 {
+			content = r.Prompt
+		}
+		for _, msg := range slices.Backward(r.Messages) {
+			if msg.Role == "tool" || msg.Role == "function" {
+				return nil
+			}
+			if msg.Role == "user" {
+				content = msg.Content
+				break
+			}
+		}
+	case *dto.ClaudeRequest:
+		if len(r.Messages) == 0 {
+			content = r.Prompt
+		}
+		for _, msg := range slices.Backward(r.Messages) {
+			if msg.Role == "user" {
+				content = msg.Content
+				break
+			}
+		}
+	case *dto.GeminiChatRequest:
+		for _, turn := range slices.Backward(r.Contents) {
+			if turn.Role == "function" {
+				return nil
+			}
+			if turn.Role == "user" || turn.Role == "" {
+				content = turn.Parts
+				break
+			}
+		}
+	}
+	var segments []requestcontent.Segment
+	add := func(text string) {
+		if text = strings.TrimSpace(text); text != "" && !strings.HasPrefix(text, "data:") {
+			segments = append(segments, requestcontent.Segment{Source: "current", Text: text})
+		}
+	}
+	switch parts := content.(type) {
+	case string:
+		add(parts)
+	case []any:
+		for _, item := range parts[max(0, len(parts)-256):] {
+			part, ok := item.(map[string]any)
+			if ok && (part["type"] == "text" || part["type"] == "input_text") {
+				text, _ := part["text"].(string)
+				add(text)
+			}
+		}
+	case []dto.GeminiPart:
+		for _, part := range parts[max(0, len(parts)-256):] {
+			if !part.Thought && part.FunctionResponse == nil && part.FunctionCall == nil {
+				add(part.Text)
+			}
+		}
+	}
+	return segments
 }
 
 func moderationDenied(c *gin.Context, until int64) *types.NewAPIError {
@@ -259,7 +333,7 @@ func CheckSessionModeration(c *gin.Context, info *relaycommon.RelayInfo) *types.
 		return nil
 	}
 	c.Set(moderationContext, j)
-	if !due || (!j.Settings.External && !j.Sample.Priority && !j.Settings.StoreExcerpts) {
+	if !due || (!j.Settings.External && !j.Sample.Priority) {
 		return nil
 	}
 	if j.Settings.External && j.Settings.Mode == "enforce" && j.Settings.SyncRisk && j.Sample.Urgent && j.Sample.Partial == "" {

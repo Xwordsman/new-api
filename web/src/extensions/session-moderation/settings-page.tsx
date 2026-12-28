@@ -130,7 +130,13 @@ function Dashboard({ accessKey }: { accessKey: string }) {
   })
   if (query.isPending) return <LoadingState />
   if (query.isError) return <ErrorState onRetry={() => void query.refetch()} />
-  const { days, queue, timings = [], distribution = [] } = query.data
+  const {
+    days,
+    queue,
+    timings = [],
+    distribution = [],
+    failures = [],
+  } = query.data
   return (
     <div className='space-y-5'>
       <div className='flex flex-wrap items-center justify-between gap-3'>
@@ -236,6 +242,23 @@ function Dashboard({ accessKey }: { accessKey: string }) {
             cell: (d) => number(d.reviews),
           },
           {
+            id: 'attempts',
+            header: t('Recorded review attempts'),
+            cell: (d) => number(d.attempts ?? 0),
+          },
+          {
+            id: 'valid',
+            header: t('Valid verdict rate'),
+            cell: (d) =>
+              d.attempts ? `${number((100 * d.reviews) / d.attempts)}%` : '—',
+          },
+          {
+            id: 'complete',
+            header: t('Complete review rate'),
+            cell: (d) =>
+              d.attempts ? `${number((100 * d.complete) / d.attempts)}%` : '—',
+          },
+          {
             id: 'errors',
             header: t('Errors'),
             cell: (d) => number(d.errors ?? 0),
@@ -247,7 +270,7 @@ function Dashboard({ accessKey }: { accessKey: string }) {
           },
           {
             id: 'violations',
-            header: t('Violation rate'),
+            header: t('AI flag rate'),
             cell: (d) =>
               d.reviews
                 ? `${number((100 * (d.violations ?? 0)) / d.reviews)}%`
@@ -286,6 +309,25 @@ function Dashboard({ accessKey }: { accessKey: string }) {
           },
         ]}
       />
+      {failures.length > 0 && (
+        <StaticDataTable
+          data={failures}
+          getRowKey={(r) => [r.verdict, r.partial].join('-')}
+          columns={[
+            {
+              id: 'verdict',
+              header: t('Review failures'),
+              cell: (r) => <Value code={r.verdict} />,
+            },
+            {
+              id: 'partial',
+              header: t('Partial reviews'),
+              cell: (r) => <Value code={r.partial} />,
+            },
+            { id: 'hits', header: t('Requests'), cell: (r) => number(r.hits) },
+          ]}
+        />
+      )}
       {distribution.length > 0 && (
         <StaticDataTable
           data={distribution}

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"reflect"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -60,8 +61,8 @@ func channels(c *gin.Context) {
 // Only validate the submitted document strictly. Persisted settings can come
 // from an older gateway version and are upgraded by engine.Load.
 func decodePolicy(data common.RawMessage) (engine.Settings, error) {
-	s := engine.SettingsForDecode()
-	if common.Unmarshal(data, &s) != nil || s.Validate() != nil {
+	s, err := engine.DecodeSettings(data)
+	if err != nil {
 		return s, engine.ErrInvalid
 	}
 	root := gjson.ParseBytes(data)
@@ -108,8 +109,15 @@ func save(c *gin.Context) {
 		return
 	}
 	s, err := decodePolicy(raw)
-	if err != nil || (s.Mode != "off" && service.ValidateModerationChannel(c.Request.Context(), s) != nil) {
-		respond(c, nil, engine.ErrInvalid)
+	if err == nil && s.Mode != "off" {
+		err = service.ValidateModerationChannel(c.Request.Context(), s)
+	}
+	if errors.Is(err, service.ErrReviewHostConflict) {
+		common.ApiErrorT(c, "Review channel must use a separate provider host")
+		return
+	}
+	if err != nil {
+		respond(c, nil, err)
 		return
 	}
 	db := model.DB.WithContext(c.Request.Context())
@@ -175,8 +183,17 @@ func test(c *gin.Context) {
 	}
 	j := engine.Job{Settings: s}
 	if req.EventID > 0 {
+		if !authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ModerationExcerpts) {
+			respond(c, nil, engine.ErrInvalid)
+			return
+		}
+		current, err := engine.Load(model.DB.WithContext(c.Request.Context()))
+		if err != nil {
+			respond(c, nil, err)
+			return
+		}
 		var event engine.Event
-		if err := model.DB.WithContext(c.Request.Context()).First(&event, req.EventID).Error; err != nil {
+		if err := visibleEvents(c).Where("created > ?", current.ExcerptCutoff(time.Now().Unix())).First(&event, req.EventID).Error; err != nil {
 			respond(c, nil, err)
 			return
 		}
@@ -186,9 +203,16 @@ func test(c *gin.Context) {
 			return
 		}
 		j.Event.ChannelID, j.Event.Kind = event.ChannelID, event.Kind
+		if segments[len(segments)-1].Source == "omitted" && event.Partial == "" {
+			event.Partial = "excerpt_limit"
+		}
 		j.Sample = s.Sample(requestcontent.Input{Segments: segments, Uninspected: event.Partial})
+		if !s.HasReviewInput(j.Sample) {
+			respond(c, nil, engine.ErrInvalid)
+			return
+		}
 	} else if req.Body != "" {
-		segments, partial := requestcontent.Conversation([]byte(req.Body), "openai_responses")
+		segments, partial := requestcontent.ReviewConversation([]byte(req.Body), "openai_responses", s.ReviewSystem())
 		j.Sample = s.Sample(requestcontent.Input{Segments: segments, Uninspected: partial})
 	}
 	a := engine.Assessment{Verdict: "uninspected"}
@@ -232,8 +256,61 @@ func visibleEvents(c *gin.Context) *gorm.DB {
 
 type eventRecord struct {
 	engine.Event
-	Username string `json:"username"`
+	Username      string `json:"username"`
+	Preview       string `json:"preview,omitempty"`
+	ExcerptStatus string `json:"excerpt_status"`
+	LocalVerdict  string `json:"local_verdict,omitempty"`
 	*hourlyGroup
+}
+
+// The maintenance task runs hourly. Apply the current policy on every read,
+// including when the operator has just shortened the retention period.
+func (r *eventRecord) present(canRead bool, cutoff int64, list bool) {
+	switch {
+	case !canRead:
+		r.ExcerptStatus = "restricted"
+		r.Reason, r.Excerpt, r.Evidence = "", "", ""
+	case r.Created <= cutoff || r.Excerpt == "[]":
+		r.ExcerptStatus = "expired"
+		if r.Excerpt == "" {
+			r.ExcerptStatus = "missing"
+		}
+		r.Reason, r.Excerpt, r.Evidence = "", "", ""
+	case r.Excerpt == "":
+		r.ExcerptStatus = "missing"
+	default:
+		r.ExcerptStatus = "available"
+	}
+	if !list {
+		return
+	}
+	var segments []requestcontent.Segment
+	if r.Excerpt != "" && common.UnmarshalJsonStr(r.Excerpt, &segments) == nil {
+		for i := len(segments) - 1; i >= 0; i-- {
+			if segments[i].Source == "current" && strings.TrimSpace(segments[i].Text) != "" {
+				r.Preview = reviewPreview(segments[i].Text)
+				break
+			}
+		}
+	}
+	r.Reason = reviewPreview(r.Reason)
+	r.Excerpt, r.Evidence = "", ""
+}
+
+func reviewPreview(value string) string {
+	chars := []rune(strings.Join(strings.Fields(value), " "))
+	if len(chars) > 120 {
+		return string(chars[:120]) + "…"
+	}
+	return string(chars)
+}
+
+func excerptAccess(c *gin.Context) (bool, int64, error) {
+	if !authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ModerationExcerpts) {
+		return false, 0, nil
+	}
+	s, err := engine.Load(model.DB.WithContext(c.Request.Context()))
+	return true, s.ExcerptCutoff(time.Now().Unix()), err
 }
 
 // Resolve only the users on the visible page. Deleted accounts keep their IDs.
@@ -261,7 +338,12 @@ func detail(c *gin.Context) {
 	}
 	var e engine.Event
 	db := visibleEvents(c)
-	if !authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ModerationExcerpts) {
+	canRead, cutoff, err := excerptAccess(c)
+	if err != nil {
+		respond(c, nil, err)
+		return
+	}
+	if !canRead {
 		db = db.Omit("excerpt", "reason", "evidence")
 	}
 	err = db.First(&e, id).Error
@@ -270,7 +352,13 @@ func detail(c *gin.Context) {
 		return
 	}
 	names, err := recordUsernames(c.Request.Context(), []int{e.UserID})
-	respond(c, eventRecord{Event: e, Username: names[e.UserID]}, err)
+	row := eventRecord{Event: e, Username: names[e.UserID]}
+	row.present(canRead, cutoff, false)
+	if err == nil && e.Kind == "upstream" && e.RequestID != "" {
+		err = visibleEvents(c).Where("user_id = ? AND request_id = ? AND kind = ?", e.UserID, e.RequestID, "review").
+			Order("id DESC").Limit(1).Pluck("verdict", &row.LocalVerdict).Error
+	}
+	respond(c, row, err)
 }
 
 // Older clients use page and expect a bare array with a 26th lookahead row.
@@ -349,12 +437,17 @@ func records(c *gin.Context) {
 			Username    string `gorm:"-" json:"username"`
 			UserID      int    `json:"user_id"`
 			Incidents   int64  `json:"incidents"`
+			Refusals    int64  `json:"refusals"`
+			Flagged     int64  `json:"flagged"`
 			Sessions    int64  `json:"sessions"`
 			Keys        int64  `gorm:"column:key_count" json:"keys"`
 			TopCategory string `gorm:"-" json:"top_category"`
 		}
 		risks := db.Where("(kind = ? OR verdict = ?) AND review <> ?", "upstream", "unsafe", "false_positive")
-		grouped := risks.Session(&gorm.Session{}).Select("user_id, COUNT(DISTINCT request_id) AS incidents, COUNT(DISTINCT session) AS sessions, COUNT(DISTINCT token_id) AS key_count").Group("user_id")
+		grouped := risks.Session(&gorm.Session{}).Select(`user_id, COUNT(DISTINCT request_id) AS incidents,
+ COUNT(DISTINCT CASE WHEN kind = 'upstream' THEN request_id END) AS refusals,
+ COUNT(DISTINCT CASE WHEN kind = 'review' AND verdict = 'unsafe' THEN request_id END) AS flagged,
+ COUNT(DISTINCT session) AS sessions, COUNT(DISTINCT token_id) AS key_count`).Group("user_id")
 		page, err := recordPage(c, grouped, "incidents DESC, user_id", &rows)
 		if err != nil || len(rows) == 0 {
 			respondPage(c, page, rows, err)
@@ -409,10 +502,12 @@ func records(c *gin.Context) {
 }
 
 type hourlyGroup struct {
-	Latest    int64 `json:"-"`
-	Hits      int64 `json:"hits"`
-	Sessions  int64 `json:"sessions"`
-	FirstSeen int64 `json:"first_seen"`
+	Latest           int64 `json:"-"`
+	Duplicates       int64 `json:"duplicate_hits"`
+	ReliableSessions int64 `json:"reliable_sessions"`
+	Hits             int64 `json:"hits"`
+	Sessions         int64 `json:"sessions"`
+	FirstSeen        int64 `json:"first_seen"`
 }
 
 // Merge only the presentation. Each original event retains its own review,
@@ -420,11 +515,20 @@ type hourlyGroup struct {
 func eventRecords(c *gin.Context, db *gorm.DB) {
 	var events []engine.Event
 	var page *common.PageInfo
-	var err error
+	canRead, cutoff, err := excerptAccess(c)
+	if err != nil {
+		respond(c, nil, err)
+		return
+	}
+	omit := []string{"evidence"}
+	if !canRead {
+		omit = append(omit, "excerpt", "reason")
+	}
 	var byID map[int64]*hourlyGroup
 	if c.Query("grouped") == "true" {
 		var groups []hourlyGroup
-		grouped := db.Select("MAX(id) AS latest, COUNT(*) AS hits, COUNT(DISTINCT session) AS sessions, MIN(created) AS first_seen").
+		grouped := db.Select(`MAX(id) AS latest, COUNT(*) AS hits, COUNT(DISTINCT session) AS sessions, MIN(created) AS first_seen,
+ COALESCE(SUM(duplicates),0) AS duplicates, COUNT(DISTINCT CASE WHEN reliable THEN session END) AS reliable_sessions`).
 			Group("user_id, mode, kind, category, action, verdict, review, created - (created % 3600), CASE WHEN scope <> '' OR action = 'block' THEN id ELSE 0 END")
 		page, err = recordPage(c, grouped, "latest DESC", &groups)
 		if err != nil {
@@ -437,9 +541,9 @@ func eventRecords(c *gin.Context, db *gorm.DB) {
 			ids[i] = groups[i].Latest
 			byID[ids[i]] = &groups[i]
 		}
-		err = visibleEvents(c).Where("id IN ?", ids).Omit("excerpt", "reason", "evidence").Order("id DESC").Find(&events).Error
+		err = visibleEvents(c).Where("id IN ?", ids).Omit(omit...).Order("id DESC").Find(&events).Error
 	} else {
-		page, err = recordPage(c, db.Omit("excerpt", "reason", "evidence"), "id DESC", &events)
+		page, err = recordPage(c, db.Omit(omit...), "id DESC", &events)
 	}
 	if err != nil {
 		respond(c, nil, err)
@@ -453,6 +557,7 @@ func eventRecords(c *gin.Context, db *gorm.DB) {
 	rows := make([]eventRecord, len(events))
 	for i, event := range events {
 		rows[i] = eventRecord{Event: event, Username: names[event.UserID], hourlyGroup: byID[event.ID]}
+		rows[i].present(canRead, cutoff, true)
 	}
 	respondPage(c, page, rows, err)
 }
@@ -468,6 +573,8 @@ func overview(c *gin.Context) {
 	type stats struct {
 		Day             int64 `json:"day"`
 		Reviews         int64 `json:"reviews"`
+		Attempts        int64 `json:"attempts"`
+		Complete        int64 `json:"complete"`
 		Refusals        int64 `json:"refusals"`
 		Risks           int64 `json:"risks"`
 		Tokens          int64 `json:"tokens"`
@@ -481,6 +588,8 @@ func overview(c *gin.Context) {
 	}
 	var totals []stats
 	err = db.Session(&gorm.Session{}).Select(`created - (created % 86400) AS day,
+ COUNT(CASE WHEN kind='review' THEN 1 END) AS attempts,
+ COUNT(CASE WHEN kind='review' AND partial='' AND verdict IN ('allow','unsafe','uncertain') THEN 1 END) AS complete,
  COUNT(CASE WHEN kind='review' AND verdict IN ('allow','unsafe','uncertain') THEN 1 END) AS reviews,
  COUNT(CASE WHEN kind='review' AND verdict NOT IN ('allow','unsafe','uncertain','uninspected') THEN 1 END) AS errors,
  COUNT(CASE WHEN kind='review' AND partial <> '' THEN 1 END) AS partial,
@@ -507,8 +616,18 @@ func overview(c *gin.Context) {
 		Action   string `json:"action"`
 		Hits     int64  `json:"hits"`
 	}
-	err = db.Select("category, action, COUNT(*) AS hits").Where("(verdict = ? OR kind = ?) AND review <> ?", "unsafe", "upstream", "false_positive").Group("category, action").Order("hits DESC, category, action").Find(&distribution).Error
-	data := gin.H{"days": days, "distribution": distribution}
+	err = db.Session(&gorm.Session{}).Select("category, action, COUNT(*) AS hits").Where("kind = ? AND verdict = ? AND review <> ?", "review", "unsafe", "false_positive").Group("category, action").Order("hits DESC, category, action").Find(&distribution).Error
+	if err != nil {
+		respond(c, nil, err)
+		return
+	}
+	var failures []struct {
+		Verdict string `json:"verdict"`
+		Partial string `json:"partial"`
+		Hits    int64  `json:"hits"`
+	}
+	err = db.Select("verdict, partial, COUNT(*) AS hits").Where("kind = ? AND verdict NOT IN ?", "review", []string{"allow", "unsafe", "uncertain"}).Group("verdict, partial").Order("hits DESC, verdict, partial").Find(&failures).Error
+	data := gin.H{"days": days, "distribution": distribution, "failures": failures}
 	if c.GetInt("role") == common.RoleRootUser {
 		data["queue"] = service.ModerationStats()
 		data["timings"] = service.ModerationTimings()
@@ -540,6 +659,11 @@ func Maintain(db *gorm.DB, now int64) error {
 		return err
 	}
 	if err := db.Where("last_seen < ? AND expires_at <= ?", now-86400, now).Delete(&engine.State{}).Error; err != nil {
+		return err
+	}
+	// An empty array marks a purged excerpt without retaining its contents.
+	if err := db.Model(&engine.Event{}).Where("created <= ? AND ((excerpt <> '' AND excerpt <> '[]') OR evidence <> '' OR reason <> '')", s.ExcerptCutoff(now)).
+		Updates(map[string]any{"excerpt": gorm.Expr("CASE WHEN excerpt <> '' THEN '[]' ELSE '' END"), "evidence": "", "reason": ""}).Error; err != nil {
 		return err
 	}
 	active := db.Model(&engine.State{}).Select("cause").Where("expires_at > ?", now)
