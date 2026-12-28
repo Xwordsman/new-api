@@ -52,7 +52,7 @@ export function useLabels() {
     invalid_review: t('Review response is incomplete or invalid'),
     review_filtered: t('The review provider declined to evaluate this input'),
     body_limit: t('Request body exceeds inspection limit'),
-    text_limit: t('Text exceeds inspection limit'),
+    text_limit: t('Review input truncated'),
     empty: t('Request content unavailable'),
     binary_media: t('Media is not inspected'),
     binary_or_unknown_content: t('Media or unknown content'),

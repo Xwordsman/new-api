@@ -274,6 +274,20 @@ export function RecordFilterBar<T>(props: {
           props.onApply({})
         }}
       />
+      {events && props.settings && !props.settings.store_excerpts && (
+        <p className='text-muted-foreground text-sm'>
+          {t(
+            'Excerpts are off. Enable them in Settings → Restrictions to see future request content.'
+          )}
+        </p>
+      )}
+      {props.view === 'records' &&
+        props.settings?.store_excerpts &&
+        props.settings.allow_sample_percent === 0 && (
+          <p className='text-muted-foreground text-sm'>
+            {t('Excerpt sampling for allowed requests is off.')}
+          </p>
+        )}
       {invalidRange && (
         <Alert variant='destructive'>
           <AlertDescription>

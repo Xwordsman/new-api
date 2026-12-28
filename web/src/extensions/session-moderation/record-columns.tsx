@@ -47,6 +47,12 @@ export function useRecordColumns(props: {
 }) {
   const { t } = useTranslation()
   const { number, labels } = useLabels()
+  const excerptLabels = {
+    missing: t('No excerpt saved'),
+    restricted: t('You do not have permission to view excerpts.'),
+    expired: t('Expired'),
+    available: t('Preview unavailable'),
+  }
   const username = {
     accessorKey: 'username',
     header: t('Username'),
@@ -214,20 +220,27 @@ export function useRecordColumns(props: {
     {
       accessorKey: 'verdict',
       header: t('Result'),
-      size: 86,
+      size: 142,
       meta: { mobileBadge: true },
       cell: ({ row: { original } }) => {
         const upstream = original.source === 'upstream'
         return (
-          <StatusBadge
-            label={
-              upstream
-                ? t('Upstream refusal')
-                : labels[original.verdict] || original.verdict || '—'
-            }
-            variant={upstream ? 'warning' : verdictColors[original.verdict]}
-            copyable={false}
-          />
+          <div className='max-w-36 whitespace-normal'>
+            <StatusBadge
+              label={
+                upstream
+                  ? t('Upstream refusal')
+                  : labels[original.verdict] || original.verdict || '—'
+              }
+              variant={upstream ? 'warning' : verdictColors[original.verdict]}
+              copyable={false}
+            />
+            {original.partial && (
+              <span className='text-muted-foreground block text-xs'>
+                <Value code={original.partial} />
+              </span>
+            )}
+          </div>
         )
       },
     },
@@ -235,19 +248,18 @@ export function useRecordColumns(props: {
       accessorKey: 'preview',
       header: t('Request content'),
       size: 266,
-      cell: ({ row: { original } }) => (
-        <div>
-          <TruncatedCell className='max-w-64'>
-            {original.preview ||
-              (original.excerpt_status === 'expired' ? t('Expired') : '—')}
+      cell: ({ row: { original } }) => {
+        const status = original.excerpt_status ?? 'available'
+        const preview = status === 'available' && original.preview
+        return (
+          <TruncatedCell
+            className='max-w-64'
+            contentClassName={preview ? undefined : 'text-muted-foreground'}
+          >
+            {preview || excerptLabels[status]}
           </TruncatedCell>
-          {original.partial && (
-            <span className='text-muted-foreground text-xs'>
-              <Value code={original.partial} />
-            </span>
-          )}
-        </div>
-      ),
+        )
+      },
     },
     {
       accessorKey: 'reason',

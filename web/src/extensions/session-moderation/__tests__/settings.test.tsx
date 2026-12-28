@@ -26,6 +26,7 @@ import { createAppQueryClient } from '@/lib/query-client'
 
 import type { Settings } from '../api'
 import { RecordDetails } from '../record-details'
+import { Records } from '../records'
 import {
   ModerationPanel,
   SessionModerationSettingsPage,
@@ -337,6 +338,59 @@ it('loads records and review channels only through session moderation', async ()
     })
   ).toHaveValue(7)
   expect(get.mock.calls.every(([url]) => url.startsWith(`${base}/`))).toBe(true)
+  client.clear()
+})
+
+it('shows text truncation with the result and retention status in the request column', async () => {
+  const client = createAppQueryClient()
+  const review = {
+    created: 86400,
+    user_id: 42,
+    verdict: 'allow',
+    partial: 'text_limit',
+    action: 'observe',
+    mode: 'shadow',
+  }
+  const items = [
+    { ...review, id: 1, excerpt_status: 'missing', reason: 'Routine request' },
+    {
+      ...review,
+      id: 2,
+      source: 'upstream',
+      verdict: 'content_filter',
+      excerpt_status: 'available',
+      preview: 'Saved excerpt',
+    },
+    { ...review, id: 3, partial: '', excerpt_status: 'restricted' },
+    { ...review, id: 4, partial: '', excerpt_status: 'expired' },
+  ]
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: { success: true, data: { items, total: items.length } },
+  })
+  render(
+    <QueryClientProvider client={client}>
+      <Records
+        view='records'
+        settings={{ ...settings, store_excerpts: true }}
+        accessKey='root'
+        canRelease
+      />
+    </QueryClientProvider>
+  )
+  await screen.findByText('Routine request')
+  expect(
+    screen.getByText('Excerpt sampling for allowed requests is off.')
+  ).toBeInTheDocument()
+  for (const name of [
+    /^Allow\s*Review input truncated$/,
+    /^Upstream refusal\s*Review input truncated$/,
+    'No excerpt saved',
+    'Saved excerpt',
+    'You do not have permission to view excerpts.',
+    'Expired',
+  ]) {
+    expect(screen.getByRole('cell', { name })).toBeInTheDocument()
+  }
   client.clear()
 })
 

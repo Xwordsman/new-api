@@ -89,16 +89,7 @@ export function Records(props: RecordsProps) {
         <RecordTable {...tableProps} columns={columns.sessions} />
       )}
       {(props.view === 'records' || props.view === 'upstream') && (
-        <>
-          {props.settings && !props.settings.store_excerpts && (
-            <p className='text-muted-foreground text-sm'>
-              {t(
-                'Excerpts are off. Enable them in Settings → Restrictions to see future request content.'
-              )}
-            </p>
-          )}
-          <RecordTable {...tableProps} columns={columns.events} />
-        </>
+        <RecordTable {...tableProps} columns={columns.events} />
       )}
       {selected > 0 && (
         <Dialog
