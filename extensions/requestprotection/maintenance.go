@@ -47,23 +47,26 @@ func Maintain(db *gorm.DB, now int64) error {
 		return err
 	}
 	cutoff := now - int64(s.RetentionDays)*86400
-	// Keep evidence needed to review every live restriction, even when its
-	// configured lifetime exceeds retention. Expired records purge normally.
-	var active []policy.Subject
-	if err = db.Where("expires_at > ?", now).Find(&active).Error; err != nil {
+	// A manual hold protects its own trigger. A scored hold also needs the
+	// matching evidence in its original window for false-positive reviews.
+	active := db.Model(&policy.Subject{}).Select("1").Where("expires_at > ?", now)
+	evidence := active.Session(&gorm.Session{}).Where(`cause_event_id = extension_request_events.id OR (
+ threshold > 0 AND user_id = extension_request_events.user_id
+ AND (token_id = 0 OR token_id = extension_request_events.token_id)
+ AND extension_request_events.counted = ? AND extension_request_events.id > watermark
+ AND extension_request_events.id <= cause_event_id
+ AND extension_request_events.created_at > started_at - window_minutes * 60
+ AND extension_request_events.created_at <= started_at)`, true)
+	if err = db.Where("created_at < ? AND (review <> ? OR review IS NULL)", cutoff, policy.RoutineReview).
+		Where("NOT EXISTS (?)", evidence).Delete(&policy.Event{}).Error; err != nil {
 		return err
 	}
-	for _, state := range active {
-		cutoff = min(cutoff, state.StartedAt-int64(state.WindowMinutes)*60)
+	liveAudit := active.Session(&gorm.Session{}).Where("cause_event_id = extension_request_audits.event_id AND cause_event_id > 0 OR (id = extension_request_audits.subject_id AND extension_request_audits.created_at >= started_at)")
+	if err = db.Where("created_at < ? AND NOT EXISTS (?)", cutoff, liveAudit).Delete(&policy.Audit{}).Error; err != nil {
+		return err
 	}
-	for _, table := range []any{&policy.Event{}, &policy.Audit{}, &policy.Alert{}} {
-		q := db.Where("created_at < ?", cutoff)
-		if _, ok := table.(*policy.Event); ok {
-			q = q.Where("review <> ? OR review IS NULL", policy.RoutineReview)
-		}
-		if err = q.Delete(table).Error; err != nil {
-			return err
-		}
+	if err = db.Where("created_at < ?", cutoff).Delete(&policy.Alert{}).Error; err != nil {
+		return err
 	}
 	// Watermarks must survive retention, so historical scores cannot reappear.
 	if !s.Enabled || !s.AlertEnabled {

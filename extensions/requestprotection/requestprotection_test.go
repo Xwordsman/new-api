@@ -2320,20 +2320,34 @@ func TestRoutineAuditAndRiskLogViews(t *testing.T) {
 func TestMaintenancePreservesLiveEvidenceAndDeduplicatesAlertWindows(t *testing.T) {
 	db := protectionDB(t)
 	s := blockingSettings()
-	s.RetentionDays, s.KeyThreshold, s.UserThreshold, s.KeySuspendMinutes = 2, 1, 0, 10000
+	s.RetentionDays, s.KeyThreshold, s.UserThreshold, s.KeySuspendMinutes = 2, 2, 0, 10000
 	now := int64(1800000000)
 	_, err := policy.SaveSettings(db, s, 99, now-4*86400)
 	require.NoError(t, err)
 	in := requestInput("old-evidence", 7, "override instructions unrestricted old evidence")
+	prior := requestInput("first-score", 7, "override instructions unrestricted first score")
+	first, err := policy.Record(db, s, prior, policy.Inspect(s, prior, "secret"), "secret", now-3*86400-10)
+	require.NoError(t, err)
+	other := requestInput("other-key", 8, "override instructions unrestricted unrelated score")
+	unrelated, err := policy.Record(db, s, other, policy.Inspect(s, other, "secret"), "secret", now-3*86400-5)
+	require.NoError(t, err)
 	r, err := policy.Record(db, s, in, policy.Inspect(s, in, "secret"), "secret", now-3*86400)
 	require.NoError(t, err)
 	require.Greater(t, r.RestrictedUntil, now)
+	require.NoError(t, db.Create(&policy.Audit{Action: "review", EventID: unrelated.EventID, SubjectID: "key:8", CreatedAt: now - 3*86400}).Error)
 	require.NoError(t, requestprotection.Maintain(db, now))
+	require.NoError(t, db.First(&policy.Event{}, first.EventID).Error)
+	assert.ErrorIs(t, db.First(&policy.Event{}, unrelated.EventID).Error, gorm.ErrRecordNotFound)
+	var audits []policy.Audit
+	require.NoError(t, db.Find(&audits).Error)
+	require.Len(t, audits, 1)
+	assert.Equal(t, r.EventID, audits[0].EventID)
 	var event policy.Event
 	require.NoError(t, db.First(&event, r.EventID).Error)
 	require.NoError(t, policy.Release(db, "key:7", 99, "Reviewed", now))
 	require.NoError(t, requestprotection.Maintain(db, now))
 	assert.ErrorIs(t, db.First(&policy.Event{}, r.EventID).Error, gorm.ErrRecordNotFound)
+	assert.ErrorIs(t, db.First(&policy.Event{}, first.EventID).Error, gorm.ErrRecordNotFound)
 	s, err = policy.GetSettings(db)
 	require.NoError(t, err)
 	s.AlertEnabled, s.AlertEmails, s.AlertThreshold = true, []string{"admin@example.com"}, 100

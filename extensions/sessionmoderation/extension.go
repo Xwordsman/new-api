@@ -666,6 +666,11 @@ func Maintain(db *gorm.DB, now int64) error {
 		Updates(map[string]any{"excerpt": gorm.Expr("CASE WHEN excerpt <> '' THEN '[]' ELSE '' END"), "evidence": "", "reason": ""}).Error; err != nil {
 		return err
 	}
-	active := db.Model(&engine.State{}).Select("cause").Where("expires_at > ?", now)
-	return db.Where("created < ? AND id NOT IN (?)", now-int64(s.Retention)*86400, active).Delete(&engine.Event{}).Error
+	active := db.Model(&engine.State{}).Select("1").Where("expires_at > ?", now).
+		Where(`cause = extension_moderation_events.id OR (
+ threshold > 1 AND user_id = extension_moderation_events.user_id AND token_id = extension_moderation_events.token_id
+ AND (scope = 'token' OR id = extension_moderation_events.session)
+ AND extension_moderation_events.counted = ? AND extension_moderation_events.id < cause
+ AND extension_moderation_events.created > score_since AND extension_moderation_events.started > score_after)`, true)
+	return db.Where("created < ? AND NOT EXISTS (?)", now-int64(s.Retention)*86400, active).Delete(&engine.Event{}).Error
 }

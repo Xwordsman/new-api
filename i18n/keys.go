@@ -186,6 +186,7 @@ const (
 	MsgModerationCategoryOther      = "moderation.category.other"
 	MsgModerationRestricted         = "moderation.restricted"
 	MsgModerationAlert              = "moderation.alert"
+	MsgModerationObservation        = "moderation.observation"
 )
 
 // These English source keys are also web console message keys. Keep their

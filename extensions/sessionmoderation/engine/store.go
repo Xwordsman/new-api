@@ -37,6 +37,10 @@ type State struct {
 	ReleasedAt int64  `json:"released_at"`
 	ExpiresAt  int64  `json:"expires_at"`
 	Cause      int64  `json:"cause"`
+	// Freeze the decision window so later policy edits cannot change a review.
+	Threshold  int    `json:"-"`
+	ScoreSince int64  `json:"-"`
+	ScoreAfter int64  `json:"-"`
 	Actor      int    `json:"actor"`
 	Scope      string `gorm:"size:16" json:"scope"`
 	LastSeen   int64  `gorm:"index;autoUpdateTime:false" json:"last_seen"`
@@ -131,13 +135,15 @@ func Save(db *gorm.DB, s Settings, actor int) (Settings, error) {
 }
 
 type Job struct {
-	Settings     Settings
-	Event        Event
-	Sample       Sample
-	Started      int64
-	Turn         int64
-	BusinessBase string
-	Expedited    bool
+	Settings       Settings
+	Event          Event
+	Sample         Sample
+	Started        int64
+	Turn           int64
+	BusinessBase   string
+	Expedited      bool
+	LocalRejection bool
+	Refused        bool
 }
 
 func KeyID(user, token int) string { return fmt.Sprintf("token:%d:%d", user, token) }
@@ -174,30 +180,75 @@ func (j *Job) Schedule(db *gorm.DB, now int64) (bool, error) {
 		if err := tx.Clauses(upsert).Create(&state).Error; err != nil {
 			return err
 		}
-		if err := tx.Select("requests", "next_check", "interval", "last_seen").First(&state).Error; err != nil {
+		var cursor struct {
+			State
+			RecentRisk bool
+		}
+		const fields = "id, requests, next_check, last_check, extension_moderation_sessions.interval, last_seen"
+		read := tx.Model(&State{}).Where("id = ?", e.Session)
+		if s.External {
+			risk := tx.Model(&Event{}).Select("1").Where("user_id = ? AND token_id = ? AND created > ? AND revision = ? AND counted = ?", e.UserID, e.TokenID, now-int64(s.WindowMinutes)*60, s.Revision, true)
+			read = read.Select(fields+", EXISTS (?) AS recent_risk", risk)
+		} else {
+			read = read.Select(fields)
+		}
+		if err := read.Take(&cursor).Error; err != nil {
 			return err
 		}
+		state = cursor.State
 		reset := state.LastSeen <= now-86400
 		if reset {
 			state.Requests = 1
+			state.LastCheck = 0
 			state.NextCheck = int64(s.First)
 			state.Interval = 0
 		}
 		j.Turn = state.Requests
-		j.Expedited = j.Sample.Priority || state.Interval == 0
-		due = state.Requests >= state.NextCheck || j.Sample.Priority
+		j.Expedited = j.Sample.Priority || state.Interval == 0 || cursor.RecentRisk || j.LocalRejection
+		due = state.Requests >= state.NextCheck || j.Sample.Priority || j.LocalRejection
+		// Apply lowered limits to existing sessions without repeatedly scheduling
+		// an outstanding first review. Recent risk shortens the next interval.
+		if state.LastCheck == 0 {
+			due = due || state.Requests == int64(s.First) || cursor.RecentRisk && state.Requests == 1
+		} else if state.NextCheck == state.LastCheck+state.Interval {
+			limit := int64(s.MaxInterval)
+			if cursor.RecentRisk {
+				limit = min(limit, int64(s.First))
+			}
+			due = due || state.Requests-state.LastCheck >= limit
+		}
+		// Count distinct weak session starts per key. Never replace a key hold
+		// or its release watermark when advancing the sampling counter.
+		hasInput := s.HasReviewInput(j.Sample)
+		if s.External && !e.Reliable && e.TokenID > 0 && state.Requests == 1 && hasInput && !j.LocalRejection {
+			key := State{ID: KeyID(e.UserID, e.TokenID), Scope: "token", UserID: e.UserID, TokenID: e.TokenID, Requests: 1, LastSeen: now}
+			if err := tx.Clauses(upsert).Create(&key).Error; err != nil {
+				return err
+			}
+			if err := tx.Select("requests", "last_seen").First(&key).Error; err != nil {
+				return err
+			}
+			if key.LastSeen <= now-86400 {
+				key.Requests = 1
+				if err := tx.Model(&key).Updates(map[string]any{"requests": 1, "last_seen": now}).Error; err != nil {
+					return err
+				}
+			}
+			due = due || key.Requests%int64(s.First) == 0
+		}
 		// Count tool continuations but leave the check due for the next user
 		// message. Empty samples with parsing failures still get an audit record.
-		if due && len(j.Sample.Segments) > 0 && !s.HasReviewInput(j.Sample) {
+		previous := state.NextCheck
+		if due && !hasInput && (len(j.Sample.Segments) > 0 || state.LastCheck > 0 && state.Interval == 0 && !j.Sample.Priority) {
 			due = false
-		}
-		if due {
+			state.NextCheck = min(state.Requests, state.NextCheck)
+		} else if due {
 			state.NextCheck = state.Requests + int64(s.First)
 		}
 		if reset {
 			return tx.Model(&state).Updates(map[string]any{"requests": 1, "last_check": 0, "next_check": state.NextCheck, "interval": 0, "last_seen": now}).Error
 		}
-		if due {
+		if previous != state.NextCheck {
 			return tx.Model(&state).Update("next_check", state.NextCheck).Error
 		}
 		return nil
@@ -210,6 +261,10 @@ func RetryNext(db *gorm.DB, jobs []Job) error {
 	for batch := range slices.Chunk(jobs, 100) {
 		query := db.Model(&State{})
 		for _, j := range batch {
+			if j.Refused {
+				query = query.Or("(id = ? AND last_check < ? AND requests = ?)", j.Event.Session, j.Turn, j.Turn)
+				continue
+			}
 			query = query.Or("(id = ? AND last_check < ? AND next_check = ?)", j.Event.Session, j.Turn, j.Turn+int64(j.Settings.First))
 		}
 		if err := query.Update("next_check", gorm.Expr("requests + 1")).Error; err != nil {
@@ -362,20 +417,21 @@ func (j Job) Record(db *gorm.DB, a Assessment, now int64) (Event, error) {
 		if state.ID == "" || state.ReleasedAt >= j.Started || (s.Mode == "enforce" && j.Started < state.ExpiresAt*int64(time.Second)) {
 			e.Action = "observe"
 		} else if e.Kind == "review" && j.Turn > state.LastCheck {
-			if e.Action == "allow" || (!s.External && e.Verdict == "uninspected") {
+			switch {
+			case e.Action == "allow" || (!s.External && e.Verdict == "uninspected"):
 				state.Interval = min(int64(s.MaxInterval), max(int64(s.Interval), 2*state.Interval))
-			} else if e.Partial != "" && (e.Verdict == "allow" || e.Verdict == "uninspected") {
-				// A persistent input limit should neither force review on every turn
-				// nor earn the longer intervals reserved for complete reviews.
-				state.Interval = int64(s.Interval)
-			} else {
+			case e.Verdict == "allow":
+				state.Interval = int64(min(5, s.Interval))
+			case e.Verdict == "uncertain":
+				state.Interval = int64(min(3, s.First, s.Interval))
+			default:
 				state.Interval = 0
 			}
 			// A newer turn may have arrived while this review was running. Only
 			// advance the sampling cursor, never restore an older count or hold.
 			next := state.Interval
 			if next == 0 {
-				next = int64(s.First)
+				next = 1
 			}
 			cursor := map[string]any{"last_check": j.Turn, "next_check": j.Turn + next, "interval": state.Interval}
 			if err := tx.Model(&State{}).Where("id = ? AND last_check < ?", state.ID, j.Turn).Updates(cursor).Error; err != nil {
@@ -383,7 +439,7 @@ func (j Job) Record(db *gorm.DB, a Assessment, now int64) (Event, error) {
 			}
 		}
 		if e.Action == "block" || e.Action == "block_after" {
-			if err := j.decide(tx, &e, state, now); err != nil {
+			if err := j.decide(tx, &e, &state, now); err != nil {
 				return err
 			}
 		}
@@ -396,29 +452,82 @@ func (j Job) Record(db *gorm.DB, a Assessment, now int64) (Event, error) {
 			}
 			e.WarnUser = prior+1 == int64(s.WarnAfter)
 		}
-		if s.Mode == "enforce" && acted && (s.NotifyAdmin && alert || s.NotifyUser && (e.Scope != "" || e.WarnUser)) {
+		adminAlert := s.NotifyAdmin && alert && acted && (s.Mode == "shadow" || s.Mode == "enforce")
+		userAlert := s.Mode == "enforce" && acted && s.NotifyUser && (e.Scope != "" || e.WarnUser)
+		if adminAlert || userAlert {
 			var sent int64
-			if err := tx.Model(&Event{}).Where("user_id = ? AND created >= ? AND notified = ?", e.UserID, now-now%86400, true).Count(&sent).Error; err != nil {
+			notices := tx.Model(&Event{}).Where("user_id = ? AND mode = ? AND notified = ?", e.UserID, s.Mode, true)
+			if err := notices.Session(&gorm.Session{}).Where("created >= ?", now-now%86400).Count(&sent).Error; err != nil {
 				return err
 			}
 			e.Notified = sent < int64(s.DailyLimit)
+			if e.Notified && !userAlert && s.Mode == "shadow" {
+				if err := notices.Where("category = ? AND created > ?", e.Category, now-int64(s.WindowMinutes)*60).Count(&sent).Error; err != nil {
+					return err
+				}
+				e.Notified = sent == 0
+			}
 		}
 		if err := tx.Create(&e).Error; err != nil {
 			return err
 		}
 		if e.Scope != "" && s.Mode == "enforce" {
-			id := e.Session
-			if e.Scope == "token" {
-				id = KeyID(e.UserID, e.TokenID)
-			}
-			return tx.Model(&State{}).Where("id = ?", id).Updates(map[string]any{"expires_at": now + int64(s.HoldMinutes)*60, "cause": e.ID, "last_seen": now}).Error
+			return tx.Model(&state).Updates(map[string]any{
+				"expires_at": now + int64(s.HoldMinutes)*60, "cause": e.ID, "last_seen": now,
+				"threshold": state.Threshold, "score_since": state.ScoreSince, "score_after": state.ScoreAfter,
+			}).Error
 		}
 		return nil
 	})
 	return e, err
 }
 
-func (j Job) decide(tx *gorm.DB, e *Event, state State, now int64) error {
+func (state *State) setWindow(threshold int, since int64) {
+	state.Threshold = threshold
+	state.ScoreSince = since
+	state.ScoreAfter = max(state.ReleasedAt, state.ExpiresAt*int64(time.Second))
+}
+
+// Count the trigger once, plus the eligible events preceding it. Reuse the
+// same predicate on appeal, even when the policy or the clock has moved on.
+func (state State) meetsThreshold(tx *gorm.DB, trigger Event) (bool, error) {
+	prior := tx.Model(&Event{}).Where("user_id = ? AND token_id = ? AND kind = ? AND revision = ? AND counted = ?", trigger.UserID, trigger.TokenID, trigger.Kind, trigger.Revision, true).
+		Where("created > ? AND started > ?", state.ScoreSince, state.ScoreAfter)
+	if trigger.ID > 0 {
+		prior = prior.Where("id < ?", trigger.ID)
+	}
+	if state.Scope != "token" {
+		prior = prior.Where("session = ?", trigger.Session)
+	}
+	var count int64
+	if err := prior.Session(&gorm.Session{}).Count(&count).Error; err != nil {
+		return false, err
+	}
+	if count+1 < int64(state.Threshold) {
+		return false, nil
+	}
+	if state.Scope != "token" {
+		return true, nil
+	}
+	var others int64
+	if err := prior.Session(&gorm.Session{}).Where("session <> ?", trigger.Session).Count(&others).Error; err != nil {
+		return false, err
+	}
+	if others > 0 {
+		return true, nil
+	}
+	// A single weak session can only escalate on repeated explicit upstream
+	// security signals. Generic content filters alone do not meet this rule.
+	if trigger.Reliable || (trigger.Category != "attack" && trigger.Category != "bio") {
+		return false, nil
+	}
+	if err := prior.Where("category IN ?", []string{"attack", "bio"}).Count(&count).Error; err != nil {
+		return false, err
+	}
+	return count+1 >= int64(state.Threshold), nil
+}
+
+func (j Job) decide(tx *gorm.DB, e *Event, state *State, now int64) error {
 	s := j.Settings
 	threshold, window := s.Threshold, s.WindowHours*3600
 	if e.Action == "block" {
@@ -429,11 +538,12 @@ func (j Job) decide(tx *gorm.DB, e *Event, state State, now int64) error {
 	}
 	cutoff := now - int64(window)
 	e.Counted = true
-	query := tx.Model(&Event{}).Where("user_id = ? AND token_id = ? AND kind = ? AND revision = ? AND counted = ? AND created > ?", e.UserID, e.TokenID, e.Kind, s.Revision, true, cutoff)
-	var count int64
 	if e.Kind == "upstream" && e.TokenID > 0 {
 		key := State{ID: KeyID(e.UserID, e.TokenID), UserID: e.UserID, TokenID: e.TokenID, Scope: "token", LastSeen: now}
-		if err := tx.Where("id = ?", key.ID).FirstOrCreate(&key).Error; err != nil {
+		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&key).Error; err != nil {
+			return err
+		}
+		if err := tx.First(&key).Error; err != nil {
 			return err
 		}
 		if key.ReleasedAt >= j.Started || (s.Mode == "enforce" && j.Started < key.ExpiresAt*int64(time.Second)) {
@@ -441,20 +551,15 @@ func (j Job) decide(tx *gorm.DB, e *Event, state State, now int64) error {
 			e.Action = "observe"
 			return nil
 		}
-		keyCutoff := max(key.ReleasedAt, key.ExpiresAt*int64(time.Second))
-		keyEvents := query.Session(&gorm.Session{}).Where("started > ?", keyCutoff)
-		if err := keyEvents.Session(&gorm.Session{}).Count(&count).Error; err != nil {
+		key.setWindow(s.KeyRefusals, cutoff)
+		met, err := key.meetsThreshold(tx, *e)
+		if err != nil {
 			return err
 		}
-		if count+1 >= int64(s.KeyRefusals) {
-			var otherSessions int64
-			if err := keyEvents.Where("session <> ?", e.Session).Count(&otherSessions).Error; err != nil {
-				return err
-			}
-			if otherSessions > 0 {
-				e.Scope = "token"
-				return nil
-			}
+		if met {
+			e.Scope = "token"
+			*state = key
+			return nil
 		}
 	}
 	if !state.Reliable {
@@ -463,11 +568,12 @@ func (j Job) decide(tx *gorm.DB, e *Event, state State, now int64) error {
 		}
 		return nil
 	}
-	sessionCutoff := max(state.ReleasedAt, state.ExpiresAt*int64(time.Second))
-	if err := query.Where("session = ? AND started > ?", state.ID, sessionCutoff).Count(&count).Error; err != nil {
+	state.setWindow(threshold, cutoff)
+	met, err := state.meetsThreshold(tx, *e)
+	if err != nil {
 		return err
 	}
-	if count+1 >= int64(threshold) {
+	if met {
 		e.Scope = "session"
 	}
 	return nil
@@ -485,6 +591,7 @@ func Review(db *gorm.DB, id int64, action string, actor int, now time.Time) erro
 		if err := tx.First(&e, id).Error; err != nil {
 			return err
 		}
+		counted := e.Counted
 		if action != "release" {
 			if e.Review != "" {
 				return ErrConflict
@@ -492,7 +599,7 @@ func Review(db *gorm.DB, id int64, action string, actor int, now time.Time) erro
 			if err := tx.Model(&e).Updates(map[string]any{"review": action, "actor": actor, "counted": e.Counted && action != "false_positive"}).Error; err != nil {
 				return err
 			}
-			if action == "confirmed" || e.Mode != "enforce" {
+			if action == "confirmed" || e.Mode != "enforce" || !counted {
 				return nil
 			}
 		}
@@ -500,11 +607,61 @@ func Review(db *gorm.DB, id int64, action string, actor int, now time.Time) erro
 		if e.Kind == "upstream" {
 			ids = append(ids, KeyID(e.UserID, e.TokenID))
 		}
-		unlock := tx.Model(&State{}).Where("id IN ?", ids)
+		unlock := tx.Model(&State{}).Where("id IN ? AND expires_at > ?", ids, now.Unix())
 		if action == "release" {
-			unlock = unlock.Where("cause = ? AND expires_at > ?", id, now.Unix())
-		} else {
 			unlock = unlock.Where("cause = ?", id)
+		} else {
+			var holds []State
+			if err := unlock.Session(&gorm.Session{}).Find(&holds).Error; err != nil {
+				return err
+			}
+			var release []string
+			for _, hold := range holds {
+				if hold.Cause == id {
+					release = append(release, hold.ID)
+					continue
+				}
+				if hold.Cause < id || e.Created <= hold.ScoreSince || e.Started <= hold.ScoreAfter {
+					continue
+				}
+				var trigger Event
+				if err := tx.First(&trigger, hold.Cause).Error; err != nil {
+					return err
+				}
+				if trigger.Kind != e.Kind || trigger.Revision != e.Revision || trigger.Action == "block" {
+					continue
+				}
+				if hold.Threshold == 0 {
+					// Pre-upgrade holds have no snapshot. Only the original policy
+					// revision is authoritative for those thresholds.
+					s, err := Load(tx)
+					if err != nil {
+						return err
+					}
+					if s.Revision != trigger.Revision {
+						continue
+					}
+					hold.ScoreAfter = hold.ReleasedAt
+					hold.Threshold, hold.ScoreSince = s.Threshold, trigger.Created-int64(s.WindowHours)*3600
+					if trigger.Kind == "upstream" {
+						hold.Threshold, hold.ScoreSince = s.Refusals, trigger.Created-int64(s.WindowMinutes)*60
+						if hold.Scope == "token" {
+							hold.Threshold = s.KeyRefusals
+						}
+					}
+				}
+				met, err := hold.meetsThreshold(tx, trigger)
+				if err != nil {
+					return err
+				}
+				if !met {
+					release = append(release, hold.ID)
+				}
+			}
+			if len(release) == 0 {
+				return nil
+			}
+			unlock = unlock.Where("id IN ?", release)
 		}
 		result := unlock.Updates(map[string]any{"expires_at": 0, "released_at": now.UnixNano(), "actor": actor, "cause": 0})
 		if result.Error != nil {

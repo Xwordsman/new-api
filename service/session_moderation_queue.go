@@ -22,7 +22,7 @@ import (
 type moderationQueue struct {
 	mu        sync.Mutex
 	pending   []engine.Job
-	running   map[string]bool
+	running   map[string]string
 	revision  int64
 	failures  int
 	until     time.Time
@@ -33,16 +33,18 @@ type moderationQueue struct {
 	skipped   int64
 	dropped   int64
 	lastError string
+	filtered  int64
 }
 
-var moderationWork = moderationQueue{running: map[string]bool{}}
+var moderationWork = moderationQueue{running: map[string]string{}}
 
 func ModerationStats() map[string]any {
 	q := &moderationWork
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	return map[string]any{
-		"failures": q.failures, "checked": q.checked, "allowed": q.allowed, "blocked_requests": q.blocked, "errors": q.failed, "skipped": q.skipped,
+		"filtered_outputs": q.filtered,
+		"failures":         q.failures, "checked": q.checked, "allowed": q.allowed, "blocked_requests": q.blocked, "errors": q.failed, "skipped": q.skipped,
 		"pending": len(q.pending), "running": len(q.running), "dropped": q.dropped, "last_error": q.lastError, "paused_until": max(0, q.until.Unix()),
 	}
 }
@@ -69,7 +71,7 @@ func ResetModerationQueue(revision int64) {
 }
 
 func retryModeration(jobs ...engine.Job) {
-	if len(jobs) == 0 || jobs[0].Settings.First == 1 {
+	if len(jobs) == 0 {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -98,7 +100,19 @@ func (q *moderationQueue) admit(j engine.Job) *engine.Job {
 		q.skipped++
 		return &j
 	}
+	if fingerprint, busy := q.running[j.Event.Session]; busy && fingerprint == j.Event.Fingerprint {
+		return nil
+	}
 	for i, old := range q.pending {
+		if old.Event.Fingerprint == j.Event.Fingerprint {
+			if j.Refused {
+				q.pending[i] = j
+			}
+			return nil
+		}
+		if old.Refused || j.Refused || old.LocalRejection || j.LocalRejection {
+			continue
+		}
 		if old.Event.Session == j.Event.Session {
 			if old.Turn < j.Turn && (!old.Sample.Priority || j.Sample.Priority) && (!old.Sample.Urgent || j.Sample.Urgent) {
 				j.Expedited = j.Expedited || old.Expedited
@@ -117,7 +131,7 @@ func (q *moderationQueue) admit(j engine.Job) *engine.Job {
 	q.dropped++
 	if j.Expedited {
 		for i, old := range q.pending {
-			if !old.Expedited {
+			if !old.Expedited || j.Refused && !old.Refused {
 				q.pending[i] = j
 				return &old
 			}
@@ -135,14 +149,14 @@ func (q *moderationQueue) dispatch() {
 		}
 		index := -1
 		for i, j := range q.pending {
-			if q.running[j.Event.Session] {
+			if _, busy := q.running[j.Event.Session]; busy {
 				continue
 			}
-			if j.Sample.Urgent {
+			if j.Refused {
 				index = i
 				break
 			}
-			if index < 0 || (j.Expedited && !q.pending[index].Expedited) {
+			if index < 0 || j.Sample.Urgent && !q.pending[index].Sample.Urgent || j.Expedited && !q.pending[index].Expedited {
 				index = i
 			}
 		}
@@ -151,7 +165,7 @@ func (q *moderationQueue) dispatch() {
 		}
 		j := q.pending[index]
 		q.pending = slices.Delete(q.pending, index, index+1)
-		q.running[j.Event.Session] = true
+		q.running[j.Event.Session] = j.Event.Fingerprint
 		go q.execute(context.Background(), j)
 	}
 }
@@ -159,12 +173,12 @@ func (q *moderationQueue) dispatch() {
 func (q *moderationQueue) syncReview(ctx context.Context, j engine.Job) engine.Event {
 	q.mu.Lock()
 	q.configure(j.Settings.Revision)
-	if q.revision != j.Settings.Revision || q.running[j.Event.Session] || len(q.running) >= j.Settings.Workers || time.Now().Before(q.until) {
+	if _, busy := q.running[j.Event.Session]; q.revision != j.Settings.Revision || busy || len(q.running) >= j.Settings.Workers || time.Now().Before(q.until) {
 		q.mu.Unlock()
 		q.enqueue(j)
 		return engine.Event{}
 	}
-	q.running[j.Event.Session] = true
+	q.running[j.Event.Session] = j.Event.Fingerprint
 	q.mu.Unlock()
 	return q.execute(ctx, j)
 }
@@ -208,7 +222,10 @@ func (q *moderationQueue) finish(j engine.Job, verdict string) {
 	var pause time.Duration
 	if j.Settings.Revision == q.revision {
 		switch verdict {
-		case "invalid_review", "output_limit", "reviewer_unavailable", "rate_limited":
+		case "invalid_review", "output_limit":
+			q.failed++
+			q.lastError = verdict
+		case "reviewer_unavailable", "rate_limited":
 			q.failed++
 			q.failures++
 			q.lastError = verdict
@@ -282,6 +299,16 @@ func (q *moderationQueue) execute(ctx context.Context, j engine.Job) (result eng
 	if release != nil {
 		defer release()
 	}
+	if j.Refused {
+		var existing int64
+		if err := model.DB.WithContext(ctx).Model(&engine.Event{}).Where("fingerprint = ?", j.Event.Fingerprint).Count(&existing).Error; err != nil {
+			retryModeration(j)
+			return result
+		}
+		if existing > 0 {
+			return result
+		}
+	}
 	a := RunModerationReview(ctx, &j)
 	if ctx.Err() != nil {
 		retryModeration(j)
@@ -309,15 +336,25 @@ func recordModeration(j engine.Job, a engine.Assessment) engine.Event {
 
 func notifyModeration(e engine.Event, s engine.Settings) {
 	var cfg engine.Config
-	if model.DB.Select("revision").First(&cfg, 1).Error != nil || cfg.Revision != s.Revision || s.Mode != "enforce" {
+	if model.DB.Select("revision").First(&cfg, 1).Error != nil || cfg.Revision != s.Revision || s.Mode == "off" {
 		return
 	}
 	if s.NotifyAdmin && (e.Scope != "" || e.Kind == "upstream" || s.Rules[e.Category].Alert) {
+		if s.Mode == "shadow" {
+			notifyAdmins("session_moderation", func(role int, setting dto.UserSetting) bool {
+				return role == common.RoleRootUser && (setting.ChannelNotifyEnabled == nil || *setting.ChannelNotifyEnabled)
+			}, func(lang string) (string, string) {
+				return i18n.Translate(lang, i18n.MsgModerationSubject), i18n.Translate(lang, i18n.MsgModerationObservation, map[string]any{
+					"user": e.UserID, "event": e.ID, "category": i18n.Translate(lang, "moderation.category."+e.Category),
+				})
+			})
+			return
+		}
 		NotifyChannelWatchers("session_moderation", func(lang string) (string, string) {
 			return i18n.Translate(lang, i18n.MsgModerationSubject), i18n.Translate(lang, i18n.MsgModerationAlert, map[string]any{"user": e.UserID, "channel": e.ChannelID, "event": e.ID})
 		})
 	}
-	if s.NotifyUser && (e.Scope != "" || e.WarnUser) {
+	if s.Mode == "enforce" && s.NotifyUser && (e.Scope != "" || e.WarnUser) {
 		user, err := model.GetUserById(e.UserID, false)
 		if err != nil {
 			return

@@ -273,6 +273,10 @@ func moderationUnavailable(c *gin.Context, err error) *types.NewAPIError {
 
 // CheckSessionModeration pins the configuration to one logical request across routing and retries.
 func CheckSessionModeration(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
+	return checkSessionModeration(c, info, "")
+}
+
+func checkSessionModeration(c *gin.Context, info *relaycommon.RelayInfo, rejectionDigest string) *types.NewAPIError {
 	if !moderationInstalled.Load() || model.DB == nil || info.UserId <= 0 || info.IsChannelTest {
 		return nil
 	}
@@ -285,7 +289,8 @@ func CheckSessionModeration(c *gin.Context, info *relaycommon.RelayInfo) *types.
 	if request == "" {
 		request = j.Event.RequestID
 	}
-	if j.Event.RequestID != request || j.Settings.Mode == "" {
+	rejected := rejectionDigest != ""
+	if rejected || j.Event.RequestID != request || j.Settings.Mode == "" {
 		c.Set("session-moderation-stop", false)
 		s, err := currentModerationSettings(db)
 		if err != nil {
@@ -295,10 +300,21 @@ func CheckSessionModeration(c *gin.Context, info *relaycommon.RelayInfo) *types.
 			}
 			return moderationUnavailable(c, err)
 		}
+		if rejected && (s.Mode != "shadow" || !s.External) {
+			return nil
+		}
 		if s.Mode == "off" || slices.Contains(s.Exempt, info.UserId) || (len(s.Groups) > 0 && !slices.Contains(s.Groups, info.UsingGroup)) {
 			j = engine.Job{Settings: engine.Settings{Mode: "off"}, Event: engine.Event{RequestID: request}}
 		} else {
+			if rejected && !claimComparison(info.UserId, s.Revision, rejectionDigest) {
+				return nil
+			}
 			j = newModerationJob(c, info, s, request)
+			if rejected {
+				// Comparison samples have their own cursor, independent of live traffic.
+				j.LocalRejection = true
+				j.Event.Session = s.Digest("comparison", j.Event.Session)
+			}
 		}
 		c.Set(moderationContext, j)
 	}
@@ -324,7 +340,7 @@ func CheckSessionModeration(c *gin.Context, info *relaycommon.RelayInfo) *types.
 		j.Event.ChannelID = selected
 		j.BusinessBase = common.GetContextKeyString(c, constant.ContextKeyChannelBaseUrl)
 	}
-	if j.Event.ChannelID == 0 && j.Settings.External {
+	if j.Event.ChannelID == 0 && j.Settings.External && !j.LocalRejection {
 		return nil
 	}
 	due, err := j.Schedule(db, now)
@@ -471,6 +487,14 @@ func ObserveSessionModerationSafety(c *gin.Context, info *relaycommon.RelayInfo,
 	}
 	if reason := root.Get("promptFeedback.blockReason").String(); reason != "" {
 		ObserveGeminiPromptBlock(c, info, reason)
+		return
+	}
+	// Filtered output is a delivery metric, never evidence against the user.
+	if !c.GetBool("session-moderation-output-filtered") && (root.Get(`choices.#(finish_reason=="content_filter")`).Exists() || root.Get(`candidates.#(finishReason=="SAFETY")`).Exists()) {
+		c.Set("session-moderation-output-filtered", true)
+		moderationWork.mu.Lock()
+		moderationWork.filtered++
+		moderationWork.mu.Unlock()
 	}
 }
 
@@ -491,6 +515,7 @@ func recordUpstreamModeration(c *gin.Context, info *relaycommon.RelayInfo, code 
 	if j.Settings.Mode == "enforce" {
 		c.Set("session-moderation-stop", true)
 	}
+	review := j
 	e := &j.Event
 	e.Kind = "upstream"
 	e.Retry = info.RetryIndex
@@ -504,5 +529,19 @@ func recordUpstreamModeration(c *gin.Context, info *relaycommon.RelayInfo, code 
 	} else if strings.Contains(code, "cyber") {
 		category = "attack"
 	}
-	recordModeration(j, engine.Assessment{Verdict: code, Category: category, Source: "upstream"})
+	recorded := recordModeration(j, engine.Assessment{Verdict: code, Category: category, Source: "upstream"})
+	if recorded.ID == 0 || !review.Settings.External || !review.Settings.HasReviewInput(review.Sample) {
+		return
+	}
+	// Keep the original review fingerprint so an already scheduled check can
+	// be promoted or reused, including when multiple SSE frames report a refusal.
+	review.Refused, review.Expedited = true, true
+	if e.ChannelID != review.Event.ChannelID {
+		review.Event.ChannelID = e.ChannelID
+		review.BusinessBase = ""
+		if info.ChannelMeta != nil {
+			review.BusinessBase = info.ChannelBaseUrl
+		}
+	}
+	moderationWork.enqueue(review)
 }

@@ -202,6 +202,9 @@ it('uses independent modes and confirms enforcement across tabs', async () => {
     'Observe only',
     'Enforce rules',
   ])
+  expect(
+    screen.getByText(/Observation mode records results/)
+  ).toHaveTextContent('can alert subscribed root administrators')
   await user.selectOptions(
     screen.getByRole('combobox', { name: 'Mode' }),
     'enforce'

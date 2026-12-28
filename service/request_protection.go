@@ -237,6 +237,7 @@ func CheckRequestProtection(c *gin.Context, info *relaycommon.RelayInfo) *types.
 			return types.NewErrorWithStatusCode(errors.New(i18n.T(c, "request_protection.review_required")), types.ErrorCode("request_protection_review_required"), http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
 		}
 		RequestPolicy(c).AddEvent(PolicyEvent{ErrorCode: "request_protection_blocked", ErrorSource: "local", Decision: PolicyDecision{Action: "stop", Reason: "local_rejection", Source: "request_protection"}, Health: "unchanged"})
+		c.Set("request-protection-blocked-digest", v.Digest)
 		message := i18n.MsgRequestProtectionBlocked
 		systemBlock := false
 		for _, hit := range result.Hits {

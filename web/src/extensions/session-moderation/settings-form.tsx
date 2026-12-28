@@ -211,7 +211,7 @@ export function SettingsForm({ settings }: { settings: Settings }) {
         )}
         <p className='text-muted-foreground text-sm'>
           {t(
-            'Observation mode only records results. Enforcement can block requests or temporarily restrict sessions and API keys according to your rules.'
+            'Observation mode records results and can alert subscribed root administrators. Only enforcement can block requests, restrict sessions or API keys, or notify users.'
           )}
         </p>
         <Tabs defaultValue='reviewer' className='gap-5'>
@@ -358,6 +358,14 @@ export function SettingsForm({ settings }: { settings: Settings }) {
                 ['max_interval', t('Maximum review interval'), 1000],
               ])}
             </div>
+            <p className='text-muted-foreground text-sm'>
+              {t(
+                'Short sessions without a reliable ID also share a first-review counter per API key. Upstream safety refusals trigger priority review.'
+              )}{' '}
+              {t(
+                'Partial passes are checked again within 5 requests and uncertain results within 3. Missing input is retried on the next user message.'
+              )}
+            </p>
             <Field
               name='sync_risk'
               label={t('Review urgent matches before forwarding')}
@@ -505,6 +513,9 @@ export function SettingsForm({ settings }: { settings: Settings }) {
               kind='switch'
               name='notify_admin'
               label={t('Notify administrators')}
+              description={t(
+                'Observation mode groups alerts by user and category within the refusal window.'
+              )}
             />
             <Field kind='switch' name='notify_user' label={t('Notify users')} />
             <Field
@@ -649,7 +660,7 @@ export function SettingsForm({ settings }: { settings: Settings }) {
               <strong>{labels[confirm?.mode ?? '']}</strong>
               <p>
                 {t(
-                  'Observation mode only records results. Enforcement can block requests or temporarily restrict sessions and API keys according to your rules.'
+                  'Observation mode records results and can alert subscribed root administrators. Only enforcement can block requests, restrict sessions or API keys, or notify users.'
                 )}
               </p>
               {confirm?.external && (

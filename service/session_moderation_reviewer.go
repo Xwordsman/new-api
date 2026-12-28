@@ -28,7 +28,7 @@ func moderationChannel(ctx context.Context, j engine.Job) (*model.Channel, strin
 	case "messages":
 		typ = constant.ChannelTypeAnthropic
 	}
-	if j.Event.Kind != "" && j.Event.ChannelID <= 0 {
+	if j.Event.Kind != "" && j.Event.ChannelID <= 0 && !(j.LocalRejection && s.Mode == "shadow") {
 		return nil, "", "", "reviewer_not_independent"
 	}
 	businessBase := j.BusinessBase

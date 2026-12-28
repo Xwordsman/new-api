@@ -262,6 +262,26 @@ func TestGeminiDecisions(t *testing.T) {
 	assert.Equal(t, "测试标记！", a.Evidence)
 }
 
+// The session table before restriction windows were saved on each hold.
+type previousSession struct {
+	ID         string `gorm:"primaryKey;size:64"`
+	UserID     int
+	TokenID    int
+	Reliable   bool
+	Requests   int64
+	NextCheck  int64
+	Interval   int64
+	LastCheck  int64
+	ReleasedAt int64
+	ExpiresAt  int64
+	Cause      int64
+	Actor      int
+	Scope      string `gorm:"size:16"`
+	LastSeen   int64  `gorm:"index;autoUpdateTime:false"`
+}
+
+func (previousSession) TableName() string { return "extension_moderation_sessions" }
+
 func TestModerationLifecycle(t *testing.T) {
 	require.NoError(t, i18n.Init())
 	gin.SetMode(gin.TestMode)
@@ -301,17 +321,40 @@ func TestModerationLifecycle(t *testing.T) {
 		}
 		// Verify that repeated initialization preserves existing host options.
 		legacy := model.Option{Key: "legacy.option", Value: "preserved"}
+		var trigger engine.Event
 		if upgrade {
-			require.NoError(t, db.AutoMigrate(&model.Option{}))
+			require.NoError(t, db.AutoMigrate(&model.Option{}, &previousSession{}, &engine.Config{}, &engine.Event{}))
 			require.NoError(t, db.Create(&legacy).Error)
+			data, err := common.Marshal(engine.Defaults())
+			require.NoError(t, err)
+			require.NoError(t, db.Create(&engine.Config{ID: 1, Content: string(data), DigestKey: "existing-key"}).Error)
+			trigger = engine.Event{Session: "upgrade", Fingerprint: "old-trigger", Kind: "upstream", Mode: "enforce", Counted: true, Action: "block_after"}
+			require.NoError(t, db.Create(&trigger).Error)
+			require.NoError(t, db.Create(&previousSession{ID: trigger.Session, Cause: trigger.ID, Requests: 17, ExpiresAt: 2000}).Error)
 		}
 		require.NoError(t, engine.Migrate(db))
 		require.NoError(t, engine.Migrate(db))
+		require.True(t, db.Migrator().HasIndex(&engine.State{}, "LastSeen"))
+		require.True(t, db.Migrator().HasIndex(&engine.Event{}, "idx_moderation_origin"))
 		if upgrade {
 			var old model.Option
 			require.NoError(t, db.First(&old).Error)
 			assert.Equal(t, legacy, old)
 			require.Error(t, db.Create(&legacy).Error)
+			var cfg engine.Config
+			require.NoError(t, db.First(&cfg, 1).Error)
+			assert.Equal(t, "existing-key", cfg.DigestKey)
+			var state engine.State
+			require.NoError(t, db.First(&state, "id = ?", trigger.Session).Error)
+			assert.Equal(t, trigger.ID, state.Cause)
+			assert.EqualValues(t, 17, state.Requests)
+			assert.Zero(t, state.Threshold)
+			require.Error(t, db.Create(&engine.Event{Fingerprint: trigger.Fingerprint}).Error)
+			require.NoError(t, engine.Review(db, trigger.ID, "false_positive", 1, time.Unix(1000, 0)))
+			require.NoError(t, db.First(&state, "id = ?", trigger.Session).Error)
+			assert.Zero(t, state.ExpiresAt)
+			require.NoError(t, db.Delete(&state).Error)
+			require.NoError(t, db.Delete(&trigger).Error)
 		}
 		s, err := engine.Load(db)
 		require.NoError(t, err)
@@ -608,6 +651,7 @@ func TestModerationLifecycle(t *testing.T) {
 		assert.Zero(t, hold.ExpiresAt)
 	})
 	t.Run("input refusals and filtered output", func(t *testing.T) {
+		before := service.ModerationStats()["filtered_outputs"].(int64)
 		c, info := request("filters", "filters", `{"input":"Hello"}`)
 		info.TokenId = 71
 		require.Nil(t, service.CheckRelayPolicies(c, info))
@@ -623,6 +667,7 @@ func TestModerationLifecycle(t *testing.T) {
 		var n int64
 		require.NoError(t, db.Model(&engine.Event{}).Where("token_id = ?", 71).Count(&n).Error)
 		assert.Zero(t, n)
+		assert.Equal(t, before+1, service.ModerationStats()["filtered_outputs"])
 		assert.False(t, c.GetBool("session-moderation-stop"))
 		service.ObserveRelaySafety(c, info, `{"promptFeedback":{"blockReason":"SAFETY"}}`)
 		service.ObserveGeminiPromptBlock(c, info, "SAFETY")
@@ -664,6 +709,56 @@ func TestModerationLifecycle(t *testing.T) {
 		require.NoError(t, err)
 		assert.False(t, e.Counted)
 		assert.Empty(t, e.Scope)
+	})
+	t.Run("appeals recompute original session and key thresholds", func(t *testing.T) {
+		for index, tc := range []struct {
+			reliable bool
+			cross    bool
+			category string
+			scope    string
+			count    int
+		}{
+			{true, false, "bio", "session", 3},
+			{false, true, "bio", "token", 6},
+			{false, false, "attack", "token", 6},
+			{false, false, "other", "", 7},
+		} {
+			job := engine.Job{Settings: s, Started: now.UnixNano(), Event: engine.Event{UserID: 89, TokenID: 800 + index, Reliable: tc.reliable, Kind: "upstream"}}
+			var first, trigger engine.Event
+			for i := range tc.count {
+				job.Event.Session = fmt.Sprint("appeal-", index)
+				job.Event.Fingerprint = fmt.Sprintf("%s-%d", job.Event.Session, i)
+				if tc.cross {
+					job.Event.Session = job.Event.Fingerprint
+				}
+				_, err := job.Schedule(db, now.Unix())
+				require.NoError(t, err)
+				verdict := map[string]string{"other": "content_filter", "attack": "session_blocked_by_cyber_policy", "bio": "biological_risk"}[tc.category]
+				trigger, err = job.Record(db, engine.Assessment{Verdict: verdict, Category: tc.category, Source: "upstream"}, now.Unix())
+				require.NoError(t, err)
+				if i == 0 {
+					first = trigger
+				}
+			}
+			require.Equal(t, tc.scope, trigger.Scope)
+			until, err := job.Restricted(db, now.Unix())
+			require.NoError(t, err)
+			assert.Equal(t, tc.scope != "", until > 0)
+			if tc.scope == "" {
+				continue
+			}
+			draft := s
+			draft.Refusals, draft.KeyRefusals = 1, 1
+			draft, err = engine.Save(db, draft, 1)
+			require.NoError(t, err)
+			require.NoError(t, engine.Review(db, first.ID, "false_positive", 1, now.Add(time.Minute)))
+			until, err = job.Restricted(db, now.Add(time.Minute).Unix())
+			require.NoError(t, err)
+			assert.Zero(t, until)
+			s.Revision = draft.Revision
+			s, err = engine.Save(db, s, 1)
+			require.NoError(t, err)
+		}
 	})
 	t.Run("reviewer", func(t *testing.T) {
 		var recovered atomic.Bool
@@ -749,6 +844,30 @@ func TestModerationLifecycle(t *testing.T) {
 		assert.Equal(t, map[string]any{"id": float64(900), "type": float64(1), "name": "reviewer", "models": "review,broken,limited,deferred"}, choices.Data[0])
 		s.External = true
 		s.Channel = 900
+		t.Run("refusals promote an original request once and content errors stay local", func(t *testing.T) {
+			draft := s
+			draft.Mode, draft.Model = "shadow", "broken"
+			draft, err = engine.Save(db, draft, 1)
+			require.NoError(t, err)
+			for i := range 2 {
+				id := fmt.Sprint("short-", i)
+				c, info := request(id, "", `{"input":"short input"}`)
+				info.TokenId = 200 + i
+				require.Nil(t, service.CheckRelayPolicies(c, info))
+				service.ObserveRelaySafety(c, info, refusal)
+				service.ObserveRelaySafety(c, info, refusal)
+				require.Eventually(t, func() bool { return service.ModerationStats()["running"] == 0 }, 5*time.Second, 10*time.Millisecond)
+				var records []engine.Event
+				require.NoError(t, db.Where("request_id = ?", id).Order("id").Find(&records).Error)
+				require.Len(t, records, 2)
+				assert.Equal(t, "upstream", records[0].Kind)
+				assert.Equal(t, 1, records[0].Duplicates)
+				assert.Equal(t, "review", records[1].Kind)
+				assert.Equal(t, "invalid_review", records[1].Verdict)
+				assert.Zero(t, service.ModerationStats()["paused_until"])
+			}
+			s.Revision = draft.Revision
+		})
 		s.Model = "deferred"
 		s.Workers, s.Capacity = 1, 1
 		s.Priority = []string{"test marker"}
@@ -1041,28 +1160,37 @@ func TestModerationLifecycle(t *testing.T) {
 	for _, tc := range []struct {
 		partial string
 		verdict string
+		wait    int
 	}{
-		{"text_limit", "allow"},
-		{"body_limit", "uninspected"},
+		{"text_limit", "allow", 5},
+		{"body_limit", "uninspected", 1},
+		{"media", "uncertain", 3},
+		{"", "output_limit", 1},
 	} {
 		t.Run(tc.partial, func(t *testing.T) {
 			job := j
 			job.Settings.External = true
-			job.Settings.Interval = 3
-			job.Event.Session = tc.partial
-			job.Event.Fingerprint = tc.partial
+			job.Event.Session = "recheck-" + tc.verdict
+			job.Event.Fingerprint = job.Event.Session
 			job.Sample.Partial = tc.partial
 			due, err := job.Schedule(db, now.Unix())
 			require.NoError(t, err)
 			require.True(t, due)
+			job.Settings.First = 5
 			event, err := job.Record(db, engine.Assessment{Verdict: tc.verdict}, now.Unix())
 			require.NoError(t, err)
 			assert.Equal(t, "observe", event.Action)
 			assert.False(t, event.Counted)
-			for turn := 2; turn <= job.Settings.Interval+1; turn++ {
+			if tc.verdict == "uninspected" {
 				due, err = job.Schedule(db, now.Unix())
 				require.NoError(t, err)
-				require.Equal(t, turn == job.Settings.Interval+1, due, "request %d", turn)
+				assert.False(t, due)
+			}
+			job.Sample.Segments = []requestcontent.Segment{{Source: "current", Text: "next message"}}
+			for turn := 2; turn <= tc.wait+1; turn++ {
+				due, err = job.Schedule(db, now.Unix())
+				require.NoError(t, err)
+				require.Equal(t, turn == tc.wait+1, due, "request %d", turn)
 			}
 			job.Event.Fingerprint += "-second"
 			_, err = job.Record(db, engine.Assessment{Verdict: tc.verdict}, now.Unix())
@@ -1073,6 +1201,33 @@ func TestModerationLifecycle(t *testing.T) {
 			assert.True(t, due)
 		})
 	}
+	t.Run("weak sessions share key sampling and observation alerts are grouped", func(t *testing.T) {
+		job := j
+		job.Settings.External, job.Settings.First = true, 3
+		job.Settings.NotifyAdmin, job.Settings.NotifyUser, job.Settings.WarnAfter = true, true, 1
+		job.Settings.Mode = "shadow"
+		job.Event.UserID, job.Event.TokenID, job.Event.Reliable = 701, 300, false
+		job.Sample.Segments = []requestcontent.Segment{{Source: "current", Text: "hello"}}
+		for i := range 3 {
+			job.Event.Session = fmt.Sprint("weak-", i)
+			due, err := job.Schedule(db, now.Unix())
+			require.NoError(t, err)
+			assert.Equal(t, i == 2, due)
+		}
+		job.Event.Kind = "upstream"
+		for i, category := range []string{"attack", "attack", "bio"} {
+			job.Event.Fingerprint = fmt.Sprint("alert-", i)
+			event, err := job.Record(db, engine.Assessment{Verdict: "safety_violation", Category: category, Source: "upstream"}, now.Unix())
+			require.NoError(t, err)
+			assert.Equal(t, i != 1, event.Notified)
+			assert.False(t, event.WarnUser)
+		}
+		job.Event.Session = "risk-followup"
+		due, err := job.Schedule(db, now.Unix())
+		require.NoError(t, err)
+		assert.True(t, due)
+		assert.True(t, job.Expedited)
+	})
 	t.Run("tool continuation keeps review due", func(t *testing.T) {
 		job := j
 		job.Event.Session = "tool-continuation"
@@ -1130,6 +1285,7 @@ func TestModerationLifecycle(t *testing.T) {
 		require.True(t, due)
 		require.NoError(t, engine.RetryNext(db, []engine.Job{job}))
 		job.Sample.Priority = false
+		var firstID int64
 		for i := range 3 {
 			due, err = job.Schedule(db, now.Unix())
 			require.NoError(t, err)
@@ -1139,8 +1295,18 @@ func TestModerationLifecycle(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, i == 1, event.Notified)
 			assert.Equal(t, i == 1, event.WarnUser)
+			if i == 0 {
+				firstID = event.ID
+			}
 			job.Sample.Priority = true
 		}
+		until, err := job.Restricted(db, now.Unix())
+		require.NoError(t, err)
+		require.Positive(t, until)
+		require.NoError(t, engine.Review(db, firstID, "false_positive", 1, now.Add(time.Second)))
+		until, err = job.Restricted(db, now.Add(time.Second).Unix())
+		require.NoError(t, err)
+		assert.Zero(t, until)
 	})
 	j.Event.Kind = "upstream"
 	j.Event.Fingerprint = "concurrent"

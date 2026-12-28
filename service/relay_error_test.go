@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -151,6 +152,40 @@ func TestRelayPoliciesUseIndependentSettings(t *testing.T) {
 	info.UserId = 43
 	require.Nil(t, CheckRelayPolicies(c, info))
 	assert.Equal(t, "request_protection", DecideRelayRetry(c, custom, 1).Source)
+	t.Run("local rejection samples once without routing to a business channel", func(t *testing.T) {
+		reviewer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			assert.Equal(t, "/v1/chat/completions", r.URL.Path)
+			_, _ = io.WriteString(w, `{"choices":[{"finish_reason":"stop","message":{"content":"{\"verdict\":\"allow\"}"}}]}`)
+		}))
+		defer reviewer.Close()
+		require.NoError(t, db.AutoMigrate(&model.Channel{}))
+		require.NoError(t, db.Create(&model.Channel{Id: 900, Key: "test-key", Type: 1, Models: "review", Status: common.ChannelStatusEnabled, BaseURL: &reviewer.URL}).Error)
+		draft := cfg
+		draft.Mode, draft.External, draft.Channel, draft.Model = "shadow", true, 900, "review"
+		draft, err = engine.Save(db, draft, 1)
+		require.NoError(t, err)
+		payload := fmt.Sprintf(`{"input":"dsh-purge %s"}`, common.NewRequestId())
+		for i := range 2 {
+			c, info := request(fmt.Sprint("comparison-", i))
+			info.UserId, info.OriginModelName = 44, "chat"
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(payload))
+			c.Request.Header.Set("Content-Type", "application/json")
+			denied := CheckRelayPolicies(c, info)
+			require.NotNil(t, denied)
+			assert.Equal(t, http.StatusForbidden, denied.StatusCode)
+			assert.Equal(t, "request_protection_blocked", string(denied.GetErrorCode()))
+		}
+		require.Eventually(t, func() bool { return ModerationStats()["running"] == 0 }, 5*time.Second, 10*time.Millisecond)
+		var events []engine.Event
+		require.NoError(t, db.Where("user_id = ?", 44).Find(&events).Error)
+		require.Len(t, events, 1)
+		assert.Equal(t, "allow", events[0].Verdict)
+		assert.Equal(t, "shadow", events[0].Mode)
+		assert.Empty(t, events[0].Scope)
+		cfg.Revision = draft.Revision
+		cfg, err = engine.Save(db, cfg, 1)
+		require.NoError(t, err)
+	})
 	s.Enabled = false
 	_, err = policy.SaveSettings(db, s, 1, time.Now().Unix())
 	require.NoError(t, err)
