@@ -57,6 +57,7 @@ const settings: Settings = {
   interval: 20,
   max_interval: 200,
   sync_risk: false,
+  require_urgent: false,
   system_action: false,
   template: 'balanced',
   instructions: '',
@@ -149,6 +150,62 @@ it('keeps reviewer settings and release actions out of read-only access', async 
   client.clear()
 })
 
+it('previews enforcement and excerpt changes before applying them', async () => {
+  const user = userEvent.setup()
+  const client = createAppQueryClient()
+  const configured = {
+    ...settings,
+    external: true,
+    channel: 33,
+    model: 'review',
+  }
+  vi.spyOn(api, 'get').mockImplementation(async (url) => ({
+    data: {
+      success: true,
+      data: url.endsWith('/channels')
+        ? [{ id: 33, type: 1, models: 'review', name: 'Reviewer' }]
+        : { days: [] },
+    },
+  }))
+  const save = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true, data: configured } })
+  render(
+    <QueryClientProvider client={client}>
+      <ModerationPanel settings={configured} canRelease accessKey='root' />
+    </QueryClientProvider>
+  )
+  await user.click(screen.getByRole('tab', { name: 'Settings' }))
+  await user.click(
+    screen.getByRole('button', { name: 'Apply enforcement preset' })
+  )
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  expect(await screen.findByRole('alertdialog')).toHaveTextContent('100%')
+  expect(save).not.toHaveBeenCalled()
+  await user.click(screen.getByRole('button', { name: 'Continue' }))
+  await waitFor(() =>
+    expect(save).toHaveBeenCalledWith(
+      '/api/extensions/session-moderation/admin/settings',
+      expect.objectContaining({
+        mode: 'enforce',
+        sync_risk: true,
+        require_urgent: true,
+        system_action: false,
+        store_excerpts: true,
+        allow_sample_percent: 100,
+        excerpt_history: false,
+        channel: 33,
+        model: 'review',
+        exempt: [42],
+        first: 1,
+        max_interval: 20,
+        rules: { bio: { ...settings.rules.bio, action: 'block' } },
+      })
+    )
+  )
+  client.clear()
+})
+
 it('uses independent modes and confirms enforcement across tabs', async () => {
   const user = userEvent.setup()
   const client = createAppQueryClient()
@@ -158,11 +215,13 @@ it('uses independent modes and confirms enforcement across tabs', async () => {
       success: true,
       data: url.endsWith('/overview')
         ? {
-            queue: { pending: 0, running: 0, dropped: 0 },
+            queue: { pending: 0, running: 0, dropped: 0, checked: 602 },
             days: [
               {
                 day: 86400,
                 reviews: 2,
+                allowed: 1,
+                blocked: 3,
                 attempts: 4,
                 complete: 1,
                 refusals: 1,
@@ -187,6 +246,17 @@ it('uses independent modes and confirms enforcement across tabs', async () => {
     </QueryClientProvider>
   )
   await screen.findByText('1970-01-02')
+  expect(screen.getByText('Checked').nextElementSibling).toHaveTextContent(
+    /^2$/
+  )
+  expect(
+    screen.getByText('Blocked requests').nextElementSibling
+  ).toHaveTextContent(/^3$/)
+  expect(screen.queryByText('602')).not.toBeInTheDocument()
+  expect(screen.getByRole('alert')).toHaveTextContent('Observe only')
+  expect(screen.getByRole('alert')).toHaveTextContent(
+    'Excerpt sampling for allowed requests is off.'
+  )
   expect(screen.getByText('50%')).toBeInTheDocument()
   expect(screen.getByText('25%')).toBeInTheDocument()
   expect(

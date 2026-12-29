@@ -25,6 +25,8 @@ import { StaticDataTable } from '@/components/data-table'
 import { ErrorState } from '@/components/error-state'
 import { SectionPageLayout } from '@/components/layout'
 import { LoadingState } from '@/components/loading-state'
+import { StatCardValue } from '@/components/stat-card-value'
+import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
@@ -95,7 +97,7 @@ export function ModerationPanel({
         )}
       </div>
       <TabsContent value='overview' className='min-h-0 overflow-auto'>
-        <Dashboard accessKey={accessKey} />
+        <Dashboard accessKey={accessKey} settings={data} />
       </TabsContent>
       {(['records', 'upstream', 'sessions', 'users'] as const).map((view) => (
         <TabsContent key={view} value={view} className='min-h-0 min-w-0'>
@@ -120,7 +122,13 @@ export function ModerationPanel({
     </Tabs>
   )
 }
-function Dashboard({ accessKey }: { accessKey: string }) {
+function Dashboard({
+  accessKey,
+  settings,
+}: {
+  accessKey: string
+  settings?: Settings
+}) {
   const [range, setRange] = useState(7)
   const { t } = useTranslation()
   const { number } = useLabels()
@@ -137,8 +145,26 @@ function Dashboard({ accessKey }: { accessKey: string }) {
     distribution = [],
     failures = [],
   } = query.data
+  const total = (key: keyof (typeof days)[number]) =>
+    days.reduce((sum, day) => sum + (day[key] ?? 0), 0)
+  const noAllowedExcerpts =
+    settings && (!settings.store_excerpts || !settings.allow_sample_percent)
   return (
     <div className='space-y-5'>
+      {settings &&
+        (settings.mode !== 'enforce' ||
+          !settings.external ||
+          noAllowedExcerpts) && (
+          <Alert>
+            <AlertDescription>
+              {settings.mode !== 'enforce' && <Value code={settings.mode} />}
+              {!settings.external && <p>{t('AI review is off.')}</p>}
+              {noAllowedExcerpts && (
+                <p>{t('Excerpt sampling for allowed requests is off.')}</p>
+              )}
+            </AlertDescription>
+          </Alert>
+        )}
       <div className='flex flex-wrap items-center justify-between gap-3'>
         <label className='flex items-center gap-2 text-sm'>
           {t('Days')}
@@ -161,32 +187,52 @@ function Dashboard({ accessKey }: { accessKey: string }) {
           {t('Refresh')}
         </Button>
       </div>
+      <p className='text-muted-foreground text-sm'>
+        {t(
+          'Checked counts valid AI verdicts in the selected UTC days. Blocked requests count actual gateway denials.'
+        )}
+      </p>
+      <dl className='grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-4'>
+        {[
+          { label: t('Recorded review attempts'), value: total('attempts') },
+          { label: t('Checked'), value: total('reviews') },
+          { label: t('Partial reviews'), value: total('partial') },
+          { label: t('Errors'), value: total('errors') },
+          { label: t('Allowed'), value: total('allowed') },
+          { label: t('Intent is uncertain'), value: total('uncertain') },
+          { label: t('Flagged by AI'), value: total('violations') },
+          { label: t('Blocked requests'), value: total('blocked') },
+        ].map(({ label, value }) => (
+          <div
+            key={label}
+            className='console-surface bg-card space-y-2 rounded-xl border p-4'
+          >
+            <dt className='text-muted-foreground text-sm'>{label}</dt>
+            <dd>
+              <StatCardValue
+                value={number(value)}
+                className='text-2xl sm:text-2xl'
+              />
+            </dd>
+          </div>
+        ))}
+      </dl>
       {queue && (
         <>
-          <h3 className='font-semibold'>{t('Review queue')}</h3>
-          <dl className='grid gap-3 sm:grid-cols-3'>
+          <h3 className='font-semibold'>
+            {t('Review queue on this node since restart')}
+          </h3>
+          <dl className='flex flex-wrap gap-x-6 gap-y-2 text-sm'>
             {[
-              { label: t('Checked'), value: queue.checked ?? 0 },
-              { label: t('Allowed'), value: queue.allowed ?? 0 },
-              {
-                label: t('Blocked requests'),
-                value: queue.blocked_requests ?? 0,
-              },
-              { label: t('Errors'), value: queue.errors ?? 0 },
               { label: t('Pending'), value: queue.pending },
               { label: t('Running'), value: queue.running },
               { label: t('Dropped'), value: queue.dropped },
               { label: t('Skipped'), value: queue.skipped ?? 0 },
               { label: t('Consecutive failures'), value: queue.failures ?? 0 },
             ].map(({ label, value }) => (
-              <div
-                key={label}
-                className='console-surface bg-card space-y-2 rounded-xl border p-4'
-              >
+              <div key={label} className='flex items-center gap-2'>
                 <dt className='text-muted-foreground text-sm'>{label}</dt>
-                <dd className='text-xl font-semibold tabular-nums'>
-                  {number(value)}
-                </dd>
+                <dd className='font-semibold tabular-nums'>{number(value)}</dd>
               </div>
             ))}
           </dl>

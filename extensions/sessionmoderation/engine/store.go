@@ -141,9 +141,19 @@ type Job struct {
 	Started        int64
 	Turn           int64
 	BusinessBase   string
+	InputID        string
 	Expedited      bool
 	LocalRejection bool
 	Refused        bool
+}
+
+func (j Job) Synchronous() bool {
+	s := j.Settings
+	return s.External && s.Mode == "enforce" && s.SyncRisk && j.Sample.Urgent && j.Sample.Partial == "" && !j.Refused
+}
+
+func (e Event) HasVerdict() bool {
+	return e.Verdict == "allow" || e.Verdict == "unsafe" || e.Verdict == "uncertain"
 }
 
 func KeyID(user, token int) string { return fmt.Sprintf("token:%d:%d", user, token) }
@@ -155,6 +165,8 @@ func (j Job) Restricted(db *gorm.DB, now int64) (int64, error) {
 	ids := []string{KeyID(e.UserID, e.TokenID)}
 	if e.Reliable {
 		ids = append(ids, e.Session)
+	} else if j.InputID != "" {
+		ids = append(ids, j.InputID)
 	}
 	var state State
 	err := db.Where("id IN ? AND expires_at > ?", ids, now).Order("expires_at DESC").Limit(1).Find(&state).Error
@@ -372,12 +384,30 @@ func (j Job) excerpt(source string) string {
 	return string(data)
 }
 
+// Count actual gateway denials separately from model findings and simulated
+// holds. A retry of the same gateway request must not add another incident.
+func (j Job) RecordDenial(db *gorm.DB, now int64) error {
+	e := j.Event
+	e.Fingerprint = j.Settings.Digest("denial:"+KeyID(e.UserID, e.TokenID), e.RequestID)
+	e.Created, e.Started, e.Mode, e.Revision = now, j.Started, j.Settings.Mode, j.Settings.Revision
+	e.Kind, e.Action, e.Verdict = "denied", "denied", "denied"
+	// Requests stopped by an existing hold never received a review verdict.
+	if j.Turn > 0 && j.Settings.StoreExcerpts && j.Settings.ExcerptUnsafe {
+		e.Excerpt = j.excerpt("current")
+	}
+	return db.Clauses(clause.OnConflict{DoNothing: true}).Create(&e).Error
+}
+
 func (j Job) Record(db *gorm.DB, a Assessment, now int64) (Event, error) {
 	e, s := j.Event, j.Settings
 	e.Category, e.Verdict, e.Source, e.Severity, e.Confidence = a.Category, a.Verdict, a.Source, a.Severity, a.Confidence
 	e.Priority, e.Urgent, e.Partial = j.Sample.Priority, j.Sample.Urgent, j.Sample.Partial
 	e.Created, e.Started, e.Mode, e.Revision = now, j.Started, s.Mode, s.Revision
 	e.Action = s.Action(a, e.Partial)
+	if e.Kind == "review" && j.Synchronous() && s.RequireUrgent && !e.HasVerdict() {
+		// A transient failure must not consume the client's idempotency key.
+		e.Fingerprint = s.Digest("failed:"+e.Fingerprint, e.RequestID)
+	}
 	if e.Kind == "upstream" {
 		e.Action = "block_after"
 	}
@@ -404,6 +434,16 @@ func (j Job) Record(db *gorm.DB, a Assessment, now int64) (Event, error) {
 		}
 		if duplicate.RowsAffected > 0 {
 			e.Action = "duplicate"
+			if j.Synchronous() && e.Kind == "review" {
+				var original Event
+				if err := tx.Select("action", "counted", "verdict").Where("fingerprint = ?", e.Fingerprint).Take(&original).Error; err != nil {
+					return err
+				}
+				e.Verdict = original.Verdict
+				if original.Counted && original.Action == "block" {
+					e.Action = "block"
+				}
+			}
 			return nil
 		}
 		// Synchronize with Schedule before reading or changing the cursor.
@@ -562,7 +602,23 @@ func (j Job) decide(tx *gorm.DB, e *Event, state *State, now int64) error {
 			return nil
 		}
 	}
-	if !state.Reliable {
+	if !state.Reliable && e.Kind == "review" && e.Source == "current" && j.InputID != "" && (e.Action == "block_after" || !j.Synchronous()) {
+		// The sampling cursor remains on the weak session. Restriction scores
+		// and appeals belong only to this exact input on this user's API key.
+		input := State{ID: j.InputID, UserID: e.UserID, TokenID: e.TokenID, Scope: "input", LastSeen: now}
+		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&input).Error; err != nil {
+			return err
+		}
+		if err := tx.First(&input).Error; err != nil {
+			return err
+		}
+		e.Session = input.ID
+		if input.ReleasedAt >= j.Started || s.Mode == "enforce" && j.Started < input.ExpiresAt*int64(time.Second) {
+			e.Counted, e.Action = false, "observe"
+			return nil
+		}
+		*state = input
+	} else if !state.Reliable {
 		if e.Action != "block" {
 			e.Action = "record"
 		}
@@ -574,7 +630,7 @@ func (j Job) decide(tx *gorm.DB, e *Event, state *State, now int64) error {
 		return err
 	}
 	if met {
-		e.Scope = "session"
+		e.Scope = state.Scope
 	}
 	return nil
 }
@@ -590,6 +646,9 @@ func Review(db *gorm.DB, id int64, action string, actor int, now time.Time) erro
 		var e Event
 		if err := tx.First(&e, id).Error; err != nil {
 			return err
+		}
+		if e.Kind == "denied" {
+			return ErrInvalid
 		}
 		counted := e.Counted
 		if action != "release" {

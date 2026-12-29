@@ -33,6 +33,7 @@ import { RecordUsername, Value } from './labels'
 import { useLabels } from './use-labels'
 
 const verdictColors: Record<string, StatusVariant> = {
+  denied: 'danger',
   unsafe: 'danger',
   allow: 'success',
   uncertain: 'warning',
@@ -125,7 +126,7 @@ export function useRecordColumns(props: {
       header: t('Session'),
       size: 200,
       cell: ({ row: { original } }) =>
-        original.scope === 'session' ? (
+        original.scope !== 'token' ? (
           <div className='flex flex-wrap items-center gap-1'>
             <span title={original.id} className='font-mono'>
               {original.id.slice(0, 12)}
@@ -135,7 +136,7 @@ export function useRecordColumns(props: {
               className='size-6'
               aria-label={t('Session ID')}
             />
-            {!original.reliable && (
+            {!original.reliable && original.scope === 'session' && (
               <span className='text-muted-foreground'>
                 {t('Sampling only')}
               </span>
@@ -149,13 +150,15 @@ export function useRecordColumns(props: {
       accessorKey: 'requests',
       header: t('Requests'),
       size: 92,
-      cell: ({ row }) => number(row.original.requests),
+      cell: ({ row }) =>
+        row.original.scope === 'input' ? '—' : number(row.original.requests),
     },
     {
       accessorKey: 'next_check',
       header: t('Next review'),
       size: 104,
-      cell: ({ row }) => number(row.original.next_check),
+      cell: ({ row }) =>
+        row.original.scope === 'input' ? '—' : number(row.original.next_check),
     },
     {
       accessorKey: 'last_seen',

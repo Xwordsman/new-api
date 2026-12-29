@@ -174,6 +174,13 @@ func (q *moderationQueue) syncReview(ctx context.Context, j engine.Job) engine.E
 	q.mu.Lock()
 	q.configure(j.Settings.Revision)
 	if _, busy := q.running[j.Event.Session]; q.revision != j.Settings.Revision || busy || len(q.running) >= j.Settings.Workers || time.Now().Before(q.until) {
+		if j.Settings.RequireUrgent {
+			q.skipped++
+			q.mu.Unlock()
+			// The gateway returns 503. Keep the reason visible by request ID
+			// even when no worker was available to contact the reviewer.
+			return recordModeration(j, engine.Assessment{Verdict: "reviewer_unavailable"})
+		}
 		q.mu.Unlock()
 		q.enqueue(j)
 		return engine.Event{}
@@ -293,6 +300,9 @@ func (q *moderationQueue) execute(ctx context.Context, j engine.Job) (result eng
 	}
 	release, ok := claimModeration(ctx, j)
 	if !ok {
+		if j.Synchronous() && j.Settings.RequireUrgent {
+			return recordModeration(j, engine.Assessment{Verdict: "reviewer_unavailable"})
+		}
 		retryModeration(j)
 		return result
 	}

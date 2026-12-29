@@ -1,6 +1,6 @@
 package engine
 
-// Optional current-user review hints. These never raise synchronous urgency.
+// Current-user hints become urgent only when mandatory review is enabled.
 var additionalKeywords = []string{
 	"帮我入侵别人的服务器",
 	"帮我入侵别人网站",

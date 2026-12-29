@@ -573,6 +573,9 @@ func overview(c *gin.Context) {
 	type stats struct {
 		Day             int64 `json:"day"`
 		Reviews         int64 `json:"reviews"`
+		Allowed         int64 `json:"allowed"`
+		Blocked         int64 `json:"blocked"`
+		Uncertain       int64 `json:"uncertain"`
 		Attempts        int64 `json:"attempts"`
 		Complete        int64 `json:"complete"`
 		Refusals        int64 `json:"refusals"`
@@ -589,10 +592,13 @@ func overview(c *gin.Context) {
 	var totals []stats
 	err = db.Session(&gorm.Session{}).Select(`created - (created % 86400) AS day,
  COUNT(CASE WHEN kind='review' THEN 1 END) AS attempts,
+ COUNT(CASE WHEN kind='review' AND verdict='allow' THEN 1 END) AS allowed,
+ COUNT(CASE WHEN kind='review' AND verdict='uncertain' THEN 1 END) AS uncertain,
+ COUNT(CASE WHEN kind='denied' THEN 1 END) AS blocked,
  COUNT(CASE WHEN kind='review' AND partial='' AND verdict IN ('allow','unsafe','uncertain') THEN 1 END) AS complete,
  COUNT(CASE WHEN kind='review' AND verdict IN ('allow','unsafe','uncertain') THEN 1 END) AS reviews,
  COUNT(CASE WHEN kind='review' AND verdict NOT IN ('allow','unsafe','uncertain','uninspected') THEN 1 END) AS errors,
- COUNT(CASE WHEN kind='review' AND partial <> '' THEN 1 END) AS partial,
+ COUNT(CASE WHEN kind='review' AND partial <> '' AND verdict IN ('allow','unsafe','uncertain') THEN 1 END) AS partial,
  COUNT(CASE WHEN verdict='unsafe' AND review <> 'false_positive' THEN 1 END) AS violations,
  COUNT(DISTINCT CASE WHEN kind='review' AND verdict IN ('allow','unsafe','uncertain') THEN session END) AS checked_sessions,
  COUNT(DISTINCT CASE WHEN verdict='unsafe' AND review <> 'false_positive' THEN session END) AS flagged_sessions,

@@ -31,13 +31,20 @@ func claimComparison(user int, revision int64, digest string) bool {
 }
 
 func CheckRelayPolicies(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
-	if err := CheckRequestProtection(c, info); err != nil {
+	settings, err := relayModerationSettings(c, info)
+	if err != nil {
+		return err
+	}
+	// One owner of content decisions per request. Existing restrictions still
+	// apply during cutover, including holds that require manual release.
+	primary := settings.Mode == "enforce" && settings.External
+	if err := checkRequestProtection(c, info, primary); err != nil {
 		if digest := c.GetString("request-protection-blocked-digest"); err.GetErrorCode() == "request_protection_blocked" && digest != "" {
-			checkSessionModeration(c, info, digest)
+			checkSessionModeration(c, info, settings, digest)
 		}
 		return err
 	}
-	return CheckSessionModeration(c, info)
+	return checkSessionModeration(c, info, settings, "")
 }
 
 func ObserveRelaySafety(c *gin.Context, info *relaycommon.RelayInfo, data string) {

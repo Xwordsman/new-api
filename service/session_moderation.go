@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -161,6 +162,20 @@ func newModerationJob(c *gin.Context, info *relaycommon.RelayInfo, s engine.Sett
 	}
 	scope := engine.KeyID(e.UserID, e.TokenID)
 	e.Session = s.Digest(fmt.Sprintf("session:%s:%t", scope, e.Reliable), session)
+	if !e.Reliable && j.Sample.Partial == "" && s.External {
+		// Weak affinity hints often identify an entire client. Only a complete,
+		// identical user input can be restricted without a conversation ID.
+		var current strings.Builder
+		for _, part := range in.Segments {
+			if part.Source == "current" && part.Text != "" {
+				fmt.Fprintf(&current, "%d:", len(part.Text))
+				current.WriteString(part.Text)
+			}
+		}
+		if current.Len() != 0 {
+			j.InputID = s.Digest("input:"+scope, current.String())
+		}
+	}
 	// Explicit idempotency identifiers require a payload match. A similar prompt
 	// alone never proves two independent calls were a client retry.
 	if e.RequestID == "" {
@@ -260,8 +275,15 @@ func moderationDenied(c *gin.Context, until int64) *types.NewAPIError {
 	}
 	RequestPolicy(c).AddEvent(PolicyEvent{ErrorCode: code, ErrorSource: "local", Decision: PolicyDecision{Action: "stop", Reason: "local_rejection", Source: "session_moderation"}, Health: "unchanged"})
 	body := i18n.T(c, message)
-	if j, ok := moderationJob(c); ok && strings.TrimSpace(j.Settings.BlockMessage) != "" {
-		body = j.Settings.BlockMessage
+	if j, ok := moderationJob(c); ok {
+		if strings.TrimSpace(j.Settings.BlockMessage) != "" {
+			body = j.Settings.BlockMessage
+		}
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), time.Second)
+		defer cancel()
+		if err := j.RecordDenial(model.DB.WithContext(ctx), time.Now().Unix()); err != nil {
+			common.SysError("session moderation denial audit failed: " + err.Error())
+		}
 	}
 	return types.NewErrorWithStatusCode(errors.New(body), types.ErrorCode(code), http.StatusForbidden, types.ErrOptionWithSkipRetry())
 }
@@ -273,11 +295,47 @@ func moderationUnavailable(c *gin.Context, err error) *types.NewAPIError {
 
 // CheckSessionModeration pins the configuration to one logical request across routing and retries.
 func CheckSessionModeration(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
-	return checkSessionModeration(c, info, "")
+	s, err := relayModerationSettings(c, info)
+	if err != nil {
+		return err
+	}
+	return checkSessionModeration(c, info, s, "")
 }
 
-func checkSessionModeration(c *gin.Context, info *relaycommon.RelayInfo, rejectionDigest string) *types.NewAPIError {
+func relayModerationSettings(c *gin.Context, info *relaycommon.RelayInfo) (engine.Settings, *types.NewAPIError) {
+	off := engine.Settings{Mode: "off"}
 	if !moderationInstalled.Load() || model.DB == nil || info.UserId <= 0 || info.IsChannelTest {
+		return off, nil
+	}
+	request := info.RequestId
+	if request == "" {
+		request = c.GetString(common.RequestIdKey)
+	}
+	var s engine.Settings
+	if j, ok := moderationJob(c); ok && (request == "" || request == j.Event.RequestID) {
+		s = j.Settings
+	} else {
+		var err error
+		s, err = currentModerationSettings(model.DB.WithContext(c.Request.Context()))
+		if err != nil {
+			if cached := moderationSettings.Load(); cached != nil && cached.Mode == "enforce" {
+				return off, moderationUnavailable(c, err)
+			}
+			common.SysError("session moderation settings unavailable")
+			return off, nil
+		}
+	}
+	if slices.Contains(s.Exempt, info.UserId) || len(s.Groups) > 0 && !slices.Contains(s.Groups, info.UsingGroup) {
+		return off, nil
+	}
+	return s, nil
+}
+
+func checkSessionModeration(c *gin.Context, info *relaycommon.RelayInfo, s engine.Settings, rejectionDigest string) *types.NewAPIError {
+	if s.Mode == "off" {
+		if _, ok := moderationJob(c); ok {
+			c.Set(moderationContext, engine.Job{Settings: s})
+		}
 		return nil
 	}
 	db := model.DB.WithContext(c.Request.Context())
@@ -285,42 +343,34 @@ func checkSessionModeration(c *gin.Context, info *relaycommon.RelayInfo, rejecti
 	if request == "" {
 		request = c.GetString(common.RequestIdKey)
 	}
-	j, _ := moderationJob(c)
+	j, active := moderationJob(c)
 	if request == "" {
 		request = j.Event.RequestID
 	}
 	rejected := rejectionDigest != ""
-	if rejected || j.Event.RequestID != request || j.Settings.Mode == "" {
+	if rejected || !active || j.Event.RequestID != request {
 		c.Set("session-moderation-stop", false)
-		s, err := currentModerationSettings(db)
-		if err != nil {
-			if cached := moderationSettings.Load(); cached == nil || cached.Mode != "enforce" {
-				common.SysError("session moderation settings unavailable")
-				return nil
-			}
-			return moderationUnavailable(c, err)
-		}
+		c.Set("session-moderation-error", nil)
 		if rejected && (s.Mode != "shadow" || !s.External) {
 			return nil
 		}
-		if s.Mode == "off" || slices.Contains(s.Exempt, info.UserId) || (len(s.Groups) > 0 && !slices.Contains(s.Groups, info.UsingGroup)) {
-			j = engine.Job{Settings: engine.Settings{Mode: "off"}, Event: engine.Event{RequestID: request}}
-		} else {
-			if rejected && !claimComparison(info.UserId, s.Revision, rejectionDigest) {
-				return nil
-			}
-			j = newModerationJob(c, info, s, request)
-			if rejected {
-				// Comparison samples have their own cursor, independent of live traffic.
-				j.LocalRejection = true
-				j.Event.Session = s.Digest("comparison", j.Event.Session)
-			}
+		if rejected && !claimComparison(info.UserId, s.Revision, rejectionDigest) {
+			return nil
+		}
+		j = newModerationJob(c, info, s, request)
+		if rejected {
+			// Comparison samples have their own cursor, independent of live traffic.
+			j.LocalRejection = true
+			j.Event.Session = s.Digest("comparison", j.Event.Session)
 		}
 		c.Set(moderationContext, j)
 	}
-	// A review started asynchronously by this request can only affect later requests.
-	if j.Settings.Mode == "off" || j.Turn > 0 {
-		return nil
+	// Routing and forwarding may check the same request again. Preserve a
+	// synchronous rejection, but never apply a later asynchronous verdict here.
+	if j.Turn > 0 {
+		value, _ := c.Get("session-moderation-error")
+		previous, _ := value.(*types.NewAPIError)
+		return previous
 	}
 	now := time.Now().Unix()
 	if j.Settings.Mode == "enforce" {
@@ -343,8 +393,12 @@ func checkSessionModeration(c *gin.Context, info *relaycommon.RelayInfo, rejecti
 	if j.Event.ChannelID == 0 && j.Settings.External && !j.LocalRejection {
 		return nil
 	}
+	syncRisk := j.Synchronous()
 	due, err := j.Schedule(db, now)
 	if err != nil {
+		if syncRisk && s.RequireUrgent {
+			return moderationUnavailable(c, err)
+		}
 		common.SysError("session moderation scheduling failed")
 		return nil
 	}
@@ -352,18 +406,25 @@ func checkSessionModeration(c *gin.Context, info *relaycommon.RelayInfo, rejecti
 	if !due || (!j.Settings.External && !j.Sample.Priority) {
 		return nil
 	}
-	if j.Settings.External && j.Settings.Mode == "enforce" && j.Settings.SyncRisk && j.Sample.Urgent && j.Sample.Partial == "" {
-		event := moderationWork.syncReview(c.Request.Context(), j)
-		if event.Scope != "" {
-			return moderationDenied(c, event.Created+int64(j.Settings.HoldMinutes)*60)
-		}
-		if event.Action == "block" {
-			return moderationDenied(c, 0)
-		}
-	} else {
+	if !syncRisk {
 		moderationWork.enqueue(j)
+		return nil
 	}
-	return nil
+	event := moderationWork.syncReview(c.Request.Context(), j)
+	var denial *types.NewAPIError
+	switch {
+	case s.RequireUrgent && !event.HasVerdict():
+		c.Header("Retry-After", "5")
+		denial = moderationUnavailable(c, errors.New("urgent review unavailable"))
+	case event.Scope != "":
+		denial = moderationDenied(c, event.Created+int64(j.Settings.HoldMinutes)*60)
+	case event.Action == "block":
+		denial = moderationDenied(c, 0)
+	default:
+		return nil
+	}
+	c.Set("session-moderation-error", denial)
+	return denial
 }
 
 // Keep only durations. The window is local to a process, like the queue.

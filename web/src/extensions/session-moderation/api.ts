@@ -50,6 +50,7 @@ export const schema = z
     interval: integer(1000),
     max_interval: integer(1000),
     sync_risk: z.boolean(),
+    require_urgent: z.boolean(),
     system_action: z.boolean(),
     template: z.string(),
     instructions: z.string(),
@@ -137,6 +138,7 @@ export function toForm(s: Settings): ModerationForm {
   return {
     ...s,
     reviewer: s.reviewer ?? 'standard',
+    require_urgent: s.require_urgent ?? false,
     gemini_channel: s.gemini_channel ?? 0,
     store_reasons: s.store_reasons ?? true,
     store_evidence: s.store_evidence ?? s.store_excerpts,
@@ -240,6 +242,9 @@ export type RiskUser = RecordUser & {
 }
 export type Day = {
   day: number
+  allowed: number
+  blocked: number
+  uncertain: number
   errors: number
   partial: number
   checked_sessions: number

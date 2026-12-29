@@ -121,6 +121,10 @@ func AuditRequestProtection(c *gin.Context) {
 // CheckRequestProtection never changes billing or credential state. The marker
 // is bound to the logical request/model/group, not a connection or retry index.
 func CheckRequestProtection(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
+	return checkRequestProtection(c, info, false)
+}
+
+func checkRequestProtection(c *gin.Context, info *relaycommon.RelayInfo, restrictionsOnly bool) *types.NewAPIError {
 	if !requestProtectionInstalled.Load() || model.DB == nil || info.UserId <= 0 || info.IsChannelTest {
 		return nil
 	}
@@ -129,7 +133,12 @@ func CheckRequestProtection(c *gin.Context, info *relaycommon.RelayInfo) *types.
 	if err != nil {
 		return requestProtectionUnavailable(c, true, err)
 	}
-	c.Set("request-protection-settings", s)
+	if restrictionsOnly {
+		// The deferred audit and provider callbacks must also skip this request.
+		c.Set("request-protection-settings", policy.Settings{})
+	} else {
+		c.Set("request-protection-settings", s)
+	}
 	if !s.Enabled {
 		return nil
 	}
@@ -169,6 +178,9 @@ func CheckRequestProtection(c *gin.Context, info *relaycommon.RelayInfo) *types.
 			}
 			return types.NewErrorWithStatusCode(errors.New(i18n.T(c, "request_protection.restricted")), types.ErrorCode("request_protection_restricted"), http.StatusForbidden, types.ErrOptionWithSkipRetry())
 		}
+	}
+	if restrictionsOnly {
+		return nil
 	}
 	// Restrictions are deliberately checked again even after this request's
 	// content was inspected: another in-flight call may have created a hold.

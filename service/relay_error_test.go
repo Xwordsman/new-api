@@ -182,6 +182,40 @@ func TestRelayPoliciesUseIndependentSettings(t *testing.T) {
 		assert.Equal(t, "allow", events[0].Verdict)
 		assert.Equal(t, "shadow", events[0].Mode)
 		assert.Empty(t, events[0].Scope)
+
+		draft.Mode, draft.SyncRisk, draft.RequireUrgent = "enforce", true, true
+		draft.Priority = []string{"dsh-purge"}
+		draft.Groups = []string{"protected"}
+		draft.Exempt = []int{45}
+		draft, err = engine.Save(db, draft, 1)
+		require.NoError(t, err)
+		for _, tc := range []struct {
+			user        int
+			group, code string
+		}{
+			{42, "protected", "request_protection_restricted"},
+			{44, "other", "request_protection_blocked"},
+			{45, "protected", "request_protection_blocked"},
+			{46, "protected", ""},
+		} {
+			c, info := request(fmt.Sprintf("primary-%d", tc.user))
+			info.UserId, info.UsingGroup, info.OriginModelName = tc.user, tc.group, "chat"
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(payload))
+			c.Request.Header.Set("Content-Type", "application/json")
+			denied := CheckRelayPolicies(c, info)
+			if tc.code != "" {
+				require.NotNil(t, denied)
+				assert.Equal(t, tc.code, string(denied.GetErrorCode()))
+				continue
+			}
+			require.Nil(t, denied)
+			info.ChannelMeta = &relaycommon.ChannelMeta{ChannelId: 5, ChannelBaseUrl: "https://business.example"}
+			require.Nil(t, CheckRelayPolicies(c, info))
+			assert.NotEqual(t, "request_protection", DecideRelayRetry(c, custom, 1).Source)
+			var reviewed engine.Event
+			require.NoError(t, db.Where("request_id = ?", info.RequestId).First(&reviewed).Error)
+			assert.Equal(t, "allow", reviewed.Verdict)
+		}
 		cfg.Revision = draft.Revision
 		cfg, err = engine.Save(db, cfg, 1)
 		require.NoError(t, err)

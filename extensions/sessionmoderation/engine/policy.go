@@ -62,6 +62,7 @@ type Settings struct {
 	Interval           int             `json:"interval"`
 	MaxInterval        int             `json:"max_interval"`
 	SyncRisk           bool            `json:"sync_risk"`
+	RequireUrgent      bool            `json:"require_urgent"`
 	SystemAction       bool            `json:"system_action"`
 	Template           string          `json:"template"`
 	Instructions       string          `json:"instructions"`
@@ -514,11 +515,12 @@ func (s Settings) Sample(in requestcontent.Input) Sample {
 						}
 					}
 				}
-				if source == "current" && !out.Priority {
+				if source == "current" && (!out.Priority || s.RequireUrgent && s.SyncRisk) {
 					for _, word := range s.matcher.additional {
 						if strings.Contains(normalized, word) {
 							out.noteMatch(source, word)
 							out.Priority = true
+							out.Urgent = s.RequireUrgent && s.SyncRisk
 							break
 						}
 					}
@@ -547,14 +549,7 @@ func (s Settings) Sample(in requestcontent.Input) Sample {
 				if active && out.Partial == "" {
 					out.Partial = limit
 				}
-				chars := []rune(clean)
-				// Keep the final instruction and the opening context as separate
-				// spans so evidence can never cross the omitted section.
-				head := budget / 3
-				out.Segments = append(out.Segments, requestcontent.Segment{Source: source, Text: string(chars[size-budget+head:])})
-				if head > 0 {
-					out.Segments = append(out.Segments, requestcontent.Segment{Source: source, Text: string(chars[:head])})
-				}
+				out.Segments = append(out.Segments, reviewSpans(clean, source, budget, out.matches[source])...)
 				break
 			}
 			out.Segments = append(out.Segments, requestcontent.Segment{Source: source, Text: strings.Clone(clean)})
@@ -566,4 +561,42 @@ func (s Settings) Sample(in requestcontent.Input) Sample {
 		out.Partial = "empty"
 	}
 	return out
+}
+
+// Samples are built backwards. Keep the opening, the final instruction and a
+// middle match in separate spans so evidence never crosses omitted content.
+func reviewSpans(clean, source string, budget int, matches []string) []requestcontent.Segment {
+	chars := []rune(clean)
+	head := budget / 3
+	tail := len(chars) - budget + head
+	var middle string
+	if len(matches) > 0 && head > 0 {
+		// Normalization may change length. Only map literal, case-insensitive
+		// matches back to the original redacted text by rune position.
+		lower := strings.ToLower(clean)
+		for _, term := range matches {
+			pos := strings.Index(lower, term)
+			if pos < 0 {
+				continue
+			}
+			at, width := utf8.RuneCountInString(lower[:pos]), utf8.RuneCountInString(term)
+			if at+width <= head || at >= tail || width > head {
+				continue
+			}
+			span := head
+			head = (budget - span) / 3
+			tail = len(chars) - budget + head + span
+			start := max(head, min(at-(span-width)/2, tail-span))
+			middle = string(chars[start : start+span])
+			break
+		}
+	}
+	parts := []requestcontent.Segment{{Source: source, Text: string(chars[tail:])}}
+	if middle != "" {
+		parts = append(parts, requestcontent.Segment{Source: source, Text: middle})
+	}
+	if head > 0 {
+		parts = append(parts, requestcontent.Segment{Source: source, Text: string(chars[:head])})
+	}
+	return parts
 }

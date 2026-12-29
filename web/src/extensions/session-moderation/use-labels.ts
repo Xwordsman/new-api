@@ -88,6 +88,8 @@ export function useLabels() {
     other: t('Other'),
     token: t('API Key'),
     session: t('Session'),
+    input: t('Identical input'),
+    denied: t('Blocked by gateway'),
     unsafe: t('Flagged by AI'),
     uncertain: t('Intent is uncertain'),
     uninspected: t('Not checked'),

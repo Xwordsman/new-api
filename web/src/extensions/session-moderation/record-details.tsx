@@ -81,6 +81,7 @@ export function RecordDetails({
   if (query.isPending) return <LoadingState />
   if (query.isError) return <ErrorState onRetry={() => void query.refetch()} />
   const r = query.data
+  const sessionLabel = r.reliable ? t('Session ID') : t('Sampling only')
   const excerpt = readExcerpt(r)
   const segments = excerpt.filter(
     (part) => part.source !== 'omitted' && part.text.trim()
@@ -123,7 +124,7 @@ export function RecordDetails({
         </div>
         <div className='col-span-2'>
           <dt className='text-muted-foreground'>
-            {r.reliable ? t('Session ID') : t('Sampling only')}
+            {r.scope === 'input' ? t('Identical input') : sessionLabel}
           </dt>
           <dd className='flex items-center gap-1 break-all'>
             {r.session || '—'}
@@ -210,7 +211,7 @@ export function RecordDetails({
         </p>
       )}
       <div className='flex flex-wrap gap-2'>
-        {settings && !r.review && (
+        {settings && !r.review && r.action !== 'denied' && (
           <>
             <Button
               variant='outline'

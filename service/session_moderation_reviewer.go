@@ -96,7 +96,9 @@ func RunModerationReview(ctx context.Context, j *engine.Job) engine.Assessment {
 	defer cancel()
 	start := time.Now()
 	defer func() { j.Event.LatencyMS = time.Since(start).Milliseconds() }()
-	if s.FallbackChannel == 0 {
+	// A channel serving the business request cannot review it. Give the
+	// independent primary the whole deadline and preserve its failure reason.
+	if s.FallbackChannel == 0 || s.FallbackChannel == j.Event.ChannelID {
 		return reviewAttempt(ctx, j, s)
 	}
 	primary, cancelPrimary := context.WithTimeout(ctx, time.Duration(s.Timeout)*time.Second/2)
@@ -112,6 +114,9 @@ func RunModerationReview(ctx context.Context, j *engine.Job) engine.Assessment {
 		j.Event.Tokens = 0
 		result := reviewAttempt(ctx, j, s)
 		j.Event.Tokens += min(primaryTokens, math.MaxInt64-j.Event.Tokens)
+		if result.Verdict == "reviewer_not_independent" && a.Verdict != "reviewer_not_independent" {
+			return a
+		}
 		return result
 	}
 	return a

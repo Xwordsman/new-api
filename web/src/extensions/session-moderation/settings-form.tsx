@@ -95,6 +95,7 @@ export function SettingsForm({ settings }: { settings: Settings }) {
   })
   const gemini = reviewer === geminiDecision2
   const excerpts = useWatch({ control: form.control, name: 'store_excerpts' })
+  const syncRisk = useWatch({ control: form.control, name: 'sync_risk' })
   const channels = useQuery({
     queryKey: ['session-moderation', 'channels'],
     queryFn: () => read<ReviewChannel[]>('/channels'),
@@ -126,6 +127,57 @@ export function SettingsForm({ settings }: { settings: Settings }) {
     onError: () => setConfirm(undefined),
   })
   const test = useMutation({ mutationFn: simulate })
+  const applyPreset = () => {
+    const draft = form.getValues()
+    const rules = { ...draft.rules }
+    for (const code of [
+      'minors',
+      'terrorism',
+      'bio',
+      'chemical',
+      'attack',
+      'fraud',
+    ]) {
+      const rule = rules[code]
+      if (rule?.action !== 'block_after') continue
+      rules[code] = {
+        ...rule,
+        action: 'block',
+        severity: rule.severity === 'critical' ? 'critical' : 'high',
+        confidence: Math.max(rule.confidence, 0.95),
+      }
+    }
+    form.reset(
+      {
+        ...draft,
+        mode: 'enforce',
+        external: true,
+        match: true,
+        additional_keywords: true,
+        sync_risk: true,
+        require_urgent: true,
+        system_action: false,
+        first: 1,
+        interval: Math.min(5, draft.interval),
+        max_interval: Math.min(20, draft.max_interval),
+        store_excerpts: true,
+        excerpt_retention: Math.min(
+          7,
+          draft.excerpt_retention,
+          draft.retention
+        ),
+        excerpt_history: false,
+        excerpt_unsafe: true,
+        excerpt_uncertain: true,
+        excerpt_failures: true,
+        excerpt_upstream: true,
+        allow_sample_percent: 100,
+        rules,
+      },
+      { keepDefaultValues: true }
+    )
+    test.reset()
+  }
   const invalid = () =>
     toast.error(t('Check this value and the permitted limits'))
   const validReviewer = (next: Settings) => {
@@ -146,6 +198,13 @@ export function SettingsForm({ settings }: { settings: Settings }) {
     }
     if (
       next.mode !== settings.mode ||
+      next.require_urgent !== settings.require_urgent ||
+      next.sync_risk !== settings.sync_risk ||
+      next.store_excerpts !== settings.store_excerpts ||
+      next.allow_sample_percent !== settings.allow_sample_percent ||
+      Object.keys(next.rules).some(
+        (code) => next.rules[code].action !== settings.rules[code].action
+      ) ||
       next.external !== settings.external ||
       (next.external &&
         (next.reviewer !== settings.reviewer ||
@@ -190,6 +249,14 @@ export function SettingsForm({ settings }: { settings: Settings }) {
             label={t('Mode')}
             options={options(['off', 'shadow', 'enforce'])}
           />
+          <Button
+            type='button'
+            variant='outline'
+            disabled={mutation.isPending || stale}
+            onClick={applyPreset}
+          >
+            {t('Apply enforcement preset')}
+          </Button>
           <Button
             type='submit'
             disabled={mutation.isPending || stale || !form.formState.isDirty}
@@ -372,6 +439,15 @@ export function SettingsForm({ settings }: { settings: Settings }) {
               kind='switch'
               description={t(
                 'One priority term or multiple keywords trigger urgent review. Keywords alone never block a request.'
+              )}
+            />
+            <Field
+              name='require_urgent'
+              label={t('Require urgent review before forwarding')}
+              kind='switch'
+              disabled={!external || !syncRisk}
+              description={t(
+                'Include high-risk phrases from user input. If review fails, return HTTP 503 without scoring a violation.'
               )}
             />
           </TabsContent>
@@ -670,6 +746,56 @@ export function SettingsForm({ settings }: { settings: Settings }) {
                     ? `${geminiDecision2} (#${confirm.gemini_channel})`
                     : `${confirm.model} (#${confirm.channel})`}
                 </p>
+              )}
+              {confirm?.external && confirm.mode === 'enforce' && (
+                <>
+                  <p>
+                    {t('First review at request')} · {number(confirm.first)} ·{' '}
+                    {t('Initial review interval')} · {number(confirm.interval)}{' '}
+                    · {t('Maximum review interval')} ·{' '}
+                    {number(confirm.max_interval)}
+                  </p>
+                  {confirm.sync_risk && (
+                    <p>{t('Review urgent matches before forwarding')}</p>
+                  )}
+                  {confirm.sync_risk && confirm.require_urgent && (
+                    <p>
+                      {t(
+                        'Include high-risk phrases from user input. If review fails, return HTTP 503 without scoring a violation.'
+                      )}
+                    </p>
+                  )}
+                  {Object.values(confirm.rules).some(
+                    (rule) => rule.action === 'block'
+                  ) && (
+                    <p>
+                      {t('Block')} ·{' '}
+                      {Object.keys(confirm.rules)
+                        .filter((key) => confirm.rules[key].action === 'block')
+                        .map((key) => labels[key])
+                        .join(', ')}
+                    </p>
+                  )}
+                </>
+              )}
+              {confirm?.store_excerpts && (
+                <>
+                  <p>
+                    {t('Allowed requests to sample (%, 0 disables)')} ·{' '}
+                    {number(confirm.allow_sample_percent)}%
+                  </p>
+                  <p>
+                    {t('Excerpt, evidence and reason retention (days)')} ·{' '}
+                    {number(
+                      Math.min(confirm.excerpt_retention, confirm.retention)
+                    )}
+                  </p>
+                  <p>
+                    {t(
+                      'Save up to 4,000 characters per selected request. Tool output is excluded.'
+                    )}
+                  </p>
+                </>
               )}
             </>
           }

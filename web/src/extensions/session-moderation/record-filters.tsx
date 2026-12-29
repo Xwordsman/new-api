@@ -196,6 +196,7 @@ export function RecordFilterBar<T>(props: {
         'record',
         'block',
         'block_after',
+        'denied',
       ])}
     </>
   ) : undefined
