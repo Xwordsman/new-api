@@ -523,6 +523,8 @@ func eventRecords(c *gin.Context, db *gorm.DB) {
 	omit := []string{"evidence"}
 	if !canRead {
 		omit = append(omit, "excerpt", "reason")
+	} else if c.Query("with_excerpt") == "true" {
+		db = db.Where("created > ? AND excerpt <> '' AND excerpt <> '[]'", cutoff)
 	}
 	var byID map[int64]*hourlyGroup
 	if c.Query("grouped") == "true" {
@@ -562,6 +564,67 @@ func eventRecords(c *gin.Context, db *gorm.DB) {
 	respondPage(c, page, rows, err)
 }
 
+type gatewayDay struct {
+	Day      int64 `json:"day"`
+	Requests int64 `json:"requests"`
+	Covered  int64 `json:"covered"`
+}
+
+// Attribute each request to its first log in the selected window. A retry can
+// produce both error and consumption logs, and an async verdict can cross UTC midnight.
+func gatewayCoverage(ctx context.Context, start, end int64) ([]gatewayDay, error) {
+	if model.LOG_DB == nil {
+		return nil, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	logs := model.LOG_DB.WithContext(ctx).Model(&model.Log{}).
+		Select("request_id, MIN(created_at) AS logged").
+		Where("created_at >= ? AND created_at < ? AND type IN ? AND request_id <> ''", start, end, []int{model.LogTypeConsume, model.LogTypeError}).
+		Group("request_id")
+	valid := model.DB.WithContext(ctx).Model(&engine.Event{}).Distinct("request_id").
+		Where("created >= ? AND created < ? AND kind = ? AND verdict IN ? AND request_id <> ''", start, end, "review", []string{"allow", "unsafe", "uncertain"})
+	days := make([]gatewayDay, 0, (end-start)/86400)
+	if model.LOG_DB == model.DB {
+		err := model.DB.WithContext(ctx).Table("(?) AS gateway", logs).
+			Joins("LEFT JOIN (?) AS checked ON gateway.request_id = checked.request_id", valid).
+			Select("logged - (logged % 86400) AS day, COUNT(*) AS requests, COUNT(checked.request_id) AS covered").
+			Group("logged - (logged % 86400)").Order("day DESC").Scan(&days).Error
+		return days, err
+	}
+	// A separate log database may use a different SQL dialect. Stream its
+	// deduplicated IDs, keeping only the smaller set of checked IDs in memory.
+	var ids []string
+	if err := valid.Pluck("request_id", &ids).Error; err != nil {
+		return nil, err
+	}
+	checked := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		checked[id] = true
+	}
+	rows, err := logs.Rows()
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for day := end - 86400; day >= start; day -= 86400 {
+		days = append(days, gatewayDay{Day: day})
+	}
+	for rows.Next() {
+		var id string
+		var logged int64
+		if err := rows.Scan(&id, &logged); err != nil {
+			return nil, err
+		}
+		day := &days[(end-1-logged)/86400]
+		day.Requests++
+		if checked[id] {
+			day.Covered++
+		}
+	}
+	return days, rows.Err()
+}
+
 func overview(c *gin.Context) {
 	count, err := strconv.Atoi(c.DefaultQuery("days", "7"))
 	if err != nil || count < 1 || count > 30 {
@@ -569,7 +632,16 @@ func overview(c *gin.Context) {
 		return
 	}
 	today := time.Now().UTC().Truncate(24 * time.Hour).Unix()
-	db := visibleEvents(c).Where("created >= ? AND created < ?", today-int64(count-1)*86400, today+86400)
+	start, end := today-int64(count-1)*86400, today+86400
+	db := visibleEvents(c).Where("created >= ? AND created < ?", start, end)
+	canRead, cutoff, err := excerptAccess(c)
+	if err != nil {
+		respond(c, nil, err)
+		return
+	}
+	if !canRead {
+		cutoff = end
+	}
 	type stats struct {
 		Day             int64 `json:"day"`
 		Reviews         int64 `json:"reviews"`
@@ -577,6 +649,8 @@ func overview(c *gin.Context) {
 		Blocked         int64 `json:"blocked"`
 		Uncertain       int64 `json:"uncertain"`
 		Attempts        int64 `json:"attempts"`
+		Submitted       int64 `json:"submitted"`
+		Excerpts        int64 `json:"excerpts"`
 		Complete        int64 `json:"complete"`
 		Refusals        int64 `json:"refusals"`
 		Risks           int64 `json:"risks"`
@@ -592,6 +666,8 @@ func overview(c *gin.Context) {
 	var totals []stats
 	err = db.Session(&gorm.Session{}).Select(`created - (created % 86400) AS day,
  COUNT(CASE WHEN kind='review' THEN 1 END) AS attempts,
+ COUNT(CASE WHEN kind='review' AND reviewer <> '' THEN 1 END) AS submitted,
+ COUNT(CASE WHEN kind='review' AND created > ? AND excerpt <> '' AND excerpt <> '[]' THEN 1 END) AS excerpts,
  COUNT(CASE WHEN kind='review' AND verdict='allow' THEN 1 END) AS allowed,
  COUNT(CASE WHEN kind='review' AND verdict='uncertain' THEN 1 END) AS uncertain,
  COUNT(CASE WHEN kind='denied' THEN 1 END) AS blocked,
@@ -605,7 +681,7 @@ func overview(c *gin.Context) {
  COUNT(CASE WHEN kind='upstream' THEN 1 END) AS refusals,
  COUNT(DISTINCT CASE WHEN (verdict='unsafe' OR kind='upstream') AND review <> 'false_positive' THEN session END) AS risks,
  COALESCE(SUM(tokens),0) AS tokens, COUNT(CASE WHEN review='false_positive' THEN 1 END) AS false_positives,
- COUNT(CASE WHEN review <> '' THEN 1 END) AS reviewed`).Group("created - (created % 86400)").Scan(&totals).Error
+ COUNT(CASE WHEN review <> '' THEN 1 END) AS reviewed`, cutoff).Group("created - (created % 86400)").Scan(&totals).Error
 	if err != nil {
 		respond(c, nil, err)
 		return
@@ -635,6 +711,19 @@ func overview(c *gin.Context) {
 	err = db.Select("verdict, partial, COUNT(*) AS hits").Where("kind = ? AND verdict NOT IN ?", "review", []string{"allow", "unsafe", "uncertain"}).Group("verdict, partial").Order("hits DESC, verdict, partial").Find(&failures).Error
 	data := gin.H{"days": days, "distribution": distribution, "failures": failures}
 	if c.GetInt("role") == common.RoleRootUser {
+		ctx := c.Request.Context()
+		var sampling []engine.Sampling
+		if err := model.DB.WithContext(ctx).Where("day >= ? AND day < ?", start, end).Order("day ASC").Find(&sampling).Error; err != nil {
+			common.SysError("session moderation sampling totals unavailable")
+		} else {
+			data["sampling"] = sampling
+		}
+		gateway, loadErr := gatewayCoverage(ctx, start, end)
+		if loadErr != nil {
+			common.SysError("session moderation gateway coverage unavailable")
+		} else {
+			data["gateway"] = gateway
+		}
 		data["queue"] = service.ModerationStats()
 		data["timings"] = service.ModerationTimings()
 	}
@@ -665,6 +754,9 @@ func Maintain(db *gorm.DB, now int64) error {
 		return err
 	}
 	if err := db.Where("last_seen < ? AND expires_at <= ?", now-86400, now).Delete(&engine.State{}).Error; err != nil {
+		return err
+	}
+	if err := db.Where("day < ?", now-now%86400-int64(s.Retention-1)*86400).Delete(&engine.Sampling{}).Error; err != nil {
 		return err
 	}
 	// An empty array marks a purged excerpt without retaining its contents.

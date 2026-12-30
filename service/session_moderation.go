@@ -293,6 +293,21 @@ func moderationUnavailable(c *gin.Context, err error) *types.NewAPIError {
 	return types.NewErrorWithStatusCode(errors.New(i18n.T(c, i18n.MsgModerationUnavailable)), types.ErrorCode("session_moderation_unavailable"), http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
 }
 
+// CountModerationRequest runs once after forwarding, outside the first-token
+// path. A client disconnect must not discard a request already scheduled.
+func CountModerationRequest(c *gin.Context) {
+	c.Next()
+	j, active := moderationJob(c)
+	if !active || j.Turn == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), time.Second)
+	defer cancel()
+	if err := j.CountRequest(model.DB.WithContext(ctx)); err != nil {
+		common.SysError("session moderation request count failed")
+	}
+}
+
 // CheckSessionModeration pins the configuration to one logical request across routing and retries.
 func CheckSessionModeration(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
 	s, err := relayModerationSettings(c, info)

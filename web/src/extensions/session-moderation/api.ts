@@ -252,6 +252,8 @@ export type Day = {
   violations: number
   reviews: number
   attempts: number
+  submitted: number
+  excerpts: number
   complete: number
   refusals: number
   risks: number
@@ -260,6 +262,8 @@ export type Day = {
   false_positives: number
 }
 export type Overview = {
+  gateway?: { day: number; requests: number; covered: number }[] | null
+  sampling?: { day: number; requests: number; inputs: number; since: number }[]
   failures: { verdict: string; partial: string; hits: number }[]
   distribution: { category: string; action: string; hits: number }[]
   days: Day[]

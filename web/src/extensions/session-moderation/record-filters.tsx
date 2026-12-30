@@ -63,6 +63,7 @@ export type RecordFilters = {
   from?: number
   until?: number
   grouped?: boolean
+  with_excerpt?: boolean
   active?: boolean
 }
 
@@ -252,22 +253,40 @@ export function RecordFilterBar<T>(props: {
         }
         searchLoading={props.isFetching}
         actionStart={
-          showToggle && (
-            <Button
-              type='button'
-              variant={props.applied[toggle] ? 'default' : 'outline'}
-              aria-pressed={!!props.applied[toggle]}
-              disabled={invalidRange}
-              onClick={() =>
-                search({
-                  ...draft,
-                  [toggle]: !props.applied[toggle] || undefined,
-                })
-              }
-            >
-              {events ? t('Group by hour') : t('Active restrictions')}
-            </Button>
-          )
+          <>
+            {events && props.settings && (
+              <Button
+                type='button'
+                variant={props.applied.with_excerpt ? 'default' : 'outline'}
+                aria-pressed={!!props.applied.with_excerpt}
+                disabled={invalidRange}
+                onClick={() =>
+                  search({
+                    ...draft,
+                    with_excerpt: !props.applied.with_excerpt || undefined,
+                  })
+                }
+              >
+                {t('With excerpts only')}
+              </Button>
+            )}
+            {showToggle && (
+              <Button
+                type='button'
+                variant={props.applied[toggle] ? 'default' : 'outline'}
+                aria-pressed={!!props.applied[toggle]}
+                disabled={invalidRange}
+                onClick={() =>
+                  search({
+                    ...draft,
+                    [toggle]: !props.applied[toggle] || undefined,
+                  })
+                }
+              >
+                {events ? t('Group by hour') : t('Active restrictions')}
+              </Button>
+            )}
+          </>
         }
         onSearch={() => search(draft)}
         onReset={() => {

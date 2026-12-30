@@ -32,7 +32,7 @@ import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { formatTimestamp } from '@/lib/format'
 
-import { read, type Overview, type Settings } from './api'
+import { read, type Day, type Overview, type Settings } from './api'
 import { Value } from './labels'
 import { Records } from './records'
 import { SettingsForm } from './settings-form'
@@ -140,6 +140,8 @@ function Dashboard({
   if (query.isError) return <ErrorState onRetry={() => void query.refetch()} />
   const {
     days,
+    gateway,
+    sampling,
     queue,
     timings = [],
     distribution = [],
@@ -147,6 +149,33 @@ function Dashboard({
   } = query.data
   const total = (key: keyof (typeof days)[number]) =>
     days.reduce((sum, day) => sum + (day[key] ?? 0), 0)
+  const requests = gateway?.reduce((sum, d) => sum + d.requests, 0)
+  const covered = gateway?.reduce((sum, d) => sum + d.covered, 0)
+  const processed = sampling?.reduce((sum, d) => sum + d.requests, 0)
+  const inputs = sampling?.reduce((sum, d) => sum + d.inputs, 0)
+  const coverage = (matched?: number, count?: number) =>
+    count && matched !== undefined ? `${number((100 * matched) / count)}%` : '—'
+  const gatewayByDay = new Map(gateway?.map((d) => [d.day, d]))
+  const samplingByDay = new Map(sampling?.map((d) => [d.day, d]))
+  const traffic = settings
+    ? [
+        { label: t('Gateway requests'), value: requests },
+        { label: t('Matched reviews'), value: covered },
+        { label: t('AI review coverage'), value: coverage(covered, requests) },
+        { label: t('Available excerpts'), value: total('excerpts') },
+        { label: t('Processed by moderation'), value: processed || undefined },
+        {
+          label: t('Requests with new user text'),
+          value: processed ? inputs : undefined,
+        },
+        {
+          label: t('Requests without new user text'),
+          value:
+            processed && inputs !== undefined ? processed - inputs : undefined,
+        },
+        { label: t('Sent to AI'), value: total('submitted') },
+      ]
+    : []
   const noAllowedExcerpts =
     settings && (!settings.store_excerpts || !settings.allow_sample_percent)
   return (
@@ -191,9 +220,36 @@ function Dashboard({
         {t(
           'Checked counts valid AI verdicts in the selected UTC days. Blocked requests count actual gateway denials.'
         )}
+        {settings && (
+          <>
+            {' '}
+            {t(
+              'Coverage is the share of unique request IDs in usage and error logs with a valid AI verdict in this period.'
+            )}
+            {sampling?.[0] && (
+              <span className='block'>
+                {t(
+                  'Moderation traffic and new user text counts start at {{time}}.',
+                  {
+                    time: `${new Date(sampling[0].since * 1000)
+                      .toISOString()
+                      .slice(0, 19)
+                      .replace('T', ' ')} UTC`,
+                  }
+                )}
+              </span>
+            )}
+            {!gateway && (
+              <span className='block'>
+                {t('Gateway logs are unavailable.')}
+              </span>
+            )}
+          </>
+        )}
       </p>
       <dl className='grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-4'>
         {[
+          ...traffic,
           { label: t('Recorded review attempts'), value: total('attempts') },
           { label: t('Checked'), value: total('reviews') },
           { label: t('Partial reviews'), value: total('partial') },
@@ -210,7 +266,9 @@ function Dashboard({
             <dt className='text-muted-foreground text-sm'>{label}</dt>
             <dd>
               <StatCardValue
-                value={number(value)}
+                value={
+                  typeof value === 'number' ? number(value) : (value ?? '—')
+                }
                 className='text-2xl sm:text-2xl'
               />
             </dd>
@@ -282,6 +340,60 @@ function Dashboard({
             header: `${t('Date')} (UTC)`,
             cell: (d) => new Date(d.day * 1000).toISOString().slice(0, 10),
           },
+          ...(settings
+            ? [
+                {
+                  id: 'gateway',
+                  header: t('Gateway requests'),
+                  cell: (d: Day) =>
+                    gateway
+                      ? number(gatewayByDay.get(d.day)?.requests ?? 0)
+                      : '—',
+                },
+                {
+                  id: 'covered',
+                  header: t('Matched reviews'),
+                  cell: (d: Day) =>
+                    gateway
+                      ? number(gatewayByDay.get(d.day)?.covered ?? 0)
+                      : '—',
+                },
+                {
+                  id: 'coverage',
+                  header: t('AI review coverage'),
+                  cell: (d: Day) => {
+                    const row = gatewayByDay.get(d.day)
+                    return coverage(row?.covered, row?.requests)
+                  },
+                },
+                {
+                  id: 'processed',
+                  header: t('Processed by moderation'),
+                  cell: (d: Day) => {
+                    const row = samplingByDay.get(d.day)
+                    return row ? number(row.requests) : '—'
+                  },
+                },
+                {
+                  id: 'inputs',
+                  header: t('Requests with new user text'),
+                  cell: (d: Day) => {
+                    const row = samplingByDay.get(d.day)
+                    return row ? number(row.inputs) : '—'
+                  },
+                },
+                {
+                  id: 'submitted',
+                  header: t('Sent to AI'),
+                  cell: (d: Day) => number(d.submitted),
+                },
+                {
+                  id: 'excerpts',
+                  header: t('Available excerpts'),
+                  cell: (d: Day) => number(d.excerpts),
+                },
+              ]
+            : []),
           {
             id: 'reviews',
             header: t('Reviews'),

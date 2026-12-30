@@ -330,7 +330,7 @@ func TestModerationLifecycle(t *testing.T) {
 		t.Log("sqlite", version)
 	}
 	for _, upgrade := range []bool{false, true} {
-		for _, table := range []any{&engine.Event{}, &engine.State{}, &engine.Config{}, &model.Option{}, &model.Channel{}} {
+		for _, table := range []any{&engine.Sampling{}, &engine.Event{}, &engine.State{}, &engine.Config{}, &model.Option{}, &model.Channel{}} {
 			require.NoError(t, db.Migrator().DropTable(table))
 		}
 		// Verify that repeated initialization preserves existing host options.
@@ -347,7 +347,13 @@ func TestModerationLifecycle(t *testing.T) {
 			require.NoError(t, db.Create(&previousSession{ID: trigger.Session, Cause: trigger.ID, Requests: 17, ExpiresAt: 2000}).Error)
 		}
 		require.NoError(t, engine.Migrate(db))
+		day := engine.Sampling{Day: 86400, Since: 86401, Requests: 2, Inputs: 1}
+		require.NoError(t, db.Create(&day).Error)
 		require.NoError(t, engine.Migrate(db))
+		var stored engine.Sampling
+		require.NoError(t, db.First(&stored, day.Day).Error)
+		assert.Equal(t, day, stored)
+		require.Error(t, db.Create(&day).Error)
 		require.True(t, db.Migrator().HasIndex(&engine.State{}, "LastSeen"))
 		require.True(t, db.Migrator().HasIndex(&engine.Event{}, "idx_moderation_origin"))
 		if upgrade {
@@ -373,6 +379,8 @@ func TestModerationLifecycle(t *testing.T) {
 		s, err := engine.Load(db)
 		require.NoError(t, err)
 		assert.Equal(t, "off", s.Mode)
+		require.NoError(t, Maintain(db, time.Now().Unix()))
+		require.ErrorIs(t, db.First(&stored, day.Day).Error, gorm.ErrRecordNotFound)
 	}
 	require.NoError(t, db.Migrator().DropTable(&model.User{}))
 	require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.User{}))
@@ -635,6 +643,73 @@ func TestModerationLifecycle(t *testing.T) {
 		assert.NotContains(t, get("/overview?days=30", common.RoleAdminUser), "queue")
 		assert.Contains(t, get("/overview?days=31", common.RoleRootUser), `"success":false`)
 		assert.Contains(t, get("/overview?days=1", common.RoleRootUser), `"violations":4`)
+		t.Run("coverage matches unique gateway requests to valid reviews", func(t *testing.T) {
+			relay := gin.New()
+			relay.POST("/v1/responses", service.CountModerationRequest, func(c *gin.Context) {
+				_, info := request(c.GetHeader("X-Request-Id"), "traffic", "")
+				require.Nil(t, service.CheckRelayPolicies(c, info))
+				require.Nil(t, service.CheckRelayPolicies(c, info))
+			})
+			for i, body := range []string{
+				`{"input":"Hello"}`,
+				`{"input":[{"role":"user","content":"Hello"},{"type":"function_call_output","output":"build log"}]}`,
+			} {
+				c, _ := request("", "traffic", body)
+				c.Request.Header.Set("X-Request-Id", fmt.Sprint("traffic-", i))
+				relay.ServeHTTP(httptest.NewRecorder(), c.Request)
+			}
+			oldLogs := model.LOG_DB
+			t.Cleanup(func() { model.LOG_DB = oldLogs })
+			today := now.UTC().Truncate(24 * time.Hour).Unix()
+			logs := []model.Log{
+				{Type: model.LogTypeError, CreatedAt: today - 1, RequestId: "admin-0"},
+				{Type: model.LogTypeConsume, CreatedAt: today, RequestId: "admin-0"},
+				{Type: model.LogTypeError, CreatedAt: today, RequestId: "unmatched"},
+				{Type: model.LogTypeConsume, CreatedAt: today, RequestId: "admin-2"},
+				{Type: model.LogTypeConsume, CreatedAt: today, RequestId: ""},
+				{Type: model.LogTypeTopup, CreatedAt: today, RequestId: "admin-3"},
+			}
+			var logDriver gorm.Dialector = sqlite.Open(":memory:")
+			if logDSN := os.Getenv("MODERATION_LOG_DSN"); logDSN != "" {
+				require.Contains(t, logDSN, "/moderation_extension_log_test?")
+				switch dialect {
+				case "mysql":
+					logDriver = mysql.Open(logDSN)
+				case "postgres":
+					logDriver = postgres.Open(logDSN)
+				}
+			}
+			separate, err := gorm.Open(logDriver, &gorm.Config{})
+			require.NoError(t, err)
+			pool, err := separate.DB()
+			require.NoError(t, err)
+			defer pool.Close()
+			for _, logDB := range []*gorm.DB{db, separate} {
+				model.LOG_DB = logDB
+				require.NoError(t, logDB.Migrator().DropTable(&model.Log{}))
+				require.NoError(t, logDB.AutoMigrate(&model.Log{}))
+				require.NoError(t, logDB.Create(&logs).Error)
+				var result struct {
+					Data struct {
+						Gateway  []gatewayDay
+						Sampling []engine.Sampling
+						Days     []struct{ Excerpts int64 }
+					}
+				}
+				body := get("/overview?days=2", common.RoleRootUser)
+				require.NoError(t, common.UnmarshalJsonStr(body, &result))
+				assert.Equal(t, []gatewayDay{{Day: today, Requests: 2, Covered: 1}, {Day: today - 86400, Requests: 1, Covered: 1}}, result.Data.Gateway)
+				require.Len(t, result.Data.Sampling, 1)
+				assert.EqualValues(t, 2, result.Data.Sampling[0].Requests)
+				assert.EqualValues(t, 1, result.Data.Sampling[0].Inputs)
+				require.Len(t, result.Data.Days, 2)
+				assert.EqualValues(t, 4, result.Data.Days[0].Excerpts)
+				staffView := get("/overview?days=2", common.RoleAdminUser)
+				assert.NotContains(t, staffView, `"gateway"`)
+				assert.NotContains(t, staffView, `"sampling"`)
+				assert.Contains(t, get("/records?p=1&with_excerpt=true", common.RoleRootUser), `"total":4`)
+			}
+		})
 		t.Run("upstream events show the separate local verdict and duplicates", func(t *testing.T) {
 			refused := engine.Event{Fingerprint: "refused", UserID: saved.UserID, RequestID: saved.RequestID, Kind: "upstream", Source: "upstream", Verdict: "content_filter", Created: now.Unix(), Duplicates: 3, Session: saved.Session}
 			require.NoError(t, db.Create(&refused).Error)

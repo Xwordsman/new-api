@@ -216,6 +216,8 @@ it('uses independent modes and confirms enforcement across tabs', async () => {
       data: url.endsWith('/overview')
         ? {
             queue: { pending: 0, running: 0, dropped: 0, checked: 602 },
+            gateway: [{ day: 86400, requests: 10, covered: 1 }],
+            sampling: [{ day: 86400, since: 87000, requests: 9, inputs: 6 }],
             days: [
               {
                 day: 86400,
@@ -223,6 +225,8 @@ it('uses independent modes and confirms enforcement across tabs', async () => {
                 allowed: 1,
                 blocked: 3,
                 attempts: 4,
+                submitted: 3,
+                excerpts: 2,
                 complete: 1,
                 refusals: 1,
                 risks: 1,
@@ -246,6 +250,21 @@ it('uses independent modes and confirms enforcement across tabs', async () => {
     </QueryClientProvider>
   )
   await screen.findByText('1970-01-02')
+  expect(
+    screen.getAllByText('Gateway requests')[0].nextElementSibling
+  ).toHaveTextContent(/^10$/)
+  expect(
+    screen.getAllByText('Requests with new user text')[0].nextElementSibling
+  ).toHaveTextContent(/^6$/)
+  expect(
+    screen.getAllByText('Sent to AI')[0].nextElementSibling
+  ).toHaveTextContent(/^3$/)
+  expect(
+    screen.getAllByText('AI review coverage')[0].nextElementSibling
+  ).toHaveTextContent(/^10%$/)
+  expect(
+    screen.getAllByText('Available excerpts')[0].nextElementSibling
+  ).toHaveTextContent(/^2$/)
   expect(screen.getByText('Checked').nextElementSibling).toHaveTextContent(
     /^2$/
   )
@@ -363,6 +382,18 @@ it('loads records and review channels only through session moderation', async ()
   await waitFor(() =>
     expect(get).toHaveBeenCalledWith(`${base}/records`, {
       params: { view: 'records', p: 1, page_size: 20, username: 'sample-user' },
+    })
+  )
+  await user.click(screen.getByRole('button', { name: 'With excerpts only' }))
+  await waitFor(() =>
+    expect(get).toHaveBeenCalledWith(`${base}/records`, {
+      params: {
+        view: 'records',
+        p: 1,
+        page_size: 20,
+        username: 'sample-user',
+        with_excerpt: true,
+      },
     })
   )
   await user.click(screen.getByRole('button', { name: 'Group by hour' }))

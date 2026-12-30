@@ -129,7 +129,6 @@ func reviewAttempt(ctx context.Context, j *engine.Job, s engine.Settings) engine
 	if failure != "" {
 		return engine.Assessment{Verdict: failure}
 	}
-	j.Event.Reviewer = "#" + strconv.Itoa(s.Channel) + " " + s.Model
 	invalid := engine.Assessment{Verdict: "invalid_review"}
 	unavailable := engine.Assessment{Verdict: "reviewer_unavailable"}
 	path := s.API
@@ -172,6 +171,7 @@ func reviewAttempt(ctx context.Context, j *engine.Job, s engine.Settings) engine
 	isolated := *client
 	isolated.Jar = nil
 	isolated.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	j.Event.Reviewer = "#" + strconv.Itoa(s.Channel) + " " + s.Model
 	resp, err := isolated.Do(req)
 	if err != nil {
 		return unavailable

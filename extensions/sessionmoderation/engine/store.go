@@ -91,8 +91,38 @@ type Event struct {
 
 func (Event) TableName() string { return "extension_moderation_events" }
 
+// Sampling counts requests before the sampling decision, including tool turns.
+// Keep only UTC day totals, never request bodies or user identifiers.
+type Sampling struct {
+	Day      int64 `gorm:"primaryKey;autoIncrement:false" json:"day"`
+	Since    int64 `json:"since"`
+	Requests int64 `json:"requests"`
+	Inputs   int64 `json:"inputs"`
+}
+
+func (Sampling) TableName() string { return "extension_moderation_sampling" }
+
+func (j Job) CountRequest(db *gorm.DB) error {
+	now := j.Started / int64(time.Second)
+	row := Sampling{Day: now - now%86400, Since: now, Requests: 1}
+	for _, part := range j.Sample.Segments {
+		if part.Source == "current" && strings.TrimSpace(part.Text) != "" {
+			row.Inputs = 1
+			break
+		}
+	}
+	return db.Session(&gorm.Session{SkipDefaultTransaction: true}).Clauses(clause.OnConflict{
+		Columns: []clause.Column{{Name: "day"}},
+		DoUpdates: clause.Assignments(map[string]any{
+			"since":    gorm.Expr("CASE WHEN extension_moderation_sampling.since > ? THEN ? ELSE extension_moderation_sampling.since END", now, now),
+			"requests": gorm.Expr("extension_moderation_sampling.requests + 1"),
+			"inputs":   gorm.Expr("extension_moderation_sampling.inputs + ?", row.Inputs),
+		}),
+	}).Create(&row).Error
+}
+
 func Migrate(db *gorm.DB) error {
-	if err := db.AutoMigrate(&Config{}, &State{}, &Event{}); err != nil {
+	if err := db.AutoMigrate(&Config{}, &State{}, &Event{}, &Sampling{}); err != nil {
 		return err
 	}
 	data, err := common.Marshal(Defaults())
