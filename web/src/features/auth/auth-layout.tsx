@@ -24,6 +24,7 @@ import { LanguageSwitcher } from '@/components/language-switcher'
 import { SystemBrand } from '@/components/layout/components/system-brand'
 import { ThemeSwitch } from '@/components/theme-switch'
 import { Skeleton } from '@/components/ui/skeleton'
+import { useNewYearTheme } from '@/extensions/new-year-theme/context'
 import { useSystemConfig } from '@/hooks/use-system-config'
 
 type AuthLayoutProps = {
@@ -33,6 +34,7 @@ type AuthLayoutProps = {
 
 export function AuthLayout({ children, variant = 'default' }: AuthLayoutProps) {
   const { t } = useTranslation()
+  const { year } = useNewYearTheme()
   const { systemName, logo, loading } = useSystemConfig()
 
   if (variant === 'split') {
@@ -70,28 +72,40 @@ export function AuthLayout({ children, variant = 'default' }: AuthLayoutProps) {
               <span className='auth-spark auth-spark-two' />
               <span className='auth-spark auth-spark-three' />
               <div className='auth-character-ground' />
-              <div className='auth-character auth-character-violet'>
+              <div
+                className='auth-character auth-character-violet'
+                data-year-digit={year?.[0]}
+              >
                 <div className='auth-character-face'>
                   <span className='auth-character-eye' />
                   <span className='auth-character-eye' />
                   <span className='auth-character-smile' />
                 </div>
               </div>
-              <div className='auth-character auth-character-lilac'>
+              <div
+                className='auth-character auth-character-lilac'
+                data-year-digit={year?.[1]}
+              >
                 <div className='auth-character-face'>
                   <span className='auth-character-eye' />
                   <span className='auth-character-eye' />
                   <span className='auth-character-smile' />
                 </div>
               </div>
-              <div className='auth-character auth-character-yellow'>
+              <div
+                className='auth-character auth-character-yellow'
+                data-year-digit={year?.[2]}
+              >
                 <div className='auth-character-face'>
                   <span className='auth-character-eye' />
                   <span className='auth-character-eye' />
                   <span className='auth-character-smile' />
                 </div>
               </div>
-              <div className='auth-character auth-character-coral'>
+              <div
+                className='auth-character auth-character-coral'
+                data-year-digit={year?.[3]}
+              >
                 <div className='auth-character-face'>
                   <span className='auth-character-eye' />
                   <span className='auth-character-eye' />

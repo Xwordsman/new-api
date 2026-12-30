@@ -201,3 +201,31 @@ export function addTimeToDate(
 
   return result
 }
+
+// The shared picker uses local civil time. Keep its fields on Beijing time.
+export function beijingDate(epoch: number) {
+  if (!epoch) return undefined
+  const civil = new Date((epoch + 28800) * 1000)
+  return new Date(
+    civil.getUTCFullYear(),
+    civil.getUTCMonth(),
+    civil.getUTCDate(),
+    civil.getUTCHours(),
+    civil.getUTCMinutes(),
+    civil.getUTCSeconds()
+  )
+}
+
+export function beijingEpoch(date?: Date) {
+  if (!date) return 0
+  return (
+    Date.UTC(
+      date.getFullYear(),
+      date.getMonth(),
+      date.getDate(),
+      date.getHours() - 8,
+      date.getMinutes(),
+      date.getSeconds()
+    ) / 1000
+  )
+}

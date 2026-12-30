@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/extensions"
+	"github.com/QuantumNous/new-api/extensions/newyeartheme"
 	"github.com/QuantumNous/new-api/extensions/oauthreward"
 	"github.com/QuantumNous/new-api/extensions/registrationrisk"
 	"github.com/QuantumNous/new-api/extensions/registrationrisk/guard"
@@ -106,6 +107,7 @@ func GetStatus(c *gin.Context) {
 		"telegram_oauth_configured":       oauth.TelegramConfigurationError() == nil,
 		"telegram_bot_name":               common.TelegramBotName,
 		"theme":                           "default",
+		"new_year_theme":                  newyeartheme.Parse(common.OptionMap[newyeartheme.OptionKey]),
 		"system_name":                     common.SystemName,
 		"logo":                            common.Logo,
 		"footer_html":                     common.Footer,

@@ -69,7 +69,7 @@ export function SystemBrand(props: SystemBrandProps) {
         aria-label={t('Go to home')}
         className='group text-foreground focus-visible:ring-ring/40 inline-flex min-w-0 items-center gap-2.5 rounded-md outline-none select-none focus-visible:ring-2'
       >
-        <div className='flex size-7 shrink-0 items-center justify-center transition-transform duration-300 group-hover:scale-105'>
+        <div className='system-brand-logo flex size-7 shrink-0 items-center justify-center transition-transform duration-300 group-hover:scale-105'>
           {loading ? (
             <Skeleton className='size-full rounded-lg' />
           ) : (

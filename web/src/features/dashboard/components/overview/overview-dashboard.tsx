@@ -50,6 +50,7 @@ import {
 } from '@/components/page-transition'
 import { Button } from '@/components/ui/button'
 import { IconBadge, type IconBadgeTone } from '@/components/ui/icon-badge'
+import { useNewYearTheme } from '@/extensions/new-year-theme/context'
 import { fetchTokenKey, getApiKeys } from '@/features/keys/api'
 import type { ApiKey } from '@/features/keys/types'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
@@ -474,6 +475,7 @@ export function OverviewDashboard() {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const dashboard = useOverviewUsage()
+  const { year } = useNewYearTheme()
   const { usage, days, maxDays, isAdmin } = dashboard
   const showCheckin = useIsSidebarModuleVisible('/checkin')
   const setupGuideId = useId()
@@ -642,6 +644,10 @@ export function OverviewDashboard() {
     }
   }
 
+  const name = user?.display_name || user?.username
+  const greeting = year
+    ? t('Happy New Year, {{name}}!', { name })
+    : t('Welcome back, {{name}}', { name })
   let description = isAdmin
     ? t('Loading')
     : t('Your balance, activity and service status at a glance.')
@@ -666,11 +672,7 @@ export function OverviewDashboard() {
         variant='ambient'
         description={description}
       >
-        {isAdmin
-          ? t('Site overview')
-          : t('Welcome back, {{name}}', {
-              name: user?.display_name || user?.username,
-            })}
+        {isAdmin ? t('Site overview') : greeting}
       </SectionPageLayout.Title>
       <SectionPageLayout.Actions>
         {setupStatusReady && setupComplete && (

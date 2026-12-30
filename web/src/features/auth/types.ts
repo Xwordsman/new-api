@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import type { NewYearSchedule } from '@/extensions/new-year-theme/context'
 import type { AuthBundle } from '@/stores/auth-store'
 
 import type { LoginResult } from './secure-verification/types'
@@ -152,6 +153,7 @@ export interface SystemStatus {
     password_register_enabled?: boolean
     invitation_registration_enabled?: boolean
     extension_features?: ExtensionFeatures
+    new_year_theme?: NewYearSchedule | null
     custom_oauth_providers?: CustomOAuthProviderInfo[]
     oauth_signup_rewards?: Record<string, string>
     [key: string]: unknown
@@ -205,6 +207,7 @@ export interface SystemStatus {
   password_register_enabled?: boolean
   invitation_registration_enabled?: boolean
   extension_features?: ExtensionFeatures
+  new_year_theme?: NewYearSchedule | null
   custom_oauth_providers?: CustomOAuthProviderInfo[]
   oauth_signup_rewards?: Record<string, string>
   log_export_enabled?: boolean

@@ -1,0 +1,281 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+/* The preview also works when the site-wide theme is switched off. */
+.new-year-badge {
+  position: relative;
+  height: 30px;
+  padding-inline: 12px 5px;
+  gap: 8px;
+  border-color: #eca94c80;
+  color: light-dark(#903e21, #ffe4b6);
+  background: light-dark(#fff9ee, #382823);
+  box-shadow: 0 3px 16px #db812516;
+  font-weight: 600;
+}
+
+.new-year-badge svg {
+  color: light-dark(#b65414, #ffc060);
+}
+
+.new-year-badge span {
+  padding: 2px 8px;
+  border-radius: inherit;
+  background: linear-gradient(120deg, #b93e2c, #a52339);
+  color: #fff6dc;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.05em;
+}
+
+.new-year-preview {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  min-height: 134px;
+  place-items: center;
+  overflow: hidden;
+  border-radius: var(--radius);
+  background-color: var(--muted);
+}
+
+[data-new-year] .home-hero {
+  padding-top: 112px;
+}
+
+[data-new-year] .home-hero,
+.new-year-preview {
+  background-image:
+    radial-gradient(ellipse 54% 320px at 50% 0, #ffb44017, transparent),
+    radial-gradient(ellipse 38% 360px at 0 6%, #ff795815, transparent),
+    radial-gradient(ellipse 38% 360px at 100% 12%, #ffbe4617, transparent);
+}
+
+/* A pair of fine, ring-shaped bursts stays clear of the page content. */
+:where(
+  [data-new-year] .home-hero,
+  [data-new-year] .auth-illustration,
+  .new-year-preview
+)::before,
+:where(
+  [data-new-year] .home-hero,
+  [data-new-year] .auth-illustration,
+  .new-year-preview
+)::after {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  pointer-events: none;
+  width: clamp(86px, 14vw, 224px);
+  aspect-ratio: 1;
+  top: 80px;
+  left: 9%;
+  color: #ed9745;
+  background:
+    repeating-conic-gradient(currentColor 0 1.5deg, transparent 2deg 15deg),
+    repeating-conic-gradient(
+      from 7deg,
+      currentColor 0 2deg,
+      transparent 2.5deg 30deg
+    );
+  mask-image: radial-gradient(
+    closest-side,
+    transparent 9%,
+    #000 10% 13%,
+    transparent 15% 22%,
+    #0007 25%,
+    #000 54%,
+    transparent 56% 61%,
+    #000 62% 65%,
+    transparent 66% 80%,
+    #000 81% 84%,
+    transparent 85%
+  );
+  opacity: 0.65;
+  transform: rotate(-11deg);
+}
+
+:where(
+  [data-new-year] .home-hero,
+  [data-new-year] .auth-illustration,
+  .new-year-preview
+)::after {
+  inset: 108px 12% auto auto;
+  width: clamp(72px, 11vw, 178px);
+  color: #ee7767;
+  transform: rotate(16deg);
+}
+
+.new-year-preview::before,
+.new-year-preview::after {
+  width: min(18%, 116px);
+  top: 50%;
+  translate: 0 -50%;
+}
+
+.new-year-preview::before {
+  left: 5%;
+}
+
+.new-year-preview::after {
+  right: 5%;
+}
+
+[data-new-year] .system-brand-logo {
+  position: relative;
+}
+
+[data-new-year] :is(.system-brand-logo, .auth-character)::before {
+  content: '';
+  position: absolute;
+  pointer-events: none;
+  z-index: 1;
+  bottom: 72%;
+  right: -14%;
+  width: 56%;
+  aspect-ratio: 0.88;
+  transform: rotate(24deg);
+  background: repeating-linear-gradient(155deg, #ffd869 0 15%, #e95144 16% 32%);
+  clip-path: polygon(50% 0, 100% 95%, 80% 99%, 20% 99%, 0 95%);
+}
+
+[data-new-year] .event-link {
+  box-shadow:
+    0 0 0 2px #e9a84366,
+    0 2px 10px #dc8c2c24;
+}
+
+[data-new-year] .console-page-header-ambient {
+  background-image:
+    radial-gradient(ellipse at 0 20%, #f0ab3e24, transparent 53%),
+    radial-gradient(ellipse at 100% 52%, #e46b5812, transparent 41%);
+}
+
+[data-new-year] .auth-illustration::before {
+  width: 34%;
+  top: 0;
+  left: 28%;
+  color: #ffc95f;
+}
+
+[data-new-year] .auth-illustration::after {
+  width: 27%;
+  top: 12%;
+  right: 0;
+  color: #fca9a4;
+}
+
+[data-new-year] .auth-character {
+  width: 21%;
+  overflow: visible;
+}
+
+[data-new-year] .auth-character-violet {
+  left: 9%;
+  height: 65%;
+}
+
+[data-new-year] .auth-character-lilac {
+  left: 30%;
+  height: 46%;
+  transform: rotate(-2deg);
+}
+
+[data-new-year] .auth-character-yellow {
+  right: 28%;
+  height: 56%;
+  transform: rotate(4deg);
+}
+
+[data-new-year] .auth-character-coral {
+  left: 70%;
+  height: 41%;
+  bottom: 7%;
+  transform: rotate(8deg);
+  transform-origin: center bottom;
+}
+
+[data-new-year] .auth-character .auth-character-face {
+  top: 27%;
+  width: 43%;
+}
+
+[data-new-year] .auth-character::before {
+  right: 10%;
+  bottom: 94%;
+  width: 52%;
+}
+
+[data-new-year] .auth-character:nth-child(odd)::before {
+  right: 40%;
+  transform: rotate(-20deg);
+  background: repeating-linear-gradient(155deg, #fff3a9 0 15%, #9873ef 16% 32%);
+}
+
+[data-new-year] .auth-character::after {
+  content: attr(data-year-digit);
+  position: absolute;
+  bottom: 9%;
+  left: 50%;
+  translate: -50% 0;
+  display: grid;
+  place-items: center;
+  width: min(50%, clamp(38px, 6vh, 52px));
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: #fff7dd;
+  color: #85293d;
+  font: 800 clamp(22px, 2vw, 32px)/1 var(--font-sans);
+  box-shadow:
+    0 3px 8px #57233b26,
+    inset 0 0 0 3px #ffc664;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  [data-new-year] .home-hero::before,
+  [data-new-year] .home-hero::after {
+    animation: new-year-burst 950ms ease-out backwards;
+  }
+
+  [data-new-year] .home-hero::after {
+    animation-delay: 200ms;
+  }
+}
+
+@keyframes new-year-burst {
+  from {
+    scale: 0.35;
+    opacity: 0;
+  }
+}
+
+@media (max-width: 768px) {
+  [data-new-year] .home-hero {
+    padding-top: 94px;
+  }
+
+  [data-new-year] .home-hero::before {
+    top: 70px;
+    left: 1%;
+  }
+
+  [data-new-year] .home-hero::after {
+    top: 86px;
+    right: 1%;
+  }
+}

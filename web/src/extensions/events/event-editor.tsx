@@ -26,7 +26,7 @@ import {
   Trash2,
 } from 'lucide-react'
 import { useState } from 'react'
-import { useFieldArray, useForm } from 'react-hook-form'
+import { useFieldArray, useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 
 import { DateTimePicker } from '@/components/datetime-picker'
@@ -38,38 +38,11 @@ import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
+import { beijingDate, beijingEpoch } from '@/lib/time'
 
 import type { AdminData } from './api'
 import { EventView } from './event-view'
 import { campaignSchema, doubleImage, type Campaign } from './schema'
-
-// The shared picker uses local civil time. Keep its fields on Beijing time.
-function beijingDate(epoch: number) {
-  if (!epoch) return undefined
-  const civil = new Date((epoch + 28800) * 1000)
-  return new Date(
-    civil.getUTCFullYear(),
-    civil.getUTCMonth(),
-    civil.getUTCDate(),
-    civil.getUTCHours(),
-    civil.getUTCMinutes(),
-    civil.getUTCSeconds()
-  )
-}
-
-function beijingEpoch(date?: Date) {
-  if (!date) return 0
-  return (
-    Date.UTC(
-      date.getFullYear(),
-      date.getMonth(),
-      date.getDate(),
-      date.getHours() - 8,
-      date.getMinutes(),
-      date.getSeconds()
-    ) / 1000
-  )
-}
 
 export function EventEditor(props: {
   initial: Campaign
@@ -85,7 +58,7 @@ export function EventEditor(props: {
   const form = useForm<Campaign>({ defaultValues: props.initial })
   const { register, setValue } = form
   const tiers = useFieldArray({ control: form.control, name: 'tiers' })
-  const event = form.watch()
+  const event = useWatch({ control: form.control, compute: (value) => value })
   const [error, setError] = useState('')
   const [mobile, setMobile] = useState(false)
   const published = props.initial.state === 'published'

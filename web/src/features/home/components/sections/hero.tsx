@@ -22,6 +22,8 @@ import { useTranslation } from 'react-i18next'
 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { useNewYearTheme } from '@/extensions/new-year-theme/context'
+import { NewYearBadge } from '@/extensions/new-year-theme/theme'
 import { useStatus } from '@/hooks/use-status'
 import { getDocumentationLink } from '@/lib/documentation-link'
 import { getLobeIcon } from '@/lib/lobe-icon'
@@ -44,17 +46,22 @@ interface HeroProps {
 export function Hero(props: HeroProps) {
   const { t } = useTranslation()
   const { status } = useStatus()
+  const { year } = useNewYearTheme()
   const docsLink = getDocumentationLink(status)
 
   return (
     <section className='home-hero'>
       <div className='home-hero-dots' aria-hidden />
       <div className='home-container home-hero-content'>
-        <Badge variant='outline' className='home-eyebrow'>
-          <span className='home-badge-dot' aria-hidden />
-          {t('Built for your next idea')}
-          <ArrowRight className='size-3' aria-hidden />
-        </Badge>
+        {year ? (
+          <NewYearBadge year={year} />
+        ) : (
+          <Badge variant='outline' className='home-eyebrow'>
+            <span className='home-badge-dot' aria-hidden />
+            {t('Built for your next idea')}
+            <ArrowRight className='size-3' aria-hidden />
+          </Badge>
+        )}
         <h1>
           {t('One API.')}
           <span className='home-headline-line'>

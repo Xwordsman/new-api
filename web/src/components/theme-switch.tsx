@@ -23,16 +23,20 @@ import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { useTheme } from '@/context/theme-provider'
+import { useNewYearTheme } from '@/extensions/new-year-theme/context'
 
 export function ThemeSwitch() {
   const { t } = useTranslation()
   const { theme, setTheme } = useTheme()
+  const newYear = useNewYearTheme()
 
   /* Update theme-color meta tag
    * when theme is updated */
@@ -63,6 +67,17 @@ export function ThemeSwitch() {
             {t('System')}
           </DropdownMenuRadioItem>
         </DropdownMenuRadioGroup>
+        {newYear.available && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuCheckboxItem
+              checked={Boolean(newYear.year)}
+              onCheckedChange={newYear.setVisible}
+            >
+              {t('New Year theme')}
+            </DropdownMenuCheckboxItem>
+          </>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   )

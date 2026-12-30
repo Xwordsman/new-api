@@ -45,7 +45,7 @@ export function EventLink(props: { compact?: boolean }) {
       params={{ slug: link.slug }}
       aria-label={link.nav_label}
       title={link.nav_label}
-      className='inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md px-2 text-sm font-bold hover:opacity-90'
+      className='event-link inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md px-2 text-sm font-bold hover:opacity-90'
       style={{ backgroundColor: link.color, color: foreground(link.color) }}
     >
       <Icon className='size-4' aria-hidden />
