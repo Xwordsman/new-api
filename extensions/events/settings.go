@@ -8,13 +8,14 @@ import (
 	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/extensions/events/newyear"
 	"github.com/QuantumNous/new-api/model"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
 const (
-	optionKey       = "EventCenterSettings"
+	optionKey       = newyear.OptionKey
 	maxSettingsSize = 512 << 10
 )
 
@@ -26,11 +27,13 @@ var (
 )
 
 type Settings struct {
+	NewYear  bool    `json:"new_year,omitempty"`
 	Revision int64   `json:"revision"`
 	Events   []Event `json:"events"`
 }
 
 type Event struct {
+	NewYear     bool     `json:"new_year,omitempty"`
 	Slug        string   `json:"slug"`
 	State       string   `json:"state"`
 	StartsAt    int64    `json:"starts_at"`
@@ -50,11 +53,11 @@ type Event struct {
 	FAQ         string   `json:"faq"`
 }
 
-// Amount is the CNY sale price. The USD bonus is already in the code's quota.
+// Amount is the CNY sale price. Standard event codes include the bonus.
 type Tier struct {
-	Amount int    `json:"amount"`
-	Bonus  int    `json:"bonus"`
-	URL    string `json:"url,omitempty"`
+	Amount int     `json:"amount"`
+	Bonus  float64 `json:"bonus"`
+	URL    string  `json:"url,omitempty"`
 }
 
 func validURL(raw string) bool {
@@ -72,6 +75,9 @@ func (s *Settings) normalizeAndValidate() error {
 	seen := make(map[string]bool)
 	for i := range s.Events {
 		e := &s.Events[i]
+		if e.NewYear || s.NewYear && e.Slug == newyear.Slug {
+			return errInvalid
+		}
 		e.NavLabel = strings.TrimSpace(e.NavLabel)
 		if e.Groups == nil {
 			e.Groups = []string{}
@@ -102,7 +108,7 @@ func (s *Settings) normalizeAndValidate() error {
 		}
 		previous, recommended := 0, false
 		for _, tier := range e.Tiers {
-			if tier.Amount <= previous || tier.Amount > 1_000_000 || tier.Bonus < 0 || tier.Bonus > 1_000_000 || !validURL(tier.URL) {
+			if tier.Amount <= previous || tier.Amount > 1_000_000 || tier.Bonus < 0 || tier.Bonus > 1_000_000 || tier.Bonus != float64(int(tier.Bonus)) || !validURL(tier.URL) {
 				return errInvalid
 			}
 			previous = tier.Amount
@@ -167,6 +173,9 @@ func saveSettings(db *gorm.DB, s Settings) (Settings, error) {
 // Direct links keep a recap after expiry. The main page follows the most
 // recently started live event, with the first entry winning a tie.
 func (s Settings) published(slug string, now int64) *Event {
+	if s.NewYear && (slug == newyear.Slug || slug == "" && now >= newyear.Start && now < newyear.End) {
+		return newYearEvent()
+	}
 	var current *Event
 	for i := range s.Events {
 		e := &s.Events[i]

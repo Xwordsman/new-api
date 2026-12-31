@@ -310,7 +310,7 @@ func openRedemptionRechargeDB(t *testing.T) *gorm.DB {
 	for _, table := range tables {
 		require.NoError(t, db.Migrator().DropTable(table))
 	}
-	require.NoError(t, db.AutoMigrate(&User{}, &Log{}, &Checkin{}, &TopUp{}))
+	require.NoError(t, db.AutoMigrate(&User{}, &Log{}, &Checkin{}, &TopUp{}, &Option{}))
 	require.NoError(t, payments.Migrate(db))
 	previousPaymentChanged := payments.PaymentChanged
 	t.Cleanup(func() { payments.PaymentChanged = previousPaymentChanged })
@@ -407,6 +407,7 @@ func TestRedemptionRechargeQualifiesBothPluginsAndRefunds(t *testing.T) {
 	// A draw payment freezes its eligibility when the sale is redeemed.
 	ls, err := lucky.GetSettings(db)
 	require.NoError(t, err)
+	ls.RechargeMode = "lifetime"
 	ls.Enabled, ls.ThresholdAmount = true, "100"
 	_, err = lucky.UpdateSettings(db, ls, 1)
 	require.NoError(t, err)

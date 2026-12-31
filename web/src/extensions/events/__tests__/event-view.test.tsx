@@ -16,15 +16,20 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { act, render, screen } from '@testing-library/react'
+import { QueryClientProvider } from '@tanstack/react-query'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import i18next from 'i18next'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { toIntlLocale } from '@/i18n/languages'
+import { api } from '@/lib/api'
+import { createAppQueryClient } from '@/lib/query-client'
+import { useAuthStore } from '@/stores/auth-store'
 
 import type { EventData } from '../api'
 import { EventView } from '../event-view'
+import { NewYearView } from '../new-year-view'
 import { campaignSchema, newCampaign } from '../schema'
 
 const start = Date.parse('2026-12-12T00:00:00+08:00')
@@ -42,7 +47,138 @@ function offer(): EventData {
 
 afterEach(async () => {
   vi.useRealTimers()
+  vi.restoreAllMocks()
+  useAuthStore.getState().auth.reset()
   await i18next.changeLanguage('en')
+})
+
+function newYearOffer() {
+  const data = offer()
+  data.now = Date.parse('2027-01-01T00:00:00+08:00') / 1000
+  data.event = {
+    ...data.event,
+    slug: 'new-year-2027',
+    new_year: true,
+    starts_at: data.now,
+    ends_at: data.now + 3 * 86400,
+    recommended: 10,
+    tiers: [10, 50].map((amount) => ({ amount, bonus: amount / 20, url: '' })),
+  }
+  return data
+}
+
+test('New Year limits purchases to the three live days and applies the five percent bonus', async () => {
+  const client = createAppQueryClient()
+  const user = userEvent.setup()
+  const data = newYearOffer()
+  const view = (now: number) => (
+    <QueryClientProvider client={client}>
+      <NewYearView data={{ ...data, now }} receivedAt={Date.now()} />
+    </QueryClientProvider>
+  )
+  const { rerender } = render(view(data.now - 1))
+  expect(screen.getByText('Buy a code').closest('a')).not.toHaveAttribute(
+    'href'
+  )
+  expect(screen.getByRole('timer')).toHaveTextContent('00:00:01')
+  rerender(view(data.now))
+  expect(screen.getByText('$10.5')).toBeVisible()
+  await user.click(screen.getByRole('button', { name: /¥50/ }))
+  expect(screen.getByText('$52.5')).toBeVisible()
+  expect(screen.getByText('Buy a code').closest('a')).toHaveAttribute(
+    'href',
+    '/api/extensions/events/buy/new-year-2027/50?revision=3'
+  )
+  rerender(view(data.event.ends_at))
+  expect(screen.queryByText('Buy a code')).not.toBeInTheDocument()
+  expect(screen.queryByRole('timer')).not.toBeInTheDocument()
+  client.clear()
+})
+
+test('invites unlock at the start and accounts without a code can share their link', async () => {
+  const client = createAppQueryClient()
+  const user = userEvent.setup()
+  const clipboard = vi.spyOn(navigator.clipboard, 'writeText')
+  useAuthStore.getState().auth.setUser({ id: 8, username: 'inviter', role: 1 })
+  const data = newYearOffer()
+  vi.spyOn(api, 'get').mockImplementation(async (url) => ({
+    data: {
+      success: true,
+      data:
+        url === '/api/user/aff'
+          ? 'inviter8'
+          : { code: '', pairs: [], remaining: 100 },
+    },
+  }))
+  const view = (now: number) => (
+    <QueryClientProvider client={client}>
+      <NewYearView data={{ ...data, now }} receivedAt={Date.now()} />
+    </QueryClientProvider>
+  )
+  const { rerender } = render(view(data.now - 60))
+  expect(screen.getByRole('button', { name: 'Invite friends' })).toBeDisabled()
+  expect(api.get).not.toHaveBeenCalled()
+  rerender(view(data.now))
+  await user.click(
+    await screen.findByRole('button', { name: 'Copy referral link' })
+  )
+  expect(clipboard).toHaveBeenCalledWith(
+    `${window.location.origin}/sign-up?aff=inviter8`
+  )
+  client.clear()
+})
+
+test('members can copy their link, track the challenge and open a shared packet', async () => {
+  const client = createAppQueryClient()
+  const user = userEvent.setup()
+  const clipboard = vi.spyOn(navigator.clipboard, 'writeText')
+  useAuthStore.getState().auth.setUser({ id: 2, username: 'friend', role: 1 })
+  const data = newYearOffer()
+  data.now = data.event.ends_at - 3600
+  const pair = {
+    slot: 7,
+    completed: 3,
+    ready: true,
+    first: true,
+    prize: 0,
+    days: Array.from({ length: 3 }, () => ({
+      tokens: 1000000,
+      spent: 1,
+      met: true,
+    })),
+  }
+  vi.spyOn(api, 'get').mockImplementation(async () => ({
+    data: {
+      success: true,
+      data: { code: 'new-year', remaining: 86, pairs: [{ ...pair }] },
+    },
+  }))
+  vi.spyOn(api, 'post').mockImplementation(async () => {
+    pair.prize = 5
+    return { data: { success: true, data: { prize: pair.prize } } }
+  })
+  render(
+    <QueryClientProvider client={client}>
+      <NewYearView data={data} receivedAt={Date.now()} />
+    </QueryClientProvider>
+  )
+  await user.click(
+    await screen.findByRole('button', { name: 'Copy referral link' })
+  )
+  expect(clipboard).toHaveBeenCalledWith(
+    `${window.location.origin}/sign-up?aff=new-year`
+  )
+  expect(screen.getByText('My challenge')).toBeVisible()
+  expect(screen.getAllByRole('progressbar')).toHaveLength(3)
+  await user.click(screen.getByRole('button', { name: 'Open red packet' }))
+  expect(api.post).toHaveBeenCalledWith(
+    '/api/extensions/events/new-year/open/7'
+  )
+  await waitFor(() =>
+    expect(screen.queryByText('Open red packet')).not.toBeInTheDocument()
+  )
+  expect(screen.getByText('+ $5')).toBeVisible()
+  client.clear()
 })
 
 test('Double 12 covers two Beijing calendar days and rolls forward on expiry', () => {

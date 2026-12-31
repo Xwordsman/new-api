@@ -27,6 +27,9 @@ func RegisterRoutes(api *gin.RouterGroup) {
 	routes.GET("/navigation", navigation)
 	routes.GET("/page", middleware.TryUserAuth(), page)
 	routes.GET("/buy/:slug/:amount", buy)
+	users := routes.Group("/new-year", middleware.UserAuth())
+	users.GET("/progress", newYearProgress)
+	users.POST("/open/:slot", middleware.StrictSessionCookieOriginGuard(), middleware.UserCriticalRateLimit("new-year-open"), openNewYearPacket)
 	admin := routes.Group("/admin", middleware.RootAuth())
 	admin.GET("/settings", settings)
 	admin.PUT("/settings", middleware.StrictSessionCookieOriginGuard(), middleware.UserCriticalRateLimit("event-settings"), settings)
@@ -111,10 +114,11 @@ func settings(c *gin.Context) {
 	names := setting.OrderGroupNames(slices.Collect(maps.Keys(ratio_setting.GetGroupRatioCopy())))
 	stores, storeErr := redemptionshop.PublicStores(db, operation_setting.IsPaymentComplianceConfirmed())
 	common.ApiSuccess(c, gin.H{
-		"settings":      s,
-		"groups":        groupOffers(names, "", 0, true, now),
-		"store_enabled": storeErr == nil && len(stores) > 0,
-		"now":           now.Unix(),
+		"settings":       s,
+		"new_year_event": newYearEvent(),
+		"groups":         groupOffers(names, "", 0, true, now),
+		"store_enabled":  storeErr == nil && len(stores) > 0,
+		"now":            now.Unix(),
 	})
 }
 
@@ -133,7 +137,7 @@ func navigation(c *gin.Context) {
 }
 
 func storeURL(db *gorm.DB, e *Event, now int64) string {
-	if e == nil || e.EndsAt <= now {
+	if e == nil || e.StartsAt > now || e.EndsAt <= now {
 		return ""
 	}
 	stores, err := redemptionshop.PublicStores(db, operation_setting.IsPaymentComplianceConfirmed())

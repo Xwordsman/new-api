@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/extensions/events/newyear"
 	"github.com/QuantumNous/new-api/extensions/referral/ledger"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/shopspring/decimal"
@@ -216,6 +217,10 @@ func Redeem(key string, userId int) (quota int, err error) {
 			return errors.New("redemption code already used")
 		}
 		if redemption.CodeType == "sale" {
+			redemption.Quota, err = newyear.SaleCredit(tx, redeemedAt, redemption.RechargeCurrency, redemption.RechargeAmount, redemption.Quota)
+			if err != nil {
+				return err
+			}
 			if CheckinRedemptionPaymentHook == nil || (redemption.ReferralEnabled && ReferralPaymentHook == nil) {
 				return errors.New("redemption recharge accounting is unavailable")
 			}

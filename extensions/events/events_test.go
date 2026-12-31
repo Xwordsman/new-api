@@ -1,6 +1,7 @@
 package events
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -9,7 +10,11 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/extensions/events/newyear"
+	"github.com/QuantumNous/new-api/extensions/oauthreward/policy"
 	"github.com/QuantumNous/new-api/extensions/redemptionshop"
+	"github.com/QuantumNous/new-api/extensions/referral/ledger"
+	"github.com/QuantumNous/new-api/extensions/registrationrisk/guard"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/groupdiscount"
@@ -112,7 +117,9 @@ func TestEventCenter(t *testing.T) {
 			var version string
 			require.NoError(t, db.Raw(query).Scan(&version).Error)
 			t.Log(version)
-			require.NoError(t, db.AutoMigrate(&model.Option{}))
+			require.NoError(t, db.AutoMigrate(&model.Option{}, &model.User{}, &model.QuotaData{},
+				&ledger.Settings{}, &ledger.Binding{}, &ledger.Account{}, &ledger.Audit{}, &ledger.Signal{},
+				&ledger.PaymentIdentity{}, &guard.Grant{}, &guard.Account{}, &policy.Reward{}))
 			tx := db.Begin()
 			require.NoError(t, tx.Error)
 			oldDB := model.DB
@@ -166,6 +173,156 @@ func TestEventCenter(t *testing.T) {
 			require.NoError(t, err)
 			assert.Contains(t, get("/page?slug=1212").Body.String(), `"store_enabled":false`)
 			assert.Equal(t, "/events/1212", get("/buy/1212/200?revision=3").Header().Get("Location"))
+			t.Run("NewYear", func(t *testing.T) { testNewYear(t, tx) })
 		})
 	}
+}
+
+func testNewYear(t *testing.T, tx *gorm.DB) {
+	const unit = 500000
+	previous, redis := common.QuotaPerUnit, common.RedisEnabled
+	common.QuotaPerUnit, common.RedisEnabled = unit, false
+	t.Cleanup(func() { common.QuotaPerUnit, common.RedisEnabled = previous, redis })
+	s, _, err := readSettings(tx)
+	require.NoError(t, err)
+	credit, err := newyear.SaleCredit(tx, newyear.Start, "CNY", "10", 10*unit)
+	require.NoError(t, err)
+	assert.Equal(t, 10*unit, credit)
+	s, err = saveSettings(tx, Settings{Revision: s.Revision, NewYear: true, Events: []Event{}})
+	require.NoError(t, err)
+	assert.Nil(t, s.published("", newyear.Start-1))
+	assert.NotNil(t, s.published(newyear.Slug, newyear.Start-1))
+	assert.Empty(t, storeURL(tx, newYearEvent(), newyear.Start-1))
+	assert.NotNil(t, s.published("", newyear.Start))
+	assert.Nil(t, s.published("", newyear.End))
+	for _, tc := range []struct {
+		at             int64
+		currency       string
+		face, expected int
+	}{
+		{newyear.Start - 1, "CNY", 10 * unit, 10 * unit},
+		{newyear.Start, "CNY", 10 * unit, 10*unit + unit/2},
+		{newyear.End - 1, "CNY", 10*unit + unit/5, 10*unit + unit/2},
+		{newyear.Start, "CNY", 11 * unit, 11 * unit},
+		{newyear.Start, "CNY", unit, unit},
+		{newyear.Start, "USD", 10 * unit, 10 * unit},
+		{newyear.End, "CNY", 10 * unit, 10 * unit},
+	} {
+		got, err := newyear.SaleCredit(tx, tc.at, tc.currency, "10.00", tc.face)
+		require.NoError(t, err)
+		assert.Equal(t, tc.expected, got, "%+v", tc)
+	}
+	require.NoError(t, tx.Create(&ledger.Settings{
+		ID: 1, Enabled: true, RateBPS: 500, WindowDays: 30, CapQuota: unit,
+		StartedAt: newyear.Start - 100, RiskSalt: "test",
+	}).Error)
+	policy, err := ledger.GetSettings(tx)
+	require.NoError(t, err)
+	terms, active, err := policy.InvitationTerms(tx, newyear.Start)
+	require.NoError(t, err)
+	assert.True(t, active)
+	assert.Equal(t, 1000, terms.RateBPS)
+	assert.Equal(t, 100*unit, terms.CapQuota)
+	assert.Equal(t, 24, terms.CoolingHours)
+	assert.Equal(t, 90, terms.WindowDays)
+	register := func(id, initial int, at int64) {
+		name := fmt.Sprintf("event-%d", id)
+		require.NoError(t, tx.Create(&model.User{Id: id, Username: name, AffCode: name, Quota: initial,
+			Status: common.UserStatusEnabled, CreatedAt: at}).Error)
+		if id > 1 {
+			require.NoError(t, ledger.Register(ledger.WithSignupContext(tx, "192.0.2.1", name), id, 1, at))
+		}
+	}
+	wallet := func(id int) int {
+		var balance int
+		require.NoError(t, tx.Model(&model.User{}).Select("quota").Where("id = ?", id).Scan(&balance).Error)
+		return balance
+	}
+	register(1, 0, newyear.Start-30)
+	register(2, unit/5, newyear.Start)
+	register(3, unit, newyear.Start+1)
+	register(4, 0, newyear.End)
+	register(5, 0, newyear.Start+2)
+	require.NoError(t, tx.Create(&guard.Account{UserID: 5, State: "review"}).Error)
+	var bindings []ledger.Binding
+	require.NoError(t, tx.Order("user_id").Find(&bindings).Error)
+	require.Len(t, bindings, 4)
+	assert.Equal(t, 1000, bindings[0].RateBPS)
+	assert.Equal(t, newyear.Start+90*newyear.Day, bindings[0].ExpiresAt)
+	assert.Equal(t, 500, bindings[2].RateBPS)
+	day2, day3 := newyear.Start+newyear.Day, newyear.Start+2*newyear.Day
+	require.NoError(t, settleNewYear(tx, day2-1))
+	require.NoError(t, settleNewYear(tx, day2-1))
+	assert.Equal(t, unit/2, wallet(2))
+	assert.Equal(t, unit, wallet(3))
+	assert.Zero(t, wallet(5))
+	usage := func(id int, at int64, tokens, quota int) {
+		require.NoError(t, tx.Create(&model.QuotaData{UserID: id, CreatedAt: at, TokenUsed: tokens, Quota: quota}).Error)
+	}
+	usage(2, newyear.Start-3600, 1_000_000, unit)
+	usage(2, newyear.Start, 1_000_000, 0)
+	usage(2, day2-3600, 999_999, unit/10)
+	usage(2, day2, 1_000_000, unit/10-1)
+	usage(2, newyear.End, 1_000_000, unit)
+	require.NoError(t, settleNewYear(tx, day2))
+	assert.Zero(t, wallet(1))
+	usage(2, day2-3600, 1, 1)
+	usage(2, day2, 1, 1)
+	usage(2, day3, 1_000_000, 2*unit)
+	require.NoError(t, settleNewYear(tx, day3))
+	assert.Equal(t, unit/5, wallet(1))
+	assert.Equal(t, unit/2+unit/5, wallet(2))
+	a, err := readAwards(tx)
+	require.NoError(t, err)
+	require.Len(t, a.pairs, 2)
+	p := *a.pairs[2]
+	_, err = payGift(tx, p, packetGift, 2, day3)
+	assert.ErrorIs(t, err, ledger.ErrUnavailable)
+	usage(2, day3, 1, unit*8/10-1)
+	_, err = payGift(tx, p, packetGift, 3, day3)
+	assert.ErrorIs(t, err, ledger.ErrUnavailable)
+	prize, err := payGift(tx, p, packetGift, 1, day3)
+	require.NoError(t, err)
+	assert.Contains(t, a.remaining, prize)
+	other, err := payGift(tx, p, packetGift, 2, day3)
+	require.NoError(t, err)
+	assert.Equal(t, prize, other)
+	assert.Equal(t, unit/5+prize*unit/100, wallet(1))
+	assert.Equal(t, unit/2+wallet(1), wallet(2))
+	for day := range 3 {
+		usage(3, newyear.Start+int64(day)*newyear.Day, 1_000_000, unit)
+	}
+	_, err = payGift(tx, *a.pairs[3], packetGift, 3, newyear.End)
+	assert.ErrorIs(t, err, ledger.ErrUnavailable)
+	require.NoError(t, settleNewYear(tx, newyear.End))
+	require.NoError(t, settleNewYear(tx, newyear.End+60))
+	final, err := readAwards(tx)
+	require.NoError(t, err)
+	require.Len(t, final.pairs, 2)
+	second := final.pairs[3].prize
+	assert.Positive(t, second)
+	assert.Equal(t, 2*unit/5+(prize+second)*unit/100, wallet(1))
+	assert.Equal(t, unit+unit/5+second*unit/100, wallet(3))
+	assert.Zero(t, wallet(4))
+	a.remaining[prize]--
+	a.remaining[second]--
+	assert.Equal(t, a.remaining, final.remaining)
+
+	progress := func(id int) string {
+		w := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(w)
+		ctx.Request = httptest.NewRequest(http.MethodGet, "/new-year/progress", nil)
+		ctx.Set("id", id)
+		newYearProgress(ctx)
+		return w.Body.String()
+	}
+	inviter := progress(1)
+	assert.Contains(t, inviter, `"code":"event-1"`)
+	assert.Contains(t, inviter, `"slot":1`)
+	assert.Contains(t, inviter, `"slot":2`)
+	assert.NotContains(t, inviter, `"days"`)
+	invitee := progress(2)
+	assert.Contains(t, invitee, `"days"`)
+	assert.NotContains(t, invitee, `"slot":2`)
+	assert.Contains(t, progress(4), `"pairs":[]`)
 }

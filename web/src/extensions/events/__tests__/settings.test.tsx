@@ -19,15 +19,70 @@ For commercial licensing, please contact support@quantumnous.com
 import { QueryClientProvider } from '@tanstack/react-query'
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import i18next from 'i18next'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { api } from '@/lib/api'
 import { createAppQueryClient } from '@/lib/query-client'
 
 import type { EventSettings } from '../api'
+import { newCampaign } from '../schema'
 import { EventSettingsPage } from '../settings-page'
 
 afterEach(() => vi.restoreAllMocks())
+
+test('New Year preview is isolated and publication preserves existing events', async () => {
+  const client = createAppQueryClient()
+  const user = userEvent.setup()
+  const start = Date.parse('2027-01-01T00:00:00+08:00') / 1000
+  const existing = newCampaign(i18next.t, true, start * 1000)
+  const data = {
+    now: start - 10,
+    groups: [],
+    store_enabled: true,
+    settings: { revision: 4, events: [existing] },
+    new_year_event: {
+      ...existing,
+      slug: 'new-year-2027',
+      state: 'published',
+      starts_at: start,
+      ends_at: start + 3 * 86400,
+    },
+  }
+  vi.spyOn(api, 'get').mockResolvedValue({ data: { success: true, data } })
+  const enabled = { ...data.settings, new_year: true }
+  vi.spyOn(api, 'put').mockResolvedValue({
+    data: {
+      success: true,
+      data: { ...data, settings: { ...enabled, revision: 5 } },
+    },
+  })
+  render(
+    <QueryClientProvider client={client}>
+      <EventSettingsPage />
+    </QueryClientProvider>
+  )
+  await user.click(await screen.findByRole('button', { name: 'Preview' }))
+  expect(screen.getByRole('button', { name: 'Invite friends' })).toBeDisabled()
+  expect(screen.getByText('Buy a code').closest('a')).not.toHaveAttribute(
+    'href'
+  )
+  expect(api.get).toHaveBeenCalledTimes(1)
+  await user.click(screen.getByRole('button', { name: 'Publish event' }))
+  const dialog = await screen.findByRole('alertdialog')
+  expect(api.put).not.toHaveBeenCalled()
+  await user.click(
+    within(dialog).getByRole('button', { name: 'Publish event' })
+  )
+  expect(
+    await screen.findByRole('button', { name: 'Take offline' })
+  ).toBeVisible()
+  expect(api.put).toHaveBeenCalledWith(
+    '/api/extensions/events/admin/settings',
+    enabled
+  )
+  client.clear()
+})
 
 test('the editor previews safely, saves a draft, confirms publishing and duplicates into a fresh URL', async () => {
   const client = createAppQueryClient()

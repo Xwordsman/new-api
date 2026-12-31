@@ -28,6 +28,7 @@ import { useAuthStore } from '@/stores/auth-store'
 
 import { getEvent } from './api'
 import { EventView } from './event-view'
+import { NewYearView } from './new-year-view'
 
 export function EventPage(props: { slug?: string }) {
   const { t } = useTranslation()
@@ -39,6 +40,7 @@ export function EventPage(props: { slug?: string }) {
       const data = state.data
       if (!data) return 30000
       const transitions = [
+        data.event.starts_at,
         data.event.ends_at,
         ...data.groups.flatMap((g) => [g.until, g.next?.starts_at ?? 0]),
       ]
@@ -49,6 +51,7 @@ export function EventPage(props: { slug?: string }) {
       return (next - data.now) * 1000
     },
   })
+  const View = query.data?.event.new_year ? NewYearView : EventView
   return (
     <PublicLayout showMainContainer={false}>
       <main className='pt-[var(--app-header-height)]'>
@@ -62,7 +65,7 @@ export function EventPage(props: { slug?: string }) {
           />
         )}
         {query.isSuccess && query.data && (
-          <EventView
+          <View
             key={`${query.data.event.slug}-${query.data.revision}`}
             data={query.data}
             receivedAt={query.dataUpdatedAt}

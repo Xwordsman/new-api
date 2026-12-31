@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { getAffiliateCode } from '@/features/wallet/api'
 import { api } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
@@ -29,15 +30,20 @@ export type GroupOffer = {
   until: number
   next?: { starts_at: number; ends_at: number; factor: number }
 }
-export type EventSettings = { revision: number; events: Campaign[] }
+export type EventSettings = {
+  revision: number
+  events: Campaign[]
+  new_year?: boolean
+}
 export type AdminData = {
+  new_year_event?: Campaign
   now: number
   settings: EventSettings
   groups: GroupOffer[]
   store_enabled: boolean
 }
-export type EventData = Omit<AdminData, 'settings'> & {
-  event: Omit<Campaign, 'groups'>
+export type EventData = Omit<AdminData, 'settings' | 'new_year_event'> & {
+  event: Omit<Campaign, 'groups'> & { new_year?: boolean }
   revision: number
 }
 type Navigation = {
@@ -49,6 +55,32 @@ type Navigation = {
 }
 type Envelope<T> = { success: boolean; message: string; data: T }
 export const base = '/api/extensions/events'
+
+type NewYearPair = {
+  slot: number
+  completed: number
+  first: boolean
+  ready: boolean
+  prize: number
+  days?: { tokens: number; spent: number; met: boolean }[]
+}
+
+export async function getNewYearProgress() {
+  const result = await api.get<
+    Envelope<{ code: string; pairs: NewYearPair[]; remaining: number }>
+  >(`${base}/new-year/progress`)
+  const data = requireServerSuccess(result.data).data
+  if (data.code) return data
+  const affiliate = requireServerSuccess(await getAffiliateCode())
+  return { ...data, code: affiliate.data }
+}
+
+export async function openPacket(slot: number) {
+  const result = await api.post<Envelope<{ prize: number }>>(
+    `${base}/new-year/open/${slot}`
+  )
+  return requireServerSuccess(result.data).data
+}
 
 export async function getNavigation() {
   const result = await api.get<Envelope<Navigation>>(`${base}/navigation`, {

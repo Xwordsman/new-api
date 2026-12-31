@@ -58,3 +58,9 @@ func RecordPaymentRefund(db *gorm.DB, provider, reference, totalAmount, currency
 func SyncReferralWalletCache(userID, quota int) {
 	syncCreditUserQuotaCache(userID, quota, "referral transfer")
 }
+
+// CreditReferralGift shares the wallet ceiling with top-ups. Callers commit
+// the referral receipt in the same transaction, then sync the wallet cache.
+func CreditReferralGift(tx *gorm.DB, userID, quota int) error {
+	return creditTopUpQuota(tx, userID, quota, nil)
+}

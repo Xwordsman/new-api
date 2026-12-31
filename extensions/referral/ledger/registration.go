@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/extensions/events/newyear"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -77,6 +78,21 @@ func Register(tx *gorm.DB, userID, inviterID int, registeredAt int64) error {
 	return registerInvitation(tx, userID, inviterID, registeredAt, true)
 }
 
+// InvitationTerms returns the offer shown on the referral dashboard and
+// captured by new bindings. Stored policy and earlier bindings are independent.
+func (s Settings) InvitationTerms(db *gorm.DB, at int64) (Settings, bool, error) {
+	if !s.Enabled || at < s.StartedAt {
+		return s, false, nil
+	}
+	active, err := newyear.Active(db, at)
+	if err != nil || !active {
+		return s, false, err
+	}
+	s.RateBPS, s.WindowDays, s.CoolingHours = 1000, 90, 24
+	s.CapQuota, err = common.QuotaFromFloatStrict(100 * common.QuotaPerUnit)
+	return s, true, err
+}
+
 func registerInvitation(tx *gorm.DB, userID, inviterID int, registeredAt int64, signup bool) error {
 	settings, err := GetSettings(tx)
 	// Model tests and installations before extension initialization have no tables.
@@ -110,6 +126,13 @@ func registerInvitation(tx *gorm.DB, userID, inviterID int, registeredAt int64, 
 	if !settings.Enabled {
 		state, reason = "ineligible", "Referral program was paused at registration"
 	}
+	var campaign bool
+	if signup {
+		settings, campaign, err = settings.InvitationTerms(tx, registeredAt)
+		if err != nil {
+			return err
+		}
+	}
 	binding := Binding{UserID: userID, InviterID: inviterID, RegisteredAt: registeredAt, ExpiresAt: registeredAt + int64(settings.WindowDays)*86400, RateBPS: settings.RateBPS, CapQuota: settings.CapQuota, CoolingHours: settings.CoolingHours, SettingsVersion: settings.Version, State: state, Reason: reason, Historical: historical}
 	if signup && settings.Enabled && settings.SignupBonusEnabled && !historical {
 		binding.SignupBonusQuota = settings.SignupBonusQuota
@@ -119,7 +142,15 @@ func registerInvitation(tx *gorm.DB, userID, inviterID int, registeredAt int64, 
 	if result.Error != nil || result.RowsAffected == 0 {
 		return result.Error
 	}
-	return checkQualification(tx, &binding)
+	if err := checkQualification(tx, &binding); err != nil || !campaign {
+		return err
+	}
+	var initial int
+	if err := tx.Table("users").Select("quota").Where("id = ?", userID).Scan(&initial).Error; err != nil {
+		return err
+	}
+	invitation := newyear.Invitation{InviterID: inviterID, InitialQuota: initial}
+	return tx.Create(&Audit{UserID: userID, Action: newyear.Enrollment, Detail: common.GetJsonString(invitation), CreatedAt: registeredAt}).Error
 }
 
 // ImportHistory exposes existing invitations without awarding old payments.
@@ -221,6 +252,25 @@ func completeSignupAt(tx *gorm.DB, userID int, now int64) error {
 		return err
 	}
 	return tx.Create(&Audit{UserID: binding.UserID, Action: "signup_bonus", Detail: common.GetJsonString(map[string]any{"inviter_id": binding.InviterID, "quota": binding.SignupBonusQuota, "offset": offset, "settings_version": binding.SettingsVersion}), CreatedAt: binding.SignupBonusPaidAt}).Error
+}
+
+// QualifyCampaign checks the same live evidence and review holds as ordinary
+// referral rewards. The caller runs this inside the credit transaction.
+func QualifyCampaign(tx *gorm.DB, userID, inviterID int) (bool, error) {
+	if _, err := lockAccount(tx, inviterID); err != nil {
+		return false, err
+	}
+	var binding Binding
+	if err := Lock(tx).Where("user_id = ? AND inviter_id = ?", userID, inviterID).Take(&binding).Error; err != nil {
+		return false, err
+	}
+	if binding.State != "active" || binding.Historical {
+		return false, nil
+	}
+	if err := checkQualification(tx, &binding); err != nil {
+		return false, err
+	}
+	return binding.State == "active", nil
 }
 
 func checkQualification(tx *gorm.DB, binding *Binding) error {

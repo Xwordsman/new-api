@@ -49,6 +49,7 @@ import {
 } from './api'
 import { EventEditor } from './event-editor'
 import { eventTime } from './format'
+import { NewYearView } from './new-year-view'
 import { newCampaign, type Campaign } from './schema'
 
 const settingsKey = ['events', 'settings']
@@ -87,9 +88,11 @@ function EventManager(props: { data: AdminData; receivedAt: number }) {
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const client = useQueryClient()
   const settings = props.data.settings
+  const holiday = props.data.new_year_event
+  const [preview, setPreview] = useState(false)
   const now = props.data.now
-  function create(double: boolean) {
-    const serverTime = now * 1000 + Date.now() - props.receivedAt
+  function handleCreate(double: boolean, clickedAt: number) {
+    const serverTime = now * 1000 + clickedAt - props.receivedAt
     open(newCampaign(t, double, serverTime))
   }
   const [edit, setEdit] = useState<{
@@ -124,7 +127,7 @@ function EventManager(props: { data: AdminData; receivedAt: number }) {
     const snapshot = edit?.snapshot ?? settings
     const events = [...snapshot.events]
     events[index] = event
-    const next = { revision: snapshot.revision, events }
+    const next = { ...snapshot, events }
     if (title) setConfirm({ title, settings: next, event })
     else save.mutate(next)
   }
@@ -158,16 +161,87 @@ function EventManager(props: { data: AdminData; receivedAt: number }) {
       ) : (
         <>
           <div className='flex flex-wrap gap-2'>
-            <Button onClick={() => create(false)}>
+            <Button onClick={() => handleCreate(false, Date.now())}>
               <Plus />
               {t('New event')}
             </Button>
-            <Button variant='outline' onClick={() => create(true)}>
+            <Button
+              variant='outline'
+              onClick={() => handleCreate(true, Date.now())}
+            >
               <Gift />
               {t('Double 12 template')}
             </Button>
           </div>
-          {!settings.events.length && (
+          {holiday && (
+            <section className='overflow-hidden rounded-xl border'>
+              <div className='flex flex-wrap items-center justify-between gap-4 p-4'>
+                <div className='space-y-1 text-sm'>
+                  <div className='flex items-center gap-2'>
+                    <Gift className='size-5 text-red-600' />
+                    <strong>{t('New Year 2027')}</strong>
+                    <Badge variant='secondary'>
+                      {settings.new_year ? status(holiday) : t('Offline')}
+                    </Badge>
+                  </div>
+                  <p className='text-muted-foreground text-xs'>
+                    {t('January 1–3, 2027 · Beijing time')}
+                  </p>
+                  {settings.new_year && (
+                    <a
+                      href={`/events/${holiday.slug}`}
+                      target='_blank'
+                      rel='noopener noreferrer'
+                      className='inline-flex items-center gap-1 underline'
+                    >
+                      /events/{holiday.slug}
+                      <ExternalLink className='size-3' />
+                    </a>
+                  )}
+                </div>
+                <div className='flex flex-wrap gap-2'>
+                  <Button
+                    size='sm'
+                    variant='outline'
+                    aria-expanded={preview}
+                    onClick={() => setPreview(!preview)}
+                  >
+                    {preview ? t('Close') : t('Preview')}
+                  </Button>
+                  <Button
+                    size='sm'
+                    variant={settings.new_year ? 'outline' : 'default'}
+                    disabled={save.isPending}
+                    onClick={() =>
+                      setConfirm({
+                        event: { ...holiday, title: t('New Year 2027') },
+                        title: settings.new_year
+                          ? t('Take offline')
+                          : t('Publish event'),
+                        settings: { ...settings, new_year: !settings.new_year },
+                      })
+                    }
+                  >
+                    {settings.new_year ? t('Take offline') : t('Publish event')}
+                  </Button>
+                </div>
+              </div>
+              {preview && (
+                <NewYearView
+                  preview
+                  receivedAt={props.receivedAt}
+                  data={{
+                    event: holiday,
+                    revision: settings.revision,
+                    store_enabled: props.data.store_enabled,
+                    groups: [],
+                    now: holiday.starts_at,
+                  }}
+                />
+              )}
+            </section>
+          )}
+          {!holiday && !settings.events.length && (
             <EmptyState title={t('No event available')} icon={CalendarDays} />
           )}
           <div className='divide-y'>

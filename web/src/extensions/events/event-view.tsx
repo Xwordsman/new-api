@@ -29,6 +29,7 @@ import { formatNumber } from '@/lib/format'
 import { base, type EventData, type GroupOffer } from './api'
 import { eventTime, foreground } from './format'
 import { doubleImage } from './schema'
+import { useEventEnded } from './use-event-ended'
 
 import './events.css'
 
@@ -104,7 +105,12 @@ function OfferBand(props: { groups: GroupOffer[]; preview?: boolean }) {
   )
 }
 
-function Countdown(props: { until: number; now: number; receivedAt: number }) {
+export function Countdown(props: {
+  until: number
+  now: number
+  receivedAt: number
+  upcoming?: boolean
+}) {
   const { t } = useTranslation()
   const [clock, setClock] = useState(Date.now)
   useEffect(() => {
@@ -130,7 +136,7 @@ function Countdown(props: { until: number; now: number; receivedAt: number }) {
       className='inline-flex items-center gap-1.5 font-semibold tabular-nums'
     >
       <Clock3 className='size-4' />
-      {t('Time left')} {time}
+      {props.upcoming ? t('Starts in') : t('Time left')} {time}
     </span>
   )
 }
@@ -144,7 +150,6 @@ export function EventView(props: {
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const { event, now, revision, groups, store_enabled } = props.data
   const [amount, setAmount] = useState(event.recommended)
-  const [expired, setExpired] = useState(false)
   const recharge = useRef<HTMLElement>(null)
   const [failedImage, setFailedImage] = useState('')
   const image =
@@ -154,17 +159,7 @@ export function EventView(props: {
   const hasImage = image && image !== failedImage
   const ends = event.ends_at
   const receivedAt = props.receivedAt
-  useEffect(() => {
-    if (props.preview || ends <= now) return
-    const remaining = receivedAt + (ends - now) * 1000 - Date.now()
-    if (remaining > 2147483647) return
-    const timer = window.setTimeout(
-      () => setExpired(true),
-      Math.max(0, remaining)
-    )
-    return () => window.clearTimeout(timer)
-  }, [props.preview, ends, now, receivedAt])
-  const ended = !props.preview && (expired || ends <= now)
+  const ended = useEventEnded(ends, now, receivedAt, props.preview)
   const tiers = event.tiers.filter(
     (tier, i, all) =>
       tier.amount > 0 &&

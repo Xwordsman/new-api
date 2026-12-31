@@ -21,6 +21,7 @@ import (
 	"github.com/QuantumNous/new-api/extensions"
 	"github.com/QuantumNous/new-api/extensions/benchmark"
 	"github.com/QuantumNous/new-api/extensions/channelmonitor"
+	"github.com/QuantumNous/new-api/extensions/events"
 	"github.com/QuantumNous/new-api/extensions/leaderboard"
 	"github.com/QuantumNous/new-api/extensions/luckydraw"
 	"github.com/QuantumNous/new-api/extensions/referral"
@@ -205,6 +206,7 @@ func main() {
 	luckydraw.RegisterTasks()
 	registrationrisk.RegisterTasks()
 	referral.RegisterTasks()
+	events.RegisterTasks()
 	requestprotection.RegisterTasks()
 	sessionmoderation.RegisterTasks()
 	service.StartSystemTaskRunner()

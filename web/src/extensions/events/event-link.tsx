@@ -19,11 +19,13 @@ For commercial licensing, please contact support@quantumnous.com
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { Gift, Sparkles, Zap } from 'lucide-react'
+import { useTranslation } from 'react-i18next'
 
 import { getNavigation } from './api'
 import { foreground } from './format'
 
 export function EventLink(props: { compact?: boolean }) {
+  const { t } = useTranslation()
   const query = useQuery({
     queryKey: ['events', 'navigation'],
     queryFn: getNavigation,
@@ -39,12 +41,16 @@ export function EventLink(props: { compact?: boolean }) {
   const link = query.data?.link
   if (!link || query.isError) return null
   const Icon = { gift: Gift, sparkles: Sparkles, zap: Zap }[link.icon]
+  const label =
+    link.slug === 'new-year-2027' && link.nav_label === 'New Year'
+      ? t('New Year')
+      : link.nav_label
   return (
     <Link
       to='/events/$slug'
       params={{ slug: link.slug }}
-      aria-label={link.nav_label}
-      title={link.nav_label}
+      aria-label={label}
+      title={label}
       className='event-link inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md px-2 text-sm font-bold hover:opacity-90'
       style={{ backgroundColor: link.color, color: foreground(link.color) }}
     >
@@ -56,7 +62,7 @@ export function EventLink(props: { compact?: boolean }) {
             : 'max-w-20 truncate'
         }
       >
-        {link.nav_label}
+        {label}
       </span>
     </Link>
   )

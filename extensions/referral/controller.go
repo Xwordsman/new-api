@@ -49,6 +49,12 @@ func dashboard(c *gin.Context) {
 		respond(c, nil, err)
 		return
 	}
+	now := time.Now().Unix()
+	rules, _, err = rules.InvitationTerms(model.DB, now)
+	if err != nil {
+		respond(c, nil, err)
+		return
+	}
 	var account ledger.Account
 	if err = model.DB.First(&account, "user_id = ?", userID).Error; errors.Is(err, gorm.ErrRecordNotFound) {
 		account = ledger.Account{UserID: userID}
@@ -68,7 +74,6 @@ func dashboard(c *gin.Context) {
 		return
 	}
 	var pending struct{ Pending, Review, Claimable int }
-	now := time.Now().Unix()
 	err = model.DB.Model(&ledger.Reward{}).Joins("JOIN extension_referral_bindings b ON b.user_id = extension_referral_rewards.user_id").
 		Select("COALESCE(SUM(quota - reversed), 0) AS pending, COALESCE(SUM(CASE WHEN b.state <> 'active' THEN quota - reversed ELSE 0 END), 0) AS review, COALESCE(SUM(CASE WHEN b.state = 'active' AND available_at <= ? THEN quota - reversed ELSE 0 END), 0) AS claimable", now).
 		Where("extension_referral_rewards.inviter_id = ? AND extension_referral_rewards.state = ?", userID, "pending").Scan(&pending).Error
