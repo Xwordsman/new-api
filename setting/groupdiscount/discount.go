@@ -43,6 +43,23 @@ type DailyPeriod struct {
 	Ratio float64 `json:"ratio"`
 }
 
+// Only an explicit zero makes a period free. A missing or null price is invalid.
+func (period *DailyPeriod) UnmarshalJSON(data []byte) error {
+	var input struct {
+		Start string   `json:"start"`
+		End   string   `json:"end"`
+		Ratio *float64 `json:"ratio"`
+	}
+	if err := common.Unmarshal(data, &input); err != nil {
+		return err
+	}
+	if input.Ratio == nil {
+		return errors.New("missing public group discount daily multiplier")
+	}
+	*period = DailyPeriod{Start: input.Start, End: input.End, Ratio: *input.Ratio}
+	return nil
+}
+
 type Offer struct {
 	Active    bool      `json:"active"`
 	Factor    float64   `json:"factor"`
@@ -136,7 +153,7 @@ func Normalize(rule Rule) (Rule, error) {
 	}
 	invalidPrice := math.IsNaN(rule.Factor) || math.IsInf(rule.Factor, 0) || rule.Factor <= 0 || rule.Factor > 1
 	if rule.Ratio != nil {
-		invalidPrice = math.IsNaN(*rule.Ratio) || math.IsInf(*rule.Ratio, 0) || *rule.Ratio <= 0
+		invalidPrice = math.IsNaN(*rule.Ratio) || math.IsInf(*rule.Ratio, 0) || *rule.Ratio < 0
 		rule.Factor = 0
 	}
 	if (len(rule.DailyPeriods) == 0 && invalidPrice) || utf8.RuneCountInString(rule.Label) > 80 ||
@@ -155,7 +172,7 @@ func Normalize(rule Rule) (Rule, error) {
 		var occupied [1440]bool
 		for _, period := range rule.DailyPeriods {
 			start, end, err := dailyMinutes(period.Start, period.End)
-			if err != nil || math.IsNaN(period.Ratio) || math.IsInf(period.Ratio, 0) || period.Ratio <= 0 {
+			if err != nil || math.IsNaN(period.Ratio) || math.IsInf(period.Ratio, 0) || period.Ratio < 0 {
 				return rule, errors.New("invalid public group discount daily period")
 			}
 			if end < start {
@@ -369,6 +386,9 @@ func offersAt(state *configuration, now time.Time) map[string]Offer {
 }
 
 func publicFactor(base, ratio float64) float64 {
+	if ratio == 0 {
+		return 0
+	}
 	if base <= 0 {
 		return 1
 	}

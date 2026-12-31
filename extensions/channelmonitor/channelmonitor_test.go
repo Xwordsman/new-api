@@ -252,6 +252,40 @@ func TestChannelMonitorDatabaseMatrix(t *testing.T) {
 				assert.Equal(t, 0.2, helper.HandleGroupRatio(ctx, request).GroupRatio)
 				assert.Equal(t, 0.4, helper.HandleGroupRatio(ctx, &relaycommon.RelayInfo{UserId: 23, UserGroup: "other"}).GroupRatio)
 			})
+			t.Run("free public offers survive save and reload and apply only during their windows", func(t *testing.T) {
+				monitorTestSettings(t)
+				db := monitorTestDB(t, dialect, "")
+				require.NoError(t, grouppricing.Migrate(db))
+				initial, err := grouppricing.Read(db)
+				require.NoError(t, err)
+				update := grouppricing.Update{Snapshot: initial, Baseline: maps.Clone(initial.Options)}
+				require.NoError(t, common.UnmarshalJsonStr(`[
+					{"group":"public","promotion":{"enabled":true,"ratio":0}},
+					{"group":"idle","promotion":{"enabled":true,"timezone":"UTC","daily_periods":[
+						{"start":"22:00","end":"02:00","ratio":0},
+						{"start":"02:00","end":"03:00","ratio":0.1}]}},
+					{"group":"disabled","promotion":{"enabled":false,"ratio":0}}
+				]`, &update.Promotions.Groups))
+				_, err = grouppricing.Save(db, update)
+				require.NoError(t, err)
+				reloaded, err := grouppricing.Read(db)
+				require.NoError(t, err)
+				assert.Equal(t, update.Promotions.Groups, reloaded.Promotions.Groups)
+				raw, err := common.Marshal(reloaded.Promotions)
+				require.NoError(t, err)
+				var restarted groupdiscount.Runtime
+				require.NoError(t, restarted.Load(string(raw)))
+				start := time.Date(2026, 11, 17, 22, 0, 0, 0, time.UTC)
+				for _, runtime := range []*groupdiscount.Runtime{groupdiscount.Default, &restarted} {
+					prices := runtime.CaptureForUser(0, start)
+					assert.Zero(t, prices.Resolve("member", "public").GroupRatio)
+					assert.Equal(t, 0.8, prices.Resolve("member", "disabled").GroupRatio)
+					assert.Equal(t, 0.4, runtime.CaptureForUser(0, start.Add(-time.Second)).Resolve("member", "idle").GroupRatio)
+					assert.Zero(t, prices.Resolve("member", "idle").GroupRatio)
+					assert.Equal(t, 0.1, runtime.CaptureForUser(0, start.Add(4*time.Hour)).Resolve("member", "idle").GroupRatio)
+				}
+			})
+
 			t.Run("public pricing migrates once and renames preserve offers independently of monitoring", func(t *testing.T) {
 				for _, legacy := range []bool{false, true} {
 					t.Run(fmt.Sprint("legacy=", legacy), func(t *testing.T) {
@@ -1000,6 +1034,23 @@ func TestPublicDiscountPricingFreezesAllRetryGroups(t *testing.T) {
 	call, err := helper.ModelPriceHelperPerCall(c, info)
 	require.NoError(t, err)
 	assert.Equal(t, 1200, call.Quota)
+
+	require.NoError(t, groupdiscount.Default.Load(`{"revision":3,"groups":[{"group":"public","promotion":{"enabled":true,"ratio":0}}],"user_ratios":[{"user_id":23,"group":"public","ratio":0.09}]}`))
+	for _, name := range []string{"discount-token", "discount-call", "discount-expr"} {
+		request := &relaycommon.RelayInfo{UserId: 23, UserGroup: "member", UsingGroup: "public", OriginModelName: name}
+		price, err := helper.ModelPriceHelper(c, request, 1000, &types.TokenCountMeta{})
+		require.NoError(t, err)
+		assert.Zero(t, price.GroupRatioInfo.GroupRatio)
+		assert.Zero(t, price.QuotaToPreConsume)
+		if name == "discount-expr" {
+			ok, quota, _ := service.TryTieredSettle(request, billingexpr.TokenParams{P: 1000})
+			require.True(t, ok)
+			assert.Zero(t, quota)
+		}
+	}
+	call, err = helper.ModelPriceHelperPerCall(c, &relaycommon.RelayInfo{UserGroup: "other", UsingGroup: "public", OriginModelName: "discount-call"})
+	require.NoError(t, err)
+	assert.Zero(t, call.Quota)
 }
 
 func TestChannelMonitorMeasurementBounds(t *testing.T) {
@@ -1148,6 +1199,19 @@ func TestFinalPublicMultiplier(t *testing.T) {
 	assert.InDelta(t, 0.4, runtime.Capture(time.Unix(monitorEpoch, 0))["public"], 1e-12)
 	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"public":0.1}`))
 	assert.Equal(t, 1.0, runtime.Capture(time.Unix(monitorEpoch, 0))["public"], "a falling base price must never turn a discount into a surcharge")
+	for _, promotion := range []string{
+		`{"enabled":true}`,
+		`{"enabled":true,"ratio":null}`,
+		`{"enabled":true,"ratio":-1}`,
+		`{"enabled":true,"daily_periods":[{"start":"21:00","end":"22:00"}]}`,
+		`{"enabled":true,"daily_periods":[{"start":"21:00","end":"22:00","ratio":null}]}`,
+	} {
+		err := runtime.Load(`{"revision":2,"groups":[{"group":"public","promotion":` + promotion + `}]}`)
+		assert.Error(t, err, promotion)
+	}
+	require.NoError(t, runtime.Load(`{"revision":2,"groups":[{"group":"public","promotion":{"enabled":true,"ratio":0}}]}`))
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"public":0}`))
+	assert.Zero(t, runtime.CaptureForUser(0, time.Unix(monitorEpoch, 0)).Resolve("member", "public").GroupRatio)
 }
 
 func TestMultipleDailyPublicMultipliers(t *testing.T) {
@@ -1235,7 +1299,6 @@ func TestDailyPublicMultiplierValidation(t *testing.T) {
 		{{Start: "21:00", End: "21:00", Ratio: 0.01}},
 		{{Start: "25:00", End: "22:00", Ratio: 0.01}},
 		{{Start: "1:00", End: "22:00", Ratio: 0.01}},
-		{{Start: "21:00", End: "22:00", Ratio: 0}},
 		{{Start: "21:00", End: "22:00", Ratio: -1}},
 		{{Start: "21:00", End: "22:00", Ratio: math.NaN()}},
 		{{Start: "21:00", End: "22:00", Ratio: math.Inf(1)}},

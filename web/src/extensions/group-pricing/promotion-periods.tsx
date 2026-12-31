@@ -71,7 +71,7 @@ export function PromotionPeriods(props: {
                           {...field}
                           type={key === 'ratio' ? 'number' : 'time'}
                           step={key === 'ratio' ? 'any' : 60}
-                          min={key === 'ratio' ? '0.00000001' : undefined}
+                          min={key === 'ratio' ? '0' : undefined}
                           value={
                             typeof field.value === 'number' &&
                             Number.isNaN(field.value)

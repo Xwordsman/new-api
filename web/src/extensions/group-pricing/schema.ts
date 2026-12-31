@@ -18,9 +18,10 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { z } from 'zod'
 
-const discountedRatio = z
-  .number({ error: 'Enter a positive discounted multiplier.' })
-  .gt(0, 'Enter a positive discounted multiplier.')
+const publicRatioError = 'Must be greater than or equal to 0'
+const publicRatio = z
+  .number({ error: publicRatioError })
+  .min(0, publicRatioError)
 const dailyTime = z
   .string()
   .regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/, 'Use HH:mm for daily times.')
@@ -28,11 +29,9 @@ const dailyTime = z
 export const promotionSchema = z
   .object({
     enabled: z.boolean(),
-    ratio: discountedRatio.optional(),
+    ratio: publicRatio.optional(),
     daily_periods: z
-      .array(
-        z.object({ start: dailyTime, end: dailyTime, ratio: discountedRatio })
-      )
+      .array(z.object({ start: dailyTime, end: dailyTime, ratio: publicRatio }))
       .max(48, 'Use no more than 48 daily periods.')
       .optional(),
     label: z.string().trim().max(80, 'Invalid group pricing settings'),
@@ -63,7 +62,7 @@ export const promotionSchema = z
       context.addIssue({
         code: 'custom',
         path: ['ratio'],
-        message: 'Enter a positive discounted multiplier.',
+        message: publicRatioError,
       })
     }
     if (periods.length && (rule.daily_start || rule.daily_end)) {
@@ -132,7 +131,9 @@ export const promotionSchema = z
 export const userRatioSchema = z.object({
   user_id: z.number().int().positive(),
   group: z.string().min(1),
-  ratio: discountedRatio,
+  ratio: z
+    .number({ error: 'Enter a positive discounted multiplier.' })
+    .gt(0, 'Enter a positive discounted multiplier.'),
 })
 export type UserRatio = z.infer<typeof userRatioSchema>
 

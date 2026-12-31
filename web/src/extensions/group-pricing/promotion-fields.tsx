@@ -143,7 +143,7 @@ export function PromotionFields(props: {
                       <Input
                         {...field}
                         type='number'
-                        min='0.00000001'
+                        min='0'
                         step='any'
                         value={
                           field.value === undefined || Number.isNaN(field.value)
@@ -267,7 +267,7 @@ export function PromotionFields(props: {
             props.baseRatio !== undefined &&
             promotion.ratio !== undefined &&
             Number.isFinite(promotion.ratio) &&
-            promotion.ratio > 0 && (
+            promotion.ratio >= 0 && (
               <p className='rounded-lg border border-sky-500/20 bg-sky-500/5 p-3 text-sm text-sky-700 dark:text-sky-300'>
                 {t('Multiplier during offer')}:{' '}
                 <span className='font-mono tabular-nums'>

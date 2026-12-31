@@ -24,6 +24,7 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { z } from 'zod'
 
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
@@ -40,6 +41,7 @@ import {
   defaultSmartAuto,
   parseSmartAuto,
 } from '@/features/system-settings/models/smart-auto-settings-model'
+import { formatTimestamp } from '@/lib/format'
 import { orderGroupNames } from '@/lib/group-order'
 
 import {
@@ -103,6 +105,40 @@ function promotionValues(snapshot: PricingSnapshot): PromotionForm {
       }
     }),
   }
+}
+
+type FreeOffer = {
+  group: string
+  hours: string
+  timezone: string
+  startsAt: number
+  endsAt: number
+}
+
+function freeOffers(snapshot: PricingSnapshot) {
+  const configured = JSON.parse(snapshot.options.GroupRatio) as Record<
+    string,
+    number
+  >
+  const offers = new Map<string, FreeOffer>()
+  for (const { group, promotion } of snapshot.promotions.groups) {
+    if (!promotion?.enabled || !Object.hasOwn(configured, group)) continue
+    const periods = promotion.daily_periods ?? []
+    const hours = periods
+      .filter((period) => period.ratio === 0)
+      .map((period) => `${period.start}–${period.end}`)
+      .sort()
+      .join(', ')
+    if (periods.length ? !hours : promotion.ratio !== 0) continue
+    offers.set(group, {
+      group,
+      hours,
+      timezone: hours ? promotion.timezone || 'Asia/Shanghai' : '',
+      startsAt: promotion.starts_at,
+      endsAt: promotion.ends_at,
+    })
+  }
+  return offers
 }
 
 // A rename is explicit only in the visual editor. Raw JSON delete/add operations
@@ -201,6 +237,10 @@ function PricingEditor(props: {
   const [userNames, setUserNames] = useState(props.initial.user_names)
   const [renames, setRenames] = useState<Record<string, string>>({})
   const [action, setAction] = useState<GroupAction>()
+  const [freeConfirmation, setFreeConfirmation] = useState<{
+    update: PricingUpdate
+    offers: FreeOffer[]
+  }>()
   const [cleanup, setCleanup] = useState<PricingUpdate['display_cleanup']>()
   const counts = useQuery({
     queryKey: ['group-pricing', 'key-counts'],
@@ -670,7 +710,7 @@ function PricingEditor(props: {
             },
           }}
           onSave={async (values) => {
-            if (action) return
+            if (action || freeConfirmation || save.isPending) return
             await offers.handleSubmit(
               async (promotions) => {
                 const options: Record<string, string> = { ...baseline.options }
@@ -685,26 +725,42 @@ function PricingEditor(props: {
                   string,
                   number
                 >
-                await save
-                  .mutateAsync({
-                    options,
-                    baseline: baseline.options,
-                    renames,
-                    display_cleanup: cleanup,
-                    promotions: {
-                      ...promotions,
-                      service_tiers: promotions.service_tiers?.filter((rule) =>
-                        Object.hasOwn(configured, rule.group)
-                      ),
-                      user_ratios: promotions.user_ratios?.filter((rule) =>
-                        Object.hasOwn(configured, rule.group)
-                      ),
-                      groups: promotions.groups.filter(
-                        (group) => group.promotion
-                      ),
-                    },
-                  })
-                  .catch(() => {})
+                const update: PricingUpdate = {
+                  options,
+                  baseline: baseline.options,
+                  renames,
+                  display_cleanup: cleanup,
+                  promotions: {
+                    ...promotions,
+                    service_tiers: promotions.service_tiers?.filter((rule) =>
+                      Object.hasOwn(configured, rule.group)
+                    ),
+                    user_ratios: promotions.user_ratios?.filter((rule) =>
+                      Object.hasOwn(configured, rule.group)
+                    ),
+                    groups: promotions.groups.filter(
+                      (group) => group.promotion
+                    ),
+                  },
+                }
+                const previous = freeOffers(baseline)
+                const changed = [...freeOffers(update).values()].filter(
+                  (offer) => {
+                    const original = previous.get(offer.group)
+                    return (
+                      !original ||
+                      original.hours !== offer.hours ||
+                      original.timezone !== offer.timezone ||
+                      original.startsAt !== offer.startsAt ||
+                      original.endsAt !== offer.endsAt
+                    )
+                  }
+                )
+                if (changed.length) {
+                  setFreeConfirmation({ update, offers: changed })
+                  return
+                }
+                await save.mutateAsync(update).catch(() => {})
               },
               (errors) => {
                 const invalid = offers
@@ -717,6 +773,54 @@ function PricingEditor(props: {
             )()
           }}
         />
+        {freeConfirmation && (
+          <ConfirmDialog
+            open
+            onOpenChange={(open) => {
+              if (!open) setFreeConfirmation(undefined)
+            }}
+            title={t('Confirm free group pricing')}
+            desc={t(
+              'With a multiplier of 0, requests to the groups below are free during the listed offer periods.'
+            )}
+            confirmText={t('Confirm and save')}
+            handleConfirm={() => {
+              setFreeConfirmation(undefined)
+              save.mutate(freeConfirmation.update)
+            }}
+          >
+            <ul className='max-h-60 space-y-2 overflow-y-auto text-sm'>
+              {freeConfirmation.offers.map((offer) => (
+                <li
+                  key={offer.group}
+                  className='flex flex-wrap justify-between gap-2'
+                >
+                  <span className='font-medium break-all'>{offer.group}</span>
+                  <div className='text-muted-foreground flex flex-col text-end tabular-nums'>
+                    <span>
+                      {offer.hours
+                        ? `${offer.hours} · ${offer.timezone}`
+                        : t('All day')}
+                    </span>
+                    {offer.startsAt > 0 && (
+                      <span>
+                        {t('Offer starts')} {formatTimestamp(offer.startsAt)}
+                      </span>
+                    )}
+                    {offer.endsAt > 0 && (
+                      <span>
+                        {t('Offer ends')} {formatTimestamp(offer.endsAt)}
+                      </span>
+                    )}
+                    {!offer.startsAt && !offer.endsAt && (
+                      <span>{t('No time limit')}</span>
+                    )}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </ConfirmDialog>
+        )}
         {action && (
           <GroupActionDialog
             action={action}

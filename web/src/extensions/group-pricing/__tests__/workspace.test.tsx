@@ -542,7 +542,7 @@ it('reveals and focuses a filtered invalid offer when saving from the JSON edito
   fireEvent.change(
     screen.getByRole('spinbutton', { name: 'Discounted multiplier' }),
     {
-      target: { value: '0' },
+      target: { value: '-1' },
     }
   )
   await user.click(
@@ -866,7 +866,8 @@ it('disables offer editing during save and collapses an empty panel after succes
 it.each([
   { patch: { enabled: false }, status: 'Offer disabled' },
   { patch: {}, status: 'Offer active' },
-  { patch: { ratio: 0 }, status: 'Invalid offer' },
+  { patch: { ratio: 0 }, status: 'Offer active' },
+  { patch: { ratio: -1 }, status: 'Invalid offer' },
   {
     patch: { starts_at: Date.parse('2026-11-15T00:00:01Z') / 1000 },
     status: 'Offer scheduled',
@@ -921,6 +922,117 @@ it('preserves discounted multiplier precision and previews the lower base when p
   expect(screen.getByText('×0.12345678')).toBeVisible()
   view.rerender(<PromotionToggle {...props} baseRatio={0.1} />)
   expect(screen.getByText('×0.1')).toBeVisible()
+})
+
+it('confirms a new free offer once, preserves the draft on cancel and reloads zero after saving', async () => {
+  const user = userEvent.setup()
+  const offer = { ...rule, ends_at: Date.parse('2030-05-08T12:00:00Z') / 1000 }
+  const { client, put } = renderPricing({
+    ...settings,
+    promotions: {
+      revision: 1,
+      groups: [{ group: 'public', promotion: offer }],
+    },
+  })
+  const toggle = await screen.findByRole('button', {
+    name: 'Public discount for public',
+  })
+  await user.click(toggle)
+  const input = screen.getByRole('spinbutton', {
+    name: 'Discounted multiplier',
+  })
+  fireEvent.change(input, { target: { value: '0' } })
+  expect(input).toBeValid()
+  expect(screen.getByText('×0.3 → ×0')).toBeVisible()
+  await user.click(toggle)
+  const save = screen.getByRole('button', { name: 'Save group settings' })
+  await user.click(save)
+  const dialog = within(await screen.findByRole('alertdialog'))
+  expect(dialog.getByText(/free during/i)).toBeVisible()
+  expect(dialog.getByText('public')).toBeVisible()
+  expect(dialog.getByText('All day')).toBeVisible()
+  expect(dialog.getByText(/Offer ends.*2030-05/)).toBeVisible()
+  expect(dialog.queryByText('vip')).toBeNull()
+  await user.click(dialog.getByRole('button', { name: 'Cancel' }))
+  expect(put).not.toHaveBeenCalled()
+  await user.click(save)
+  await user.click(
+    await screen.findByRole('button', { name: 'Confirm and save' })
+  )
+  await waitFor(() => expect(put).toHaveBeenCalledOnce())
+  expect((put.mock.calls[0][1] as PricingUpdate).promotions.groups).toEqual([
+    { group: 'public', promotion: { ...offer, ratio: 0 } },
+  ])
+  await user.click(
+    screen.getByRole('button', { name: 'Public discount for public' })
+  )
+  expect(
+    screen.getByRole('spinbutton', { name: 'Discounted multiplier' })
+  ).toHaveValue(0)
+  await user.type(screen.getByRole('textbox', { name: 'Offer label' }), 'Sale')
+  await user.click(screen.getByRole('button', { name: 'Save group settings' }))
+  await waitFor(() => expect(put).toHaveBeenCalledTimes(2))
+  client.clear()
+})
+
+it('confirms only the free period when saving a mix of free and paid daily multipliers', async () => {
+  const user = userEvent.setup()
+  const { client, put } = renderPricing({
+    ...settings,
+    promotions: {
+      revision: 1,
+      groups: [
+        { group: 'vip', promotion: { ...rule, enabled: false, ratio: 0 } },
+      ],
+    },
+  })
+  await user.click(
+    await screen.findByRole('button', { name: 'Public discount for public' })
+  )
+  await user.click(
+    screen.getByRole('switch', { name: 'Enable public discount' })
+  )
+  await user.selectOptions(
+    screen.getByRole('combobox', { name: 'Offer schedule' }),
+    'daily'
+  )
+  await user.click(screen.getByRole('button', { name: 'Add daily period' }))
+  const second = within(screen.getByRole('group', { name: 'Daily period 2' }))
+  fireEvent.change(second.getByLabelText('Daily start time'), {
+    target: { value: '22:00' },
+  })
+  fireEvent.change(second.getByLabelText('Daily end time'), {
+    target: { value: '02:00' },
+  })
+  const input = second.getByRole('spinbutton', {
+    name: 'Discounted multiplier',
+  })
+  fireEvent.change(input, { target: { value: '0' } })
+  expect(input).toBeValid()
+  await user.click(screen.getByRole('button', { name: 'Save group settings' }))
+  const dialog = within(await screen.findByRole('alertdialog'))
+  expect(dialog.getByText('public')).toBeVisible()
+  expect(dialog.getByText(/22:00–02:00/)).toBeVisible()
+  expect(dialog.getByText('No time limit')).toBeVisible()
+  expect(dialog.queryByText(/21:00–22:00/)).toBeNull()
+  expect(dialog.queryByText('vip')).toBeNull()
+  expect(put).not.toHaveBeenCalled()
+  await user.click(dialog.getByRole('button', { name: 'Confirm and save' }))
+  await waitFor(() => expect(put).toHaveBeenCalledOnce())
+  expect(
+    (put.mock.calls[0][1] as PricingUpdate).promotions.groups
+  ).toContainEqual({
+    group: 'public',
+    promotion: {
+      ...rule,
+      ratio: undefined,
+      daily_periods: [
+        { start: '21:00', end: '22:00', ratio: 0.24 },
+        { start: '22:00', end: '02:00', ratio: 0 },
+      ],
+    },
+  })
+  client.clear()
 })
 
 it('saves distinct daily multipliers together with base pricing while the offer is collapsed', async () => {
@@ -1270,17 +1382,17 @@ it('expands invalid offers with accessible feedback and retains drafts after a r
   let input = screen.getByRole('spinbutton', {
     name: 'Discounted multiplier',
   })
-  fireEvent.change(input, { target: { value: '0' } })
+  fireEvent.change(input, { target: { value: '' } })
   await user.click(toggle)
   await user.click(screen.getByRole('button', { name: 'Save group settings' }))
   expect(
-    await screen.findByText('Enter a positive discounted multiplier.')
+    await screen.findByText('Must be greater than or equal to 0')
   ).toBeVisible()
   expect(toggle).toHaveAttribute('aria-expanded', 'true')
   input = screen.getByRole('spinbutton', { name: 'Discounted multiplier' })
   expect(input).toHaveAttribute('aria-invalid', 'true')
   expect(input).toHaveAccessibleDescription(
-    /Enter a positive discounted multiplier/
+    /Must be greater than or equal to 0/
   )
   expect(put).not.toHaveBeenCalled()
   fireEvent.change(input, { target: { value: '0.12' } })
@@ -1376,7 +1488,7 @@ it('blocks editing while loading and offers retry after a settings load failure'
 })
 
 it.each([
-  { patch: { ratio: 0 }, message: 'Enter a positive discounted multiplier.' },
+  { patch: { ratio: -1 }, message: 'Must be greater than or equal to 0' },
   {
     patch: { starts_at: 200, ends_at: 100 },
     message: 'Offer end must be after its start.',
@@ -1396,11 +1508,11 @@ it.each([
   },
   {
     patch: { ratio: undefined },
-    message: 'Enter a positive discounted multiplier.',
+    message: 'Must be greater than or equal to 0',
   },
   {
-    patch: { daily_periods: [{ start: '21:00', end: '22:00', ratio: 0 }] },
-    message: 'Enter a positive discounted multiplier.',
+    patch: { daily_periods: [{ start: '21:00', end: '22:00', ratio: -1 }] },
+    message: 'Must be greater than or equal to 0',
   },
   {
     patch: { daily_periods: [{ start: '21:00', end: '21:00', ratio: 0.01 }] },
