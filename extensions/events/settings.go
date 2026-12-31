@@ -170,10 +170,10 @@ func saveSettings(db *gorm.DB, s Settings) (Settings, error) {
 	return s, err
 }
 
-// Direct links keep a recap after expiry. The main page follows the most
-// recently started live event, with the first entry winning a tie.
+// Direct links keep a recap after expiry. The published New Year countdown
+// takes priority in navigation and on the main event page until the event ends.
 func (s Settings) published(slug string, now int64) *Event {
-	if s.NewYear && (slug == newyear.Slug || slug == "" && now >= newyear.Start && now < newyear.End) {
+	if s.NewYear && (slug == newyear.Slug || slug == "" && now < newyear.End) {
 		return newYearEvent()
 	}
 	var current *Event

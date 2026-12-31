@@ -188,13 +188,16 @@ func testNewYear(t *testing.T, tx *gorm.DB) {
 	credit, err := newyear.SaleCredit(tx, newyear.Start, "CNY", "10", 10*unit)
 	require.NoError(t, err)
 	assert.Equal(t, 10*unit, credit)
+	assert.Nil(t, s.published("", newyear.Start-1))
 	s, err = saveSettings(tx, Settings{Revision: s.Revision, NewYear: true, Events: []Event{}})
 	require.NoError(t, err)
-	assert.Nil(t, s.published("", newyear.Start-1))
+	assert.Equal(t, newYearEvent(), s.published("", newyear.Start-1))
 	assert.NotNil(t, s.published(newyear.Slug, newyear.Start-1))
 	assert.Empty(t, storeURL(tx, newYearEvent(), newyear.Start-1))
 	assert.NotNil(t, s.published("", newyear.Start))
+	assert.NotNil(t, s.published("", newyear.End-1))
 	assert.Nil(t, s.published("", newyear.End))
+	assert.NotNil(t, s.published(newyear.Slug, newyear.End))
 	for _, tc := range []struct {
 		at             int64
 		currency       string
