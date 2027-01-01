@@ -28,6 +28,9 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 		return nil, types.NewOpenAIError(err, types.ErrorCodeReadResponseBodyFailed, http.StatusInternalServerError)
 	}
 	service.ObserveRelaySafety(c, info, string(responseBody))
+	if refusal := service.UpstreamSafetyError(c, info, string(responseBody)); refusal != nil {
+		return nil, refusal
+	}
 	err = common.Unmarshal(responseBody, &responsesResponse)
 	if err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
@@ -77,6 +80,9 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	defer service.CloseResponseBodyGracefully(resp)
 
 	accumulator := service.NewResponsesUsageAccumulator(info)
+	var refusal *types.NewAPIError
+	var reported *dto.Usage
+	var deliveredTool bool
 	var firstOutput helper.StreamScannerOption
 	if info.IsBenchmarkProbe {
 		// Match Chat's first-token measurement, skipping response.created and other metadata.
@@ -96,8 +102,25 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			data = string(rewriteSGLangResponsesCreatedAt(info, []byte(data), "response.created_at", streamResponse.Response.CreatedAt))
 		}
 		accumulator.Observe(&streamResponse, common.StringToByteSlice(data))
+		if streamResponse.Type == dto.ResponsesOutputTypeItemDone && streamResponse.Item != nil {
+			switch streamResponse.Item.Type {
+			case dto.BuildInCallWebSearchCall, dto.BuildInCallFileSearchCall, dto.BuildInCallFunctionCall:
+				deliveredTool = true
+			}
+		}
+		refusal = service.UpstreamSafetyError(c, info, data)
+		if refusal != nil {
+			reported = refusalUsage(data)
+			if streamResponse.Type == "" {
+				streamResponse.Type = "error"
+			}
+		}
 		if err := helper.ResponseChunkData(c, streamResponse, data); err != nil {
 			sr.Stop(err)
+			return
+		}
+		if refusal != nil {
+			sr.Stop(refusal)
 			return
 		}
 		if (streamResponse.Type == "response.completed" || streamResponse.Type == "response.done") &&
@@ -108,7 +131,26 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 
 	common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, info.StreamStatus)
 	info.StreamStatus.RequireTerminal()
-	return accumulator.Finish(), nil
+	usage := accumulator.Finish()
+	if refusal != nil {
+		if reported != nil {
+			usage = dto.MergeUsageNonZero(usage, reported)
+			usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
+		}
+		// Finish commits only completed tools, including terminal-only images.
+		if info.ResponsesUsageInfo != nil {
+			for _, tool := range info.ResponsesUsageInfo.BuiltInTools {
+				if tool != nil && tool.CallCount > 0 {
+					deliveredTool = true
+					break
+				}
+			}
+		}
+		if !service.ValidUsage(usage) && !deliveredTool {
+			return nil, refusal
+		}
+	}
+	return usage, nil
 }
 
 func rewriteSGLangResponsesCreatedAt(info *relaycommon.RelayInfo, payload []byte, path string, createdAt dto.IntValue) []byte {

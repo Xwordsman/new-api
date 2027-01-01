@@ -122,8 +122,19 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	var secondLastStreamData string // 保留倒数第二个stream data；部分兼容网关把完整usage放在倒数第二个事件
 	seenStreamToolCalls := make(map[string]struct{})
 	var streamFunctionCallNames []string
+	var refusal *types.NewAPIError
+	var reported *dto.Usage
+	var reportedFrame string
+	var hasOutput bool
 
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
+		if refusal = service.UpstreamSafetyError(c, info, data); refusal != nil {
+			if current := refusalUsage(data); current != nil {
+				reported, reportedFrame = current, data
+			}
+			sr.Stop(refusal)
+			return
+		}
 		if lastStreamData != "" {
 			if err := HandleStreamFormat(c, info, lastStreamData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent); err != nil {
 				common.SysLog(common.LogText("error handling stream format: %s", err.Error()))
@@ -136,7 +147,10 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 			}
 
 			lastStreamData = data
-			observeStreamChoices(info, data, seenStreamToolCalls, &streamFunctionCallNames)
+			hasOutput = hasOutput || hasOpenAIStreamOutput(data)
+			if current := observeStreamChoices(info, data, seenStreamToolCalls, &streamFunctionCallNames); service.ValidUsage(current) {
+				reported, reportedFrame = current, data
+			}
 			if err := processTokenData(info, data, &responseTextBuilder, &toolCount); err != nil {
 				logger.LogError(c, common.LogText("error processing stream token data: %s", err.Error()))
 				sr.Error(err)
@@ -146,38 +160,47 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 
 	info.StreamStatus.RequireTerminal()
 
-	// 处理最后的响应
-	shouldSendLastResp := true
-	if err := handleLastResponse(lastStreamData, &responseId, &createAt, &systemFingerprint, &model, &usage,
-		&containStreamUsage, info, &shouldSendLastResp); err != nil {
-		logger.LogError(c, common.LogText("error handling last response: %s, lastStreamData: [%s]", err.Error(), lastStreamData))
-	}
-
-	// 部分兼容网关把完整的累计usage附在倒数第二个事件上，随后发送一个空的最后事件。
-	// 仅当最后一个事件没有有效usage时，回退到倒数第二个事件的完整快照。
 	usageFrame := lastStreamData
-	if !containStreamUsage && secondLastStreamData != "" {
-		var streamResp struct {
-			Usage *dto.Usage `json:"usage"`
+	if refusal != nil {
+		// Never estimate prompt tokens for a refusal with no output or usage.
+		if !hasOutput && reported == nil {
+			return nil, refusal
 		}
-		err := common.Unmarshal([]byte(secondLastStreamData), &streamResp)
-		if err == nil && streamResp.Usage != nil &&
-			streamResp.Usage.PromptTokens > 0 &&
-			(streamResp.Usage.CompletionTokens > 0 || streamResp.Usage.TotalTokens > 0) {
-			usage = dto.MergeUsageNonZero(usage, streamResp.Usage)
-			containStreamUsage = true
-			usageFrame = secondLastStreamData
+		if hasOpenAIStreamOutput(lastStreamData) {
+			_ = HandleStreamFormat(c, info, lastStreamData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent)
+		}
+		usage, containStreamUsage, usageFrame = reported, reported != nil, reportedFrame
+	} else {
+		// 处理最后的响应
+		shouldSendLastResp := true
+		if err := handleLastResponse(lastStreamData, &responseId, &createAt, &systemFingerprint, &model, &usage,
+			&containStreamUsage, info, &shouldSendLastResp); err != nil {
+			logger.LogError(c, common.LogText("error handling last response: %s, lastStreamData: [%s]", err.Error(), lastStreamData))
+		}
 
-			if common.DebugEnabled {
-				logger.LogDebug(c, "usage extracted from second last SSE: PromptTokens=%d, CompletionTokens=%d, TotalTokens=%d, InputTokens=%d, OutputTokens=%d",
-					usage.PromptTokens, usage.CompletionTokens, usage.TotalTokens,
-					usage.InputTokens, usage.OutputTokens)
+		// 部分兼容网关把完整的累计usage附在倒数第二个事件上，随后发送一个空的最后事件。
+		// 仅当最后一个事件没有有效usage时，回退到倒数第二个事件的完整快照。
+		if !containStreamUsage && secondLastStreamData != "" {
+			var streamResp struct {
+				Usage *dto.Usage `json:"usage"`
+			}
+			err := common.Unmarshal([]byte(secondLastStreamData), &streamResp)
+			if err == nil && streamResp.Usage != nil &&
+				streamResp.Usage.PromptTokens > 0 &&
+				(streamResp.Usage.CompletionTokens > 0 || streamResp.Usage.TotalTokens > 0) {
+				usage = dto.MergeUsageNonZero(usage, streamResp.Usage)
+				containStreamUsage = true
+				usageFrame = secondLastStreamData
+
+				if common.DebugEnabled {
+					logger.LogDebug(c, "usage extracted from second last SSE: PromptTokens=%d, CompletionTokens=%d, TotalTokens=%d, InputTokens=%d, OutputTokens=%d",
+						usage.PromptTokens, usage.CompletionTokens, usage.TotalTokens,
+						usage.InputTokens, usage.OutputTokens)
+				}
 			}
 		}
-	}
 
-	if info.RelayFormat == types.RelayFormatOpenAI {
-		if shouldSendLastResp {
+		if info.RelayFormat == types.RelayFormatOpenAI && shouldSendLastResp {
 			_ = sendStreamData(c, info, lastStreamData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent)
 		}
 	}
@@ -193,6 +216,10 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		info.CountBillableToolCall(dto.BuildInCallFunctionCall, name)
 	}
 
+	if refusal != nil {
+		helper.StreamErrorData(c, info.RelayFormat, refusal)
+		return usage, nil
+	}
 	HandleFinalResponse(c, info, lastStreamData, responseId, createAt, model, systemFingerprint, usage, containStreamUsage)
 
 	return usage, nil
@@ -200,10 +227,10 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 
 // observeStreamChoices collects billable function call names and records the
 // finish reason facts used by health sampling from one parsed chunk.
-func observeStreamChoices(info *relaycommon.RelayInfo, data string, seen map[string]struct{}, names *[]string) {
+func observeStreamChoices(info *relaycommon.RelayInfo, data string, seen map[string]struct{}, names *[]string) *dto.Usage {
 	var streamResponse dto.ChatCompletionsStreamResponse
 	if err := common.UnmarshalJsonStr(data, &streamResponse); err != nil {
-		return
+		return nil
 	}
 	info.ObserveResponseServiceTier(common.StringToByteSlice(data), "service_tier")
 	for _, choice := range streamResponse.Choices {
@@ -249,6 +276,37 @@ func observeStreamChoices(info *relaycommon.RelayInfo, data string, seen map[str
 			*names = append(*names, name)
 		}
 	}
+	return streamResponse.Usage
+}
+
+// Some compatible providers attach usage to the refusal itself.
+func refusalUsage(data string) *dto.Usage {
+	var envelope struct {
+		Usage    *dto.Usage `json:"usage"`
+		Response struct {
+			Usage *dto.Usage `json:"usage"`
+		} `json:"response"`
+	}
+	if common.UnmarshalJsonStr(data, &envelope) != nil {
+		return nil
+	}
+	for _, source := range []*dto.Usage{envelope.Usage, envelope.Response.Usage} {
+		if source == nil {
+			continue
+		}
+		if service.ValidUsage(source) {
+			if source.TotalTokens == 0 {
+				source.TotalTokens = source.PromptTokens + source.CompletionTokens
+			}
+			return source
+		}
+		usage := &dto.Usage{}
+		service.ApplyResponsesUsage(usage, source)
+		if service.ValidUsage(usage) {
+			return usage
+		}
+	}
+	return nil
 }
 
 func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
@@ -277,6 +335,9 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 		}
 	}
 
+	if refusal := service.UpstreamSafetyError(c, info, string(responseBody)); refusal != nil {
+		return nil, refusal
+	}
 	err = common.Unmarshal(responseBody, &simpleResponse)
 	if err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)

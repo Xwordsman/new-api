@@ -34,6 +34,7 @@ import { formatTimestamp } from '@/lib/format'
 
 import { read, type Day, type Overview, type Settings } from './api'
 import { Value } from './labels'
+import type { RecordFilters } from './record-filters'
 import { Records } from './records'
 import { SettingsForm } from './settings-form'
 import { useLabels } from './use-labels'
@@ -69,6 +70,11 @@ export function SessionModerationSettingsPage() {
   )
 }
 
+type OpenRecords = (
+  view: 'upstream' | 'records',
+  filters: RecordFilters
+) => void
+
 export function ModerationPanel({
   settings: data,
   canRelease,
@@ -79,8 +85,21 @@ export function ModerationPanel({
   accessKey: string
 }) {
   const { t } = useTranslation()
+  const [tab, setTab] = useState('overview')
+  const [filters, setFilters] = useState<RecordFilters>()
+  const openRecords: OpenRecords = (view, selection) => {
+    setTab(view)
+    setFilters(selection)
+  }
   return (
-    <Tabs defaultValue='overview' className='h-full min-h-0 gap-3'>
+    <Tabs
+      value={tab}
+      onValueChange={(value) => {
+        setTab(String(value))
+        setFilters(undefined)
+      }}
+      className='h-full min-h-0 gap-3'
+    >
       <div className='flex shrink-0 items-center justify-between gap-3'>
         <TabsList className='max-w-full min-w-0 justify-start overflow-x-auto'>
           <TabsTrigger value='overview'>{t('Overview')}</TabsTrigger>
@@ -97,13 +116,15 @@ export function ModerationPanel({
         )}
       </div>
       <TabsContent value='overview' className='min-h-0 overflow-auto'>
-        <Dashboard accessKey={accessKey} settings={data} />
+        <Dashboard accessKey={accessKey} settings={data} onOpen={openRecords} />
       </TabsContent>
       {(['records', 'upstream', 'sessions', 'users'] as const).map((view) => (
         <TabsContent key={view} value={view} className='min-h-0 min-w-0'>
           <Records
             key={accessKey}
             view={view}
+            initialFilters={tab === view ? filters : undefined}
+            onTimeline={(id) => openRecords('records', { user: String(id) })}
             settings={data}
             accessKey={accessKey}
             canRelease={canRelease}
@@ -123,9 +144,11 @@ export function ModerationPanel({
   )
 }
 function Dashboard({
+  onOpen,
   accessKey,
   settings,
 }: {
+  onOpen: OpenRecords
   accessKey: string
   settings?: Settings
 }) {
@@ -176,6 +199,47 @@ function Dashboard({
         { label: t('Sent to AI'), value: total('submitted') },
       ]
     : []
+  const period = {
+    from: days.at(-1)?.day,
+    until: days.length ? days[0].day + 86400 : undefined,
+  }
+  const metrics: {
+    label: string
+    value?: number | string
+    open?: () => void
+  }[] = [
+    ...traffic,
+    { label: t('Recorded review attempts'), value: total('attempts') },
+    { label: t('Checked'), value: total('reviews') },
+    { label: t('Partial reviews'), value: total('partial') },
+    { label: t('Errors'), value: total('errors') },
+    { label: t('Allowed'), value: total('allowed') },
+    { label: t('Intent is uncertain'), value: total('uncertain') },
+    { label: t('Flagged by AI'), value: total('violations') },
+    { label: t('Blocked requests'), value: total('blocked') },
+
+    {
+      label: t('Upstream refusal'),
+      value: total('refusals'),
+      open: () => onOpen('upstream', period),
+    },
+    {
+      label: t('Refusals with an AI verdict'),
+      value: total('reviewed_refusals'),
+      open: () => onOpen('upstream', { ...period, ai_review: 'reviewed' }),
+    },
+    {
+      label: t('Refusals without an AI verdict'),
+      value: total('refusals') - total('reviewed_refusals'),
+      open: () => onOpen('upstream', { ...period, ai_review: 'missing' }),
+    },
+    {
+      label: t('Blocked retries'),
+      value: total('blocked_retries'),
+      open: () =>
+        onOpen('records', { ...period, scope: 'replay', action: 'denied' }),
+    },
+  ]
   const noAllowedExcerpts =
     settings && (!settings.store_excerpts || !settings.allow_sample_percent)
   return (
@@ -248,22 +312,24 @@ function Dashboard({
         )}
       </p>
       <dl className='grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-4'>
-        {[
-          ...traffic,
-          { label: t('Recorded review attempts'), value: total('attempts') },
-          { label: t('Checked'), value: total('reviews') },
-          { label: t('Partial reviews'), value: total('partial') },
-          { label: t('Errors'), value: total('errors') },
-          { label: t('Allowed'), value: total('allowed') },
-          { label: t('Intent is uncertain'), value: total('uncertain') },
-          { label: t('Flagged by AI'), value: total('violations') },
-          { label: t('Blocked requests'), value: total('blocked') },
-        ].map(({ label, value }) => (
+        {metrics.map(({ label, value, open }) => (
           <div
             key={label}
             className='console-surface bg-card space-y-2 rounded-xl border p-4'
           >
-            <dt className='text-muted-foreground text-sm'>{label}</dt>
+            <dt className='text-muted-foreground text-sm'>
+              {open ? (
+                <Button
+                  variant='link'
+                  className='h-auto p-0 text-start whitespace-normal'
+                  onClick={open}
+                >
+                  {label}
+                </Button>
+              ) : (
+                label
+              )}
+            </dt>
             <dd>
               <StatCardValue
                 value={

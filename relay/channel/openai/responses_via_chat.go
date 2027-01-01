@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
@@ -27,6 +28,9 @@ func OaiChatToResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		return nil, types.NewOpenAIError(err, types.ErrorCodeReadResponseBodyFailed, http.StatusInternalServerError)
 	}
 
+	if refusal := service.UpstreamSafetyError(c, info, string(body)); refusal != nil {
+		return nil, refusal
+	}
 	var chatResp dto.OpenAITextResponse
 	if err := common.Unmarshal(body, &chatResp); err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
@@ -103,8 +107,7 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		}
 		return true
 	}
-	failResponsesStream := func(err error) bool {
-		failureResults, handled := service.FailResponsesStream(c, state, err)
+	sendFailure := func(failureResults []relayconvert.ResponseResult, handled bool) bool {
 		if !handled {
 			return false
 		}
@@ -121,12 +124,28 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		return true
 	}
 
+	failResponsesStream := func(err error) bool {
+		return sendFailure(service.FailResponsesStream(c, state, err))
+	}
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 		if streamErr != nil {
 			stopStream(sr, streamErr)
 			return
 		}
 
+		if refusal := service.UpstreamSafetyError(c, info, data); refusal != nil {
+			if usage := refusalUsage(data); usage != nil {
+				state.SetUsage(usage)
+			}
+			if sendFailure(state.FailResponsesStream(string(refusal.GetErrorCode()), refusal.Error(), "")) {
+				common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, info.StreamStatus)
+				upstreamFailure = refusal
+			} else {
+				streamErr = refusal
+			}
+			sr.Stop(refusal)
+			return
+		}
 		var errorResp dto.OpenAITextResponse
 		if err := common.UnmarshalJsonStr(data, &errorResp); err == nil {
 			if oaiError := errorResp.GetOpenAIError(); oaiError != nil && oaiError.Type != "" {

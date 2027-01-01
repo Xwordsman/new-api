@@ -33,6 +33,9 @@ func OaiResponsesToChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		return nil, types.NewOpenAIError(err, types.ErrorCodeReadResponseBodyFailed, http.StatusInternalServerError)
 	}
 
+	if refusal := service.UpstreamSafetyError(c, info, string(body)); refusal != nil {
+		return nil, refusal
+	}
 	if err := common.Unmarshal(body, &responsesResp); err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
@@ -84,6 +87,9 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 			continue
 		}
 
+		if streamErr = service.UpstreamSafetyError(c, info, data); streamErr != nil {
+			break
+		}
 		var streamResp dto.ResponsesStreamResponse
 		if err := common.UnmarshalJsonStr(data, &streamResp); err != nil {
 			logger.LogError(c, common.LogText("failed to unmarshal buffered responses stream event: %s", err.Error()))
@@ -192,6 +198,7 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 	// upstreamFailed records a response.failed / response.error event and
 	// failedUsage the usage it reported, if any.
 	upstreamFailed := false
+	var refusal *types.NewAPIError
 	var failedUsage *dto.Usage
 
 	if info.RelayFormat == types.RelayFormatClaude && info.ClaudeConvertInfo == nil {
@@ -285,6 +292,12 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		case "response.completed", "response.done", "response.incomplete":
 			info.ObserveResponseServiceTier(common.StringToByteSlice(data), "response.service_tier")
 		}
+		if refusal = service.UpstreamSafetyError(c, info, data); refusal != nil {
+			streamErr, upstreamFailed = refusal, true
+			failedUsage = refusalUsage(data)
+			stopStream(sr, streamErr)
+			return
+		}
 		if streamResp.Type == "response.error" || streamResp.Type == "response.failed" {
 			upstreamFailed = true
 			if streamResp.Response != nil {
@@ -315,18 +328,23 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 	})
 
 	if streamErr != nil {
-		if !upstreamFailed || state.UsageText() == "" {
+		if !upstreamFailed {
 			return nil, streamErr
 		}
-		// The upstream failed after output reached the client: bill the
-		// delivered output (upstream usage when reported, otherwise the
-		// estimate) and send the client the same error the failed request
-		// path writes. stream_status already records the failure.
-		usage := relayconvert.UsageFromResponsesUsage(failedUsage)
-		if usage.TotalTokens == 0 {
-			usage = state.Usage()
+		// Responses uses input/output tokens. A compatible endpoint can
+		// also report a Chat usage object on the refusal itself.
+		usage := failedUsage
+		if refusal == nil || (usage != nil && (usage.InputTokens != 0 || usage.OutputTokens != 0)) {
+			usage = relayconvert.UsageFromResponsesUsage(failedUsage)
 		}
 		if usage == nil || usage.TotalTokens == 0 {
+			usage = state.Usage()
+		}
+		if state.UsageText() == "" {
+			if refusal == nil || !service.ValidUsage(usage) {
+				return nil, streamErr
+			}
+		} else if usage == nil || usage.TotalTokens == 0 {
 			usage = service.ResponseText2Usage(c, state.UsageText(), info.UpstreamModelName, info.GetEstimatePromptTokens())
 		} else if usage.CompletionTokens == 0 || usage.PromptTokens == 0 {
 			// As in the native Responses accumulator, reported usage that
@@ -343,6 +361,10 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 			if usage.BillingUsage != nil {
 				usage.BillingUsage = dto.CloneBillingUsageWithEstimatedCompletion(usage.BillingUsage, usage.CompletionTokens)
 			}
+		}
+		if refusal != nil {
+			helper.StreamErrorData(c, info.RelayFormat, refusal)
+			return usage, nil
 		}
 		logger.LogError(c, common.LogText("responses stream failed after output was delivered, billing the delivered output: %s", streamErr.Error()))
 		streamErr.SetMessage(common.MessageWithRequestId(streamErr.Error(), c.GetString(common.RequestIdKey)))

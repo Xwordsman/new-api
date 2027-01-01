@@ -166,15 +166,20 @@ const (
 // Session moderation messages and notification categories.
 const (
 	MsgModerationSubject            = "moderation.subject"
+	MsgModerationRefused            = "moderation.refused"
+	MsgModerationReplay             = "moderation.replay"
+	MsgModerationAccount            = "moderation.account"
 	MsgModerationBlocked            = "moderation.blocked"
 	MsgModerationUnavailable        = "moderation.unavailable"
 	MsgModerationWarning            = "moderation.warning"
 	MsgModerationHold               = "moderation.hold"
+	MsgModerationUserHold           = "moderation.user_hold"
 	MsgModerationCategoryMinors     = "moderation.category.minors"
 	MsgModerationCategoryTerrorism  = "moderation.category.terrorism"
 	MsgModerationCategoryBio        = "moderation.category.bio"
 	MsgModerationCategoryChemical   = "moderation.category.chemical"
 	MsgModerationCategoryAttack     = "moderation.category.attack"
+	MsgModerationCategoryCyber      = "moderation.category.cyber"
 	MsgModerationCategoryFraud      = "moderation.category.fraud"
 	MsgModerationCategoryJailbreak  = "moderation.category.jailbreak"
 	MsgModerationCategoryTheft      = "moderation.category.theft"
@@ -187,6 +192,7 @@ const (
 	MsgModerationRestricted         = "moderation.restricted"
 	MsgModerationAlert              = "moderation.alert"
 	MsgModerationObservation        = "moderation.observation"
+	MsgModerationUpstream           = "moderation.upstream"
 )
 
 // These English source keys are also web console message keys. Keep their

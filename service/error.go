@@ -154,6 +154,10 @@ func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFai
 	if showBodyWhenFail {
 		newApiErr.Err = buildErrWithBody(newApiErr.Error())
 	}
+	// The generic error drops code-only errors and nested Responses failures.
+	if code := moderationSafetyCode(gjson.Parse(responseBodyText)); code != "" {
+		newApiErr.Err = moderationRefusal{error: newApiErr.Err, code: code}
+	}
 	return
 }
 

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/i18n"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -210,4 +211,85 @@ func TestOaiStreamHandler_ZeroOutputDoesNotSetFirstResponseTime(t *testing.T) {
 	require.NotNil(t, usage)
 	assert.Equal(t, 0, usage.CompletionTokens)
 	assert.False(t, info.HasSendResponse())
+}
+
+func TestStructuredSafetyRefusal(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+	const refusal = `{"error":{"code":"cyber_policy","message":"This content was flagged for possible cybersecurity risk.","type":"invalid_request_error"}}`
+	const role = `{"choices":[{"index":0,"delta":{"role":"assistant","content":""}}]}`
+	const failedWithUsage = `{"type":"response.failed","response":{"error":{"code":"cyber_policy"},"usage":{"input_tokens":21,"total_tokens":21}}}`
+	const inline = `{"error":{"code":"cyber_policy"},"usage":{"prompt_tokens":21}}`
+	const partial = `{"choices":[{"index":0,"delta":{"content":"answer"}}]}`
+	const reported = `{"choices":[],"usage":{"prompt_tokens":21,"total_tokens":21}}`
+	for _, tc := range []struct {
+		name    string
+		format  types.RelayFormat
+		handler func(*gin.Context, *relaycommon.RelayInfo, *http.Response) (*dto.Usage, *types.NewAPIError)
+		frames  []string
+		billed  int
+	}{
+		{"claude", types.RelayFormatClaude, OaiStreamHandler, []string{refusal}, 0},
+		{"metadata only", types.RelayFormatOpenAI, OaiStreamHandler, []string{role, refusal}, 0},
+		{"partial", types.RelayFormatOpenAI, OaiStreamHandler, []string{partial, refusal}, 270000},
+		{"usage", types.RelayFormatOpenAI, OaiStreamHandler, []string{reported, role, refusal}, 21},
+		{"inline usage", types.RelayFormatOpenAI, OaiStreamHandler, []string{inline}, 21},
+		{"responses", types.RelayFormatOpenAIResponses, OaiResponsesStreamHandler, []string{`{"type":"response.failed","response":{"error":{"code":"cyber_policy"}}}`}, 0},
+		{"responses to chat", types.RelayFormatOpenAI, OaiResponsesToChatStreamHandler, []string{`{"type":"error","code":"cyber_policy"}`}, 0},
+		{"chat to responses", types.RelayFormatOpenAIResponses, OaiChatToResponsesStreamHandler, []string{refusal}, 0},
+		{"responses reported", types.RelayFormatOpenAIResponses, OaiResponsesStreamHandler, []string{failedWithUsage}, 21},
+		{"responses partial", types.RelayFormatOpenAIResponses, OaiResponsesStreamHandler, []string{`{"type":"response.output_text.delta","delta":"answer"}`, failedWithUsage}, 21},
+		{"responses inline chat usage", types.RelayFormatOpenAIResponses, OaiResponsesStreamHandler, []string{inline}, 21},
+		{"responses to chat reported", types.RelayFormatOpenAI, OaiResponsesToChatStreamHandler, []string{failedWithUsage}, 21},
+		{"responses to chat partial", types.RelayFormatOpenAI, OaiResponsesToChatStreamHandler, []string{`{"type":"response.output_text.delta","delta":"answer"}`, refusal}, 270000},
+		{"chat to responses reported", types.RelayFormatOpenAIResponses, OaiChatToResponsesStreamHandler, []string{inline}, 21},
+		{"chat to responses partial", types.RelayFormatOpenAIResponses, OaiChatToResponsesStreamHandler, []string{partial, refusal}, 270000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			path := "/v1/chat/completions"
+			switch tc.format {
+			case types.RelayFormatClaude:
+				path = "/v1/messages"
+			case types.RelayFormatOpenAIResponses:
+				path = "/v1/responses"
+			}
+			c.Request = httptest.NewRequest(http.MethodPost, path, nil)
+			stream := true
+			info, err := relaycommon.GenRelayInfo(c, types.RelayFormatOpenAI, &dto.GeneralOpenAIRequest{Model: "gpt-4o", Stream: &stream}, nil)
+			require.NoError(t, err)
+			info.ChannelMeta = &relaycommon.ChannelMeta{UpstreamModelName: "gpt-4o"}
+			info.DisablePing = true
+			info.RelayFormat = tc.format
+			info.EnsureClaudeConvertInfo()
+			info.SetEstimatePromptTokens(270000)
+			body := "data: " + strings.Join(tc.frames, "\n\ndata: ") + "\n\ndata: [DONE]\n\n"
+			usage, apiErr := tc.handler(c, info, &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))})
+			if tc.billed == 0 {
+				require.NotNil(t, apiErr)
+				assert.Equal(t, http.StatusBadRequest, apiErr.StatusCode)
+				assert.Equal(t, types.ErrorCode("cyber_policy"), apiErr.GetErrorCode())
+				assert.True(t, types.IsSkipRetryError(apiErr))
+				assert.Nil(t, usage)
+			} else {
+				require.Nil(t, apiErr)
+				require.NotNil(t, usage)
+				assert.Equal(t, tc.billed, usage.PromptTokens)
+				assert.Contains(t, recorder.Body.String(), "cyber_policy")
+				if strings.HasSuffix(tc.name, "partial") {
+					assert.Positive(t, usage.CompletionTokens)
+					assert.Equal(t, usage.PromptTokens+usage.CompletionTokens, usage.TotalTokens)
+					assert.Contains(t, recorder.Body.String(), "answer")
+				}
+			}
+			if strings.HasPrefix(tc.name, "chat to responses") {
+				assert.Equal(t, 1, strings.Count(recorder.Body.String(), "event: response.failed"))
+				assert.NotContains(t, recorder.Body.String(), "event: response.completed")
+			}
+			assert.True(t, info.StreamStatus.ResponseFailed())
+		})
+	}
 }

@@ -211,6 +211,7 @@ export type Row = Assessment &
     reliable_sessions?: number
     duplicate_hits?: number
     local_verdict?: string
+    consumed_quota?: number
     duplicates: number
     retry: number
     excerpt?: string
@@ -256,6 +257,8 @@ export type Day = {
   excerpts: number
   complete: number
   refusals: number
+  reviewed_refusals: number
+  blocked_retries: number
   risks: number
   tokens: number
   reviewed: number

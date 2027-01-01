@@ -56,6 +56,8 @@ export type RecordFilters = {
   request_id?: string
   category?: string
   severity?: string
+  ai_review?: string
+  scope?: string
   action?: string
   session?: string
   model?: string
@@ -128,7 +130,7 @@ export function RecordFilterBar<T>(props: {
     </LogsFilterField>
   )
   const select = (
-    key: 'category' | 'severity' | 'action',
+    key: 'category' | 'severity' | 'action' | 'ai_review' | 'scope',
     label: string,
     values: string[]
   ) => (
@@ -177,11 +179,10 @@ export function RecordFilterBar<T>(props: {
   const eventFields = events && (
     <>
       {input('request_id', t('Request ID'))}
-      {select(
-        'category',
-        t('Category'),
-        props.settings ? Object.keys(props.settings.rules) : categories
-      )}
+      {select('category', t('Category'), [
+        ...(props.settings ? Object.keys(props.settings.rules) : categories),
+        'cyber',
+      ])}
     </>
   )
   const advanced = events ? (
@@ -191,6 +192,15 @@ export function RecordFilterBar<T>(props: {
       {input('group_name', t('Group'))}
       {input('session', t('Session'))}
       {select('severity', t('Severity'), ['low', 'medium', 'high', 'critical'])}
+      {props.view === 'upstream'
+        ? select('ai_review', t('AI review'), ['reviewed', 'missing'])
+        : select('scope', t('Scope'), [
+            'session',
+            'input',
+            'token',
+            'user',
+            'replay',
+          ])}
       {select('action', t('Action'), [
         'allow',
         'observe',
@@ -208,6 +218,8 @@ export function RecordFilterBar<T>(props: {
         draft.group_name,
         draft.session,
         draft.severity,
+        draft.scope,
+        draft.ai_review,
         draft.action,
       ].filter(Boolean).length
     : 0

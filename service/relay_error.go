@@ -1,7 +1,6 @@
 package service
 
 import (
-	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -38,7 +37,8 @@ func DecideRelayRetry(c *gin.Context, err *types.NewAPIError, retryTimes int) Po
 	if err == nil {
 		return PolicyDecision{Action: "stop", Reason: "request_completed", Source: "system"}
 	}
-	if moderationEnforcing(c) && (c.GetBool("session-moderation-stop") || moderationError(err) != "") {
+	safetyRefusal := moderationError(err) != ""
+	if moderationEnforcing(c) && (c.GetBool("session-moderation-stop") || safetyRefusal) {
 		return PolicyDecision{Action: "stop", Reason: "upstream_safety", Source: "session_moderation"}
 	}
 	codes := upstreamErrorCodes(err)
@@ -46,11 +46,8 @@ func DecideRelayRetry(c *gin.Context, err *types.NewAPIError, retryTimes int) Po
 		return PolicyDecision{Action: "stop", Reason: "upstream_safety", Source: "request_protection"}
 	}
 	// A structured provider refusal is final even when no moderation plugin is running.
-	for _, code := range codes {
-		switch strings.ToLower(strings.TrimSpace(code)) {
-		case "content_policy_violation", "content_filter", "safety_violation", "session_blocked_by_cyber_policy":
-			return PolicyDecision{Action: "stop", Reason: "upstream_safety", Source: "upstream"}
-		}
+	if safetyRefusal {
+		return PolicyDecision{Action: "stop", Reason: "upstream_safety", Source: "upstream"}
 	}
 	if ShouldSkipRetryAfterChannelAffinityFailure(c) {
 		source := RequestPolicy(c).SessionModeSource
@@ -103,7 +100,7 @@ func ProcessChannelError(c *gin.Context, channelError types.ChannelError, err *t
 	if err == nil {
 		return
 	}
-	if _, ok := moderationJob(c); ok {
+	if j, ok := moderationJob(c); ok && c.GetString("session-moderation-recorded") != j.Event.RequestID {
 		recordUpstreamModeration(c, relayInfo, moderationError(err))
 	}
 	if code := requestProtectionErrorCode(c, upstreamErrorCodes(err)); code != "" {

@@ -260,6 +260,7 @@ type eventRecord struct {
 	Preview       string `json:"preview,omitempty"`
 	ExcerptStatus string `json:"excerpt_status"`
 	LocalVerdict  string `json:"local_verdict,omitempty"`
+	ConsumedQuota *int64 `json:"consumed_quota,omitempty"`
 	*hourlyGroup
 }
 
@@ -357,6 +358,22 @@ func detail(c *gin.Context) {
 	if err == nil && e.Kind == "upstream" && e.RequestID != "" {
 		err = visibleEvents(c).Where("user_id = ? AND request_id = ? AND kind = ?", e.UserID, e.RequestID, "review").
 			Order("id DESC").Limit(1).Pluck("verdict", &row.LocalVerdict).Error
+		// Refusals with delivered output may have legitimate consumption. Surface
+		// the logged amount only when an actual consumption record is available.
+		if c.GetInt("role") == common.RoleRootUser && model.LOG_DB != nil {
+			ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
+			defer cancel()
+			var total struct {
+				Entries int64
+				Quota   int64
+			}
+			result := model.LOG_DB.WithContext(ctx).Model(&model.Log{}).
+				Where("user_id = ? AND request_id = ? AND type = ?", e.UserID, e.RequestID, model.LogTypeConsume).
+				Select("COUNT(*) AS entries, COALESCE(SUM(quota),0) AS quota").Scan(&total)
+			if result.Error == nil && total.Entries > 0 {
+				row.ConsumedQuota = &total.Quota
+			}
+		}
 	}
 	respond(c, row, err)
 }
@@ -392,10 +409,18 @@ func respondPage(c *gin.Context, page *common.PageInfo, rows any, err error) {
 	respond(c, page, err)
 }
 
+// Only match verdicts visible to this operator. The review may finish on
+// another day, so the date filter belongs on the refusal alone.
+func matchingVerdict(c *gin.Context) *gorm.DB {
+	return visibleEvents(c).Table("extension_moderation_events AS ai").Select("1").
+		Where("ai.kind = ? AND ai.verdict IN ? AND ai.request_id <> ''", "review", []string{"allow", "unsafe", "uncertain"}).
+		Where("ai.user_id = extension_moderation_events.user_id AND ai.request_id = extension_moderation_events.request_id")
+}
+
 func records(c *gin.Context) {
 	db := visibleEvents(c)
 	if c.Query("view") == "sessions" {
-		db = model.DB.WithContext(c.Request.Context()).Model(&engine.State{})
+		db = model.DB.WithContext(c.Request.Context()).Model(&engine.State{}).Where("scope <> ? OR expires_at > ?", "replay", time.Now().Unix())
 	}
 	if uid := c.Query("user"); uid != "" {
 		id, err := strconv.Atoi(uid)
@@ -481,8 +506,14 @@ func records(c *gin.Context) {
 	default:
 		if c.Query("view") == "upstream" {
 			db = db.Where("kind = ?", "upstream")
+			switch c.Query("ai_review") {
+			case "reviewed":
+				db = db.Where("EXISTS (?)", matchingVerdict(c))
+			case "missing":
+				db = db.Where("NOT EXISTS (?)", matchingVerdict(c))
+			}
 		}
-		for _, key := range []string{"request_id", "category", "session", "mode", "action", "verdict", "severity", "review", "group_name", "model"} {
+		for _, key := range []string{"request_id", "category", "session", "mode", "action", "verdict", "severity", "review", "group_name", "model", "scope"} {
 			if value := c.Query(key); value != "" {
 				db = db.Where(key+" = ?", value)
 			}
@@ -643,25 +674,27 @@ func overview(c *gin.Context) {
 		cutoff = end
 	}
 	type stats struct {
-		Day             int64 `json:"day"`
-		Reviews         int64 `json:"reviews"`
-		Allowed         int64 `json:"allowed"`
-		Blocked         int64 `json:"blocked"`
-		Uncertain       int64 `json:"uncertain"`
-		Attempts        int64 `json:"attempts"`
-		Submitted       int64 `json:"submitted"`
-		Excerpts        int64 `json:"excerpts"`
-		Complete        int64 `json:"complete"`
-		Refusals        int64 `json:"refusals"`
-		Risks           int64 `json:"risks"`
-		Tokens          int64 `json:"tokens"`
-		FalsePositives  int64 `json:"false_positives"`
-		Reviewed        int64 `json:"reviewed"`
-		Errors          int64 `json:"errors"`
-		Partial         int64 `json:"partial"`
-		Violations      int64 `json:"violations"`
-		CheckedSessions int64 `json:"checked_sessions"`
-		FlaggedSessions int64 `json:"flagged_sessions"`
+		Day              int64 `json:"day"`
+		Reviews          int64 `json:"reviews"`
+		Allowed          int64 `json:"allowed"`
+		Blocked          int64 `json:"blocked"`
+		Uncertain        int64 `json:"uncertain"`
+		Attempts         int64 `json:"attempts"`
+		Submitted        int64 `json:"submitted"`
+		Excerpts         int64 `json:"excerpts"`
+		Complete         int64 `json:"complete"`
+		Refusals         int64 `json:"refusals"`
+		ReviewedRefusals int64 `json:"reviewed_refusals"`
+		BlockedRetries   int64 `json:"blocked_retries"`
+		Risks            int64 `json:"risks"`
+		Tokens           int64 `json:"tokens"`
+		FalsePositives   int64 `json:"false_positives"`
+		Reviewed         int64 `json:"reviewed"`
+		Errors           int64 `json:"errors"`
+		Partial          int64 `json:"partial"`
+		Violations       int64 `json:"violations"`
+		CheckedSessions  int64 `json:"checked_sessions"`
+		FlaggedSessions  int64 `json:"flagged_sessions"`
 	}
 	var totals []stats
 	err = db.Session(&gorm.Session{}).Select(`created - (created % 86400) AS day,
@@ -679,9 +712,11 @@ func overview(c *gin.Context) {
  COUNT(DISTINCT CASE WHEN kind='review' AND verdict IN ('allow','unsafe','uncertain') THEN session END) AS checked_sessions,
  COUNT(DISTINCT CASE WHEN verdict='unsafe' AND review <> 'false_positive' THEN session END) AS flagged_sessions,
  COUNT(CASE WHEN kind='upstream' THEN 1 END) AS refusals,
+ COUNT(CASE WHEN kind='upstream' AND EXISTS (?) THEN 1 END) AS reviewed_refusals,
+ COUNT(CASE WHEN kind='denied' AND scope='replay' THEN 1 END) AS blocked_retries,
  COUNT(DISTINCT CASE WHEN (verdict='unsafe' OR kind='upstream') AND review <> 'false_positive' THEN session END) AS risks,
  COALESCE(SUM(tokens),0) AS tokens, COUNT(CASE WHEN review='false_positive' THEN 1 END) AS false_positives,
- COUNT(CASE WHEN review <> '' THEN 1 END) AS reviewed`, cutoff).Group("created - (created % 86400)").Scan(&totals).Error
+ COUNT(CASE WHEN review <> '' THEN 1 END) AS reviewed`, cutoff, matchingVerdict(c)).Group("created - (created % 86400)").Scan(&totals).Error
 	if err != nil {
 		respond(c, nil, err)
 		return
@@ -753,7 +788,7 @@ func Maintain(db *gorm.DB, now int64) error {
 	if err != nil {
 		return err
 	}
-	if err := db.Where("last_seen < ? AND expires_at <= ?", now-86400, now).Delete(&engine.State{}).Error; err != nil {
+	if err := db.Where("(last_seen < ? OR scope = ?) AND expires_at <= ?", now-86400, "replay", now).Delete(&engine.State{}).Error; err != nil {
 		return err
 	}
 	if err := db.Where("day < ?", now-now%86400-int64(s.Retention-1)*86400).Delete(&engine.Sampling{}).Error; err != nil {
@@ -766,8 +801,8 @@ func Maintain(db *gorm.DB, now int64) error {
 	}
 	active := db.Model(&engine.State{}).Select("1").Where("expires_at > ?", now).
 		Where(`cause = extension_moderation_events.id OR (
- threshold > 1 AND user_id = extension_moderation_events.user_id AND token_id = extension_moderation_events.token_id
- AND (scope = 'token' OR id = extension_moderation_events.session)
+ threshold > 1 AND user_id = extension_moderation_events.user_id
+ AND (scope = 'user' OR (token_id = extension_moderation_events.token_id AND (scope = 'token' OR id = extension_moderation_events.session)))
  AND extension_moderation_events.counted = ? AND extension_moderation_events.id < cause
  AND extension_moderation_events.created > score_since AND extension_moderation_events.started > score_after)`, true)
 	return db.Where("created < ? AND NOT EXISTS (?)", now-int64(s.Retention)*86400, active).Delete(&engine.Event{}).Error

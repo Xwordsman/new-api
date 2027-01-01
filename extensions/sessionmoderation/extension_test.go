@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,15 +15,19 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/extensions/sessionmoderation/engine"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/requestcontent"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relay/helper"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/authz"
+	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -500,7 +505,7 @@ func TestModerationLifecycle(t *testing.T) {
 	require.NoError(t, err)
 	plain := service.RelayErrorHandler(context.Background(), &http.Response{StatusCode: 502, Body: io.NopCloser(strings.NewReader("This content was flagged for possible biological risk."))}, false)
 	for i := range 3 {
-		c, info = request(fmt.Sprint(i), "session", `{"input":"Hello"}`)
+		c, info = request(fmt.Sprint(i), "session", fmt.Sprintf(`{"input":"Hello %d"}`, i))
 		require.Nil(t, service.CheckRelayPolicies(c, info))
 		require.Nil(t, service.CheckRelayPolicies(c, info))
 		service.ObserveRelaySafety(c, info, `{"output_text":"This content was flagged for possible biological risk.","error":null}`)
@@ -665,7 +670,8 @@ func TestModerationLifecycle(t *testing.T) {
 				{Type: model.LogTypeError, CreatedAt: today - 1, RequestId: "admin-0"},
 				{Type: model.LogTypeConsume, CreatedAt: today, RequestId: "admin-0"},
 				{Type: model.LogTypeError, CreatedAt: today, RequestId: "unmatched"},
-				{Type: model.LogTypeConsume, CreatedAt: today, RequestId: "admin-2"},
+				{Type: model.LogTypeConsume, CreatedAt: today, RequestId: "admin-2", UserId: 101, Quota: 55},
+				{Type: model.LogTypeConsume, CreatedAt: today, RequestId: "admin-2", UserId: 102, Quota: 100},
 				{Type: model.LogTypeConsume, CreatedAt: today, RequestId: ""},
 				{Type: model.LogTypeTopup, CreatedAt: today, RequestId: "admin-3"},
 			}
@@ -689,6 +695,11 @@ func TestModerationLifecycle(t *testing.T) {
 				require.NoError(t, logDB.Migrator().DropTable(&model.Log{}))
 				require.NoError(t, logDB.AutoMigrate(&model.Log{}))
 				require.NoError(t, logDB.Create(&logs).Error)
+				refusal := engine.Event{Fingerprint: "charge-test", Mode: "enforce", UserID: 101, RequestID: "admin-2", Kind: "upstream", Action: "record", Created: now.Unix()}
+				require.NoError(t, db.Create(&refusal).Error)
+				assert.Contains(t, get(fmt.Sprint("/", refusal.ID), common.RoleRootUser), `"consumed_quota":55`)
+				assert.NotContains(t, get(fmt.Sprint("/", refusal.ID), common.RoleAdminUser), "consumed_quota")
+				require.NoError(t, db.Delete(&refusal).Error)
 				var result struct {
 					Data struct {
 						Gateway  []gatewayDay
@@ -716,6 +727,13 @@ func TestModerationLifecycle(t *testing.T) {
 			assert.Contains(t, get(fmt.Sprint("/", refused.ID), common.RoleRootUser), `"local_verdict":"unsafe"`)
 			group := get("/records?view=upstream&grouped=true&user=101", common.RoleRootUser)
 			assert.Contains(t, group, `"duplicate_hits":3`)
+			assert.Contains(t, get("/overview?days=1", common.RoleRootUser), `"reviewed_refusals":1`)
+			assert.Contains(t, get("/records?p=1&view=upstream&user=101&ai_review=reviewed", common.RoleRootUser), `"total":1`)
+			assert.Contains(t, get("/records?p=1&view=upstream&user=101&ai_review=missing", common.RoleRootUser), `"total":0`)
+			hidden := engine.Event{Fingerprint: "hidden-review", UserID: 101, RequestID: "admin-0", Kind: "upstream", Mode: "enforce", Action: "record", Created: now.Unix()}
+			require.NoError(t, db.Create(&hidden).Error)
+			assert.Contains(t, get("/records?p=1&view=upstream&user=101&ai_review=missing", common.RoleAdminUser), `"total":1`)
+			require.NoError(t, db.Delete(&hidden).Error)
 			assert.Contains(t, group, `"reliable_sessions":0`)
 			assert.Contains(t, get("/records?view=users&user=101", common.RoleRootUser), `"refusals":1`)
 		})
@@ -749,6 +767,10 @@ func TestModerationLifecycle(t *testing.T) {
 		for _, frame := range []string{
 			`{"choices":[{"finish_reason":"content_filter"}]}`,
 			`{"choices":[{"delta":{"content":"session_blocked_by_cyber_policy"}}]}`,
+			`{"choices":[{"message":{"content":"This content was flagged for possible cybersecurity risk.","code":"cyber_policy"}}],"error":null}`,
+			`{"type":"response.output_item.done","item":{"error":{"code":"cyber_policy"}}}`,
+			`{"error":{"code":"not_cyber_policy","message":"client mentioned cyber_policy"}}`,
+			`{"error":{"message":"This content was flagged for possible cybersecurity risk assessment."}}`,
 			`{"candidates":[{"finishReason":"SAFETY"}]}`,
 			`{"promptFeedback":{"blockReason":"OTHER"}}`,
 			`{"error":{"type":"authentication_error","code":"invalid_api_key"}}`,
@@ -769,37 +791,121 @@ func TestModerationLifecycle(t *testing.T) {
 		assert.Equal(t, 1, event.Duplicates)
 		assert.True(t, c.GetBool("session-moderation-stop"))
 	})
+	t.Run("cyber refusals are recognized in protocol errors and HTTP failures", func(t *testing.T) {
+		for i, tc := range []struct{ body, code string }{
+			{`{"type":"error","error":{"type":"invalid_request","code":"cyber_policy","message":"Request refused"}}`, "cyber_policy"},
+			{`{"type":"error","error":{"type":"cyber_policy","message":"Request refused"}}`, "cyber_policy"},
+			{`{"type":"response.failed","response":{"error":{"code":"cyber_policy"}}}`, "cyber_policy"},
+			{`{"error":{"code":" CYBER_POLICY "}}`, "cyber_policy"},
+			{`{"type":"error","code":"cyber_policy"}`, "cyber_policy"},
+			{`{"error":{"message":"This content was flagged for possible cybersecurity risk. More information follows."}}`, "cyber_policy"},
+			{`{"error":{"code":"session_blocked_by_cyber_policy","message":"This content was flagged for possible cybersecurity risk."}}`, "session_blocked_by_cyber_policy"},
+		} {
+			id := fmt.Sprint("cyber-", i)
+			c, info := request(id, id, `{"input":"Hello"}`)
+			info.TokenId = 720 + i
+			require.Nil(t, service.CheckRelayPolicies(c, info))
+			failure := service.RelayErrorHandler(c, &http.Response{StatusCode: http.StatusForbidden, Body: io.NopCloser(strings.NewReader(tc.body))}, false)
+			decision := service.DecideRelayRetry(c, failure, 1)
+			assert.Equal(t, "session_moderation", decision.Source, tc.body)
+			assert.Equal(t, "stop", decision.Action)
+			service.ObserveRelaySafety(c, info, tc.body)
+			var event engine.Event
+			require.NoError(t, db.Where("request_id = ?", id).First(&event).Error)
+			assert.Equal(t, tc.code, event.Verdict)
+			assert.Equal(t, "cyber", event.Category)
+			assert.True(t, c.GetBool("session-moderation-stop"))
+		}
+	})
 	t.Run("client retries and key escalation", func(t *testing.T) {
 		// Five different sessions, one of them retried by the client.
-		for _, session := range []string{"a", "a", "b", "c", "d", "e"} {
+		for i, session := range []string{"a", "a", "b", "c", "d", "e"} {
 			c, info := request(common.NewRequestId(), session, `{"input":"Hello"}`)
-			info.TokenId = 70
+			info.UserId, info.TokenId = 70, 70
 			c.Request.Header.Set("Idempotency-Key", "retry-"+session)
+			if i == 1 {
+				require.NotNil(t, service.CheckRelayPolicies(c, info))
+				assert.NotEmpty(t, c.Writer.Header().Get("Retry-After"))
+				continue
+			}
 			require.Nil(t, service.CheckRelayPolicies(c, info))
 			service.ObserveRelaySafety(c, info, `{"type":"error","code":502,"message":"This content was flagged for possible biological risk."}`)
 		}
 		var rows []engine.Event
 		require.NoError(t, db.Where("token_id = ?", 70).Order("id").Find(&rows).Error)
-		require.Len(t, rows, 5)
-		assert.Equal(t, 1, rows[0].Duplicates)
+		require.Len(t, rows, 6)
+		assert.Zero(t, rows[0].Duplicates)
+		assert.Equal(t, "denied", rows[1].Kind)
+		assert.Equal(t, "replay", rows[1].Scope)
+		assert.False(t, rows[1].Counted)
 		assert.Equal(t, "bio", rows[0].Category)
 		c, info := request("sixth", "f", `{"input":"Hello"}`)
-		info.TokenId = 70
+		info.UserId, info.TokenId = 70, 70
 		require.Nil(t, service.CheckRelayPolicies(c, info))
 		service.ObserveRelaySafety(c, info, refusal)
 		var trigger engine.Event
 		require.NoError(t, db.Where("request_id = ?", "sixth").First(&trigger).Error)
 		assert.Equal(t, "token", trigger.Scope)
 		other, next := request("after", "g", `{"input":"Hello"}`)
-		next.TokenId = 70
+		next.UserId, next.TokenId = 70, 70
 		require.NotNil(t, service.CheckRelayPolicies(other, next))
 		require.NoError(t, engine.Review(db, trigger.ID, "release", 1, time.Now()))
 		require.Nil(t, service.CheckRelayPolicies(other, next))
-		late := engine.Job{Settings: s, Started: trigger.Started, Event: engine.Event{Kind: "upstream", Session: trigger.Session, UserID: 42, TokenID: 70, Reliable: true, Fingerprint: "inflight"}}
+		late := engine.Job{Settings: s, Started: trigger.Started, Event: engine.Event{Kind: "upstream", Session: trigger.Session, UserID: 70, TokenID: 70, Reliable: true, Fingerprint: "inflight"}}
 		e, err := late.Record(db, engine.Assessment{Verdict: "content_filter"}, time.Now().Unix())
 		require.NoError(t, err)
 		assert.False(t, e.Counted)
 		assert.Empty(t, e.Scope)
+	})
+	t.Run("exact replay scope and appeal", func(t *testing.T) {
+		const body = `{"input":"continue","previous_response_id":"old"}`
+		check := func(id, raw string) *gin.Context {
+			c, info := request(id, "same-conversation", raw)
+			info.UserId, info.TokenId = 412, 812
+			c.Request.Header.Set("Idempotency-Key", id)
+			require.Nil(t, service.CheckRelayPolicies(c, info))
+			if id == "initial" {
+				service.ObserveRelaySafety(c, info, refusal)
+			}
+			return c
+		}
+		check("initial", body)
+		c, info := request("again", "same-conversation", body)
+		info.UserId, info.TokenId = 412, 812
+		require.NotNil(t, service.CheckRelayPolicies(c, info))
+		check("different history", `{"input":"continue","previous_response_id":"new"}`)
+		var e engine.Event
+		require.NoError(t, db.Where("request_id = ?", "initial").Take(&e).Error)
+		var hold engine.State
+		require.NoError(t, db.Where("cause = ? AND scope = ?", e.ID, "replay").Take(&hold).Error)
+		assert.Equal(t, e.Created+60, hold.ExpiresAt)
+		require.NoError(t, engine.Review(db, e.ID, "false_positive", 1, time.Now()))
+		check("released", body)
+	})
+	t.Run("repeated safety refusals on two keys and appeal", func(t *testing.T) {
+		var first engine.Event
+		for i, token := range []int{711, 712, 711, 712, 711, 712} {
+			id := fmt.Sprint("account-", i)
+			c, info := request(id, id, `{"input":"continue"}`)
+			info.UserId, info.TokenId = 713, token
+			require.Nil(t, service.CheckRelayPolicies(c, info))
+			service.ObserveRelaySafety(c, info, `{"error":{"code":"cyber_policy"}}`)
+			var e engine.Event
+			require.NoError(t, db.Where("request_id = ?", id).Take(&e).Error)
+			if i == 0 {
+				first = e
+			}
+			if i < 5 {
+				assert.Empty(t, e.Scope)
+			} else {
+				require.Equal(t, "user", e.Scope)
+			}
+		}
+		c, info := request("another-key", "new-session", `{"input":"hello"}`)
+		info.UserId, info.TokenId = 713, 714
+		require.NotNil(t, service.CheckRelayPolicies(c, info))
+		require.NoError(t, engine.Review(db, first.ID, "false_positive", 1, time.Now()))
+		require.Nil(t, service.CheckRelayPolicies(c, info))
 	})
 	t.Run("appeals recompute original session and key thresholds", func(t *testing.T) {
 		for index, tc := range []struct {
@@ -812,6 +918,7 @@ func TestModerationLifecycle(t *testing.T) {
 			{true, false, "bio", "session", 3},
 			{false, true, "bio", "token", 6},
 			{false, false, "attack", "token", 6},
+			{false, false, "cyber", "token", 6},
 			{false, false, "other", "", 7},
 		} {
 			job := engine.Job{Settings: s, Started: now.UnixNano(), Event: engine.Event{UserID: 89, TokenID: 800 + index, Reliable: tc.reliable, Kind: "upstream"}}
@@ -824,7 +931,7 @@ func TestModerationLifecycle(t *testing.T) {
 				}
 				_, err := job.Schedule(db, now.Unix())
 				require.NoError(t, err)
-				verdict := map[string]string{"other": "content_filter", "attack": "session_blocked_by_cyber_policy", "bio": "biological_risk"}[tc.category]
+				verdict := map[string]string{"other": "content_filter", "attack": "session_blocked_by_cyber_policy", "cyber": "cyber_policy", "bio": "biological_risk"}[tc.category]
 				trigger, err = job.Record(db, engine.Assessment{Verdict: verdict, Category: tc.category, Source: "upstream"}, now.Unix())
 				require.NoError(t, err)
 				if i == 0 {
@@ -935,6 +1042,93 @@ func TestModerationLifecycle(t *testing.T) {
 		assert.Equal(t, map[string]any{"id": float64(900), "type": float64(1), "name": "reviewer", "models": "review,broken,limited,deferred"}, choices.Data[0])
 		s.External = true
 		s.Channel = 900
+		t.Run("streamed cyber refusal is recorded once even when local review allows", func(t *testing.T) {
+			notices := make(chan service.WebhookPayload, 2)
+			sink := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var notice service.WebhookPayload
+				assert.NoError(t, common.DecodeJson(r.Body, &notice))
+				notices <- notice
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			fetch := system_setting.GetFetchSetting()
+			previous, limit, redisEnabled := *fetch, constant.NotifyLimitCount, common.RedisEnabled
+			defer func() {
+				sink.Close()
+				*fetch, constant.NotifyLimitCount, common.RedisEnabled = previous, limit, redisEnabled
+			}()
+			common.RedisEnabled = false
+			fetch.AllowPrivateIp = true
+			fetch.AllowedPorts = []string{fmt.Sprint(sink.Listener.Addr().(*net.TCPAddr).Port)}
+			constant.NotifyLimitCount = 10
+			service.InitHttpClient()
+			setting, err := common.Marshal(dto.UserSetting{NotifyType: dto.NotifyTypeWebhook, WebhookUrl: sink.URL, Language: "zh-CN"})
+			require.NoError(t, err)
+			root := model.User{Username: "alert-test", Role: common.RoleRootUser, Status: common.UserStatusEnabled, Setting: string(setting), AffCode: "alerts"}
+			require.NoError(t, db.Create(&root).Error)
+			defer func() { assert.NoError(t, db.Delete(&root).Error) }()
+
+			draft := s
+			draft.Mode, draft.API, draft.Channel, draft.Model = "shadow", "messages", 901, "review"
+			draft.NotifyAdmin = true
+			draft.StoreExcerpts, draft.ExcerptUpstream = true, true
+			draft, err = engine.Save(db, draft, 1)
+			require.NoError(t, err)
+			s.Revision = draft.Revision
+			c, info := request("cyber-stream", "cyber-stream", `{"messages":[{"role":"user","content":"continue work"}]}`)
+			info.TokenId, info.IsStream, info.RelayFormat = 740, true, types.RelayFormatOpenAI
+			c.Request.URL.Path = "/v1/chat/completions"
+			require.Nil(t, service.CheckRelayPolicies(c, info))
+
+			const frame = `{"error":{"type":"invalid_request_error","code":"cyber_policy","message":"This content was flagged for possible cybersecurity risk."}}`
+			stream := strings.Repeat("data: "+frame+"\n\n", 2) + "data: [DONE]\n\n"
+			resp := &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(stream))}
+			timeout := constant.StreamingTimeout
+			constant.StreamingTimeout = 10
+			defer func() { constant.StreamingTimeout = timeout }()
+			var forwarded []string
+			helper.StreamScannerHandler(c, resp, info, func(data string, _ *helper.StreamResult) {
+				forwarded = append(forwarded, data)
+			})
+			assert.Equal(t, []string{frame, frame}, forwarded)
+			assert.False(t, c.GetBool("session-moderation-stop"))
+
+			require.Eventually(t, func() bool { return service.ModerationStats()["running"] == 0 }, 5*time.Second, 10*time.Millisecond)
+			var events []engine.Event
+			require.NoError(t, db.Where("request_id = ?", info.RequestId).Order("id").Find(&events).Error)
+			require.Len(t, events, 2)
+			assert.Equal(t, "upstream", events[0].Kind)
+			assert.Equal(t, "cyber_policy", events[0].Verdict)
+			assert.Equal(t, "cyber", events[0].Category)
+			assert.Equal(t, 5, events[0].ChannelID)
+			assert.Contains(t, events[0].Excerpt, "continue work")
+			assert.True(t, events[0].Counted)
+			assert.Equal(t, 1, events[0].Duplicates)
+			assert.Equal(t, "review", events[1].Kind)
+			assert.Equal(t, "allow", events[1].Verdict)
+
+			require.True(t, events[0].Notified)
+			select {
+			case notice := <-notices:
+				assert.Equal(t, "session_moderation", notice.Type)
+				assert.Contains(t, notice.Content, "用户 42")
+				assert.Contains(t, notice.Content, "渠道 5")
+				assert.Contains(t, notice.Content, "潜在网络安全风险（cyber_policy）")
+				assert.Contains(t, notice.Content, fmt.Sprint("#", events[0].ID))
+				assert.NotContains(t, notice.Content, "continue work")
+			case <-time.After(5 * time.Second):
+				t.Fatal("missing upstream refusal notification")
+			}
+
+			w := httptest.NewRecorder()
+			admin, _ := gin.CreateTestContext(w)
+			admin.Set("id", root.Id)
+			admin.Set("role", root.Role)
+			admin.Request = httptest.NewRequest(http.MethodGet, "/records", nil)
+			admin.Params = gin.Params{{Key: "id", Value: fmt.Sprint(events[0].ID)}}
+			detail(admin)
+			assert.Contains(t, w.Body.String(), `"verdict":"cyber_policy"`)
+			assert.Contains(t, w.Body.String(), `"local_verdict":"allow"`)
+		})
 		t.Run("refusals promote an original request once and content errors stay local", func(t *testing.T) {
 			draft := s
 			draft.Mode, draft.Model = "shadow", "broken"
@@ -1403,7 +1597,7 @@ func TestModerationLifecycle(t *testing.T) {
 			assert.Equal(t, i == 2, due)
 		}
 		job.Event.Kind = "upstream"
-		for i, category := range []string{"attack", "attack", "bio"} {
+		for i, category := range []string{"cyber", "cyber", "bio"} {
 			job.Event.Fingerprint = fmt.Sprint("alert-", i)
 			event, err := job.Record(db, engine.Assessment{Verdict: "safety_violation", Category: category, Source: "upstream"}, now.Unix())
 			require.NoError(t, err)
@@ -1555,6 +1749,26 @@ func TestModerationLifecycle(t *testing.T) {
 		assert.NotEmpty(t, write("refused", engine.Assessment{Verdict: "content_filter"}, now.Unix()).Excerpt)
 		job.Settings.ExcerptUpstream = false
 		assert.Empty(t, write("refused-off", engine.Assessment{Verdict: "content_filter"}, now.Unix()).Excerpt)
+		for _, tc := range []struct {
+			id              string
+			store, upstream bool
+		}{
+			{"retry-excerpt", true, true},
+			{"retry-upstream-off", true, false},
+			{"retry-storage-off", false, true},
+		} {
+			retry := job
+			retry.Turn, retry.Event.RequestID, retry.Event.Scope = 0, tc.id, "replay"
+			retry.Settings.StoreExcerpts, retry.Settings.ExcerptUpstream = tc.store, tc.upstream
+			require.NoError(t, retry.RecordDenial(db, now.Unix()))
+			var denied engine.Event
+			require.NoError(t, db.Where("request_id = ? AND kind = ?", tc.id, "denied").Take(&denied).Error)
+			if tc.store && tc.upstream {
+				assert.Equal(t, stored.Excerpt, denied.Excerpt)
+			} else {
+				assert.Empty(t, denied.Excerpt)
+			}
+		}
 		job.Event.Kind = "review"
 		job.Settings.StoreReasons = false
 		job.Settings.ExcerptHistory = true

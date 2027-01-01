@@ -95,6 +95,7 @@ export function SettingsForm({ settings }: { settings: Settings }) {
   })
   const gemini = reviewer === geminiDecision2
   const excerpts = useWatch({ control: form.control, name: 'store_excerpts' })
+  const keyRefusals = useWatch({ control: form.control, name: 'key_refusals' })
   const syncRisk = useWatch({ control: form.control, name: 'sync_risk' })
   const channels = useQuery({
     queryKey: ['session-moderation', 'channels'],
@@ -553,6 +554,16 @@ export function SettingsForm({ settings }: { settings: Settings }) {
             />
           </TabsContent>
           <TabsContent value='limits' className='space-y-4'>
+            <p className='text-muted-foreground text-sm'>
+              {t(
+                'In enforcement mode, an upstream safety refusal blocks identical retries for 60 seconds. If two keys each reach {{threshold}} refusals for the same cyber or biological risk within the window, the user is temporarily restricted.',
+                {
+                  threshold: number(
+                    Math.max(2, Math.ceil(Number(keyRefusals) / 2))
+                  ),
+                }
+              )}
+            </p>
             <div className='grid gap-4 sm:grid-cols-2 lg:grid-cols-3'>
               {fields([
                 ['threshold', t('Session violation threshold'), 100],

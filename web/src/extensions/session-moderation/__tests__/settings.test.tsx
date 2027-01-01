@@ -150,6 +150,63 @@ it('keeps reviewer settings and release actions out of read-only access', async 
   client.clear()
 })
 
+it('opens ungrouped refusal and user records with the selected filters', async () => {
+  const client = createAppQueryClient()
+  const user = userEvent.setup()
+  const get = vi.spyOn(api, 'get').mockImplementation(async (url, opts) => {
+    if (url.endsWith('/overview')) {
+      const days = [{ day: 86400, refusals: 3, reviewed_refusals: 2 }]
+      return { data: { success: true, data: { days } } }
+    }
+    const params = opts?.params as Record<string, string> | undefined
+    const items =
+      params?.view === 'users'
+        ? [
+            {
+              user_id: 42,
+              username: 'sample-user',
+              incidents: 1,
+              keys: 1,
+              sessions: 1,
+            },
+          ]
+        : []
+    return { data: { success: true, data: { total: items.length, items } } }
+  })
+  render(
+    <QueryClientProvider client={client}>
+      <ModerationPanel accessKey='staff' canRelease={false} />
+    </QueryClientProvider>
+  )
+  await user.click(
+    await screen.findByRole('button', {
+      name: 'Refusals without an AI verdict',
+    })
+  )
+  await waitFor(() =>
+    expect(get).toHaveBeenCalledWith(expect.stringContaining('/records'), {
+      params: {
+        p: 1,
+        page_size: 20,
+        view: 'upstream',
+        ai_review: 'missing',
+        from: 86400,
+        until: 172800,
+      },
+    })
+  )
+  await user.click(screen.getByRole('tab', { name: 'Risk users' }))
+  await user.click(
+    await screen.findByRole('button', { name: 'Moderation records' })
+  )
+  await waitFor(() =>
+    expect(get).toHaveBeenCalledWith(expect.stringContaining('/records'), {
+      params: { p: 1, page_size: 20, view: 'records', user: '42' },
+    })
+  )
+  client.clear()
+})
+
 it('previews enforcement and excerpt changes before applying them', async () => {
   const user = userEvent.setup()
   const client = createAppQueryClient()
@@ -228,7 +285,9 @@ it('uses independent modes and confirms enforcement across tabs', async () => {
                 submitted: 3,
                 excerpts: 2,
                 complete: 1,
-                refusals: 1,
+                refusals: 5,
+                reviewed_refusals: 3,
+                blocked_retries: 2,
                 risks: 1,
                 tokens: 60,
                 old_only: 1,
@@ -271,6 +330,18 @@ it('uses independent modes and confirms enforcement across tabs', async () => {
   expect(
     screen.getByText('Blocked requests').nextElementSibling
   ).toHaveTextContent(/^3$/)
+  expect(
+    screen.getByRole('button', { name: 'Refusals with an AI verdict' })
+      .parentElement?.nextElementSibling
+  ).toHaveTextContent(/^3$/)
+  expect(
+    screen.getByRole('button', { name: 'Refusals without an AI verdict' })
+      .parentElement?.nextElementSibling
+  ).toHaveTextContent(/^2$/)
+  expect(
+    screen.getByRole('button', { name: 'Blocked retries' }).parentElement
+      ?.nextElementSibling
+  ).toHaveTextContent(/^2$/)
   expect(screen.queryByText('602')).not.toBeInTheDocument()
   expect(screen.getByRole('alert')).toHaveTextContent('Observe only')
   expect(screen.getByRole('alert')).toHaveTextContent(
@@ -461,7 +532,8 @@ it('shows text truncation with the result and retention status in the request co
       ...review,
       id: 2,
       source: 'upstream',
-      verdict: 'content_filter',
+      verdict: 'cyber_policy',
+      category: 'cyber',
       excerpt_status: 'available',
       preview: 'Saved excerpt',
     },
@@ -488,6 +560,8 @@ it('shows text truncation with the result and retention status in the request co
   for (const name of [
     /^Allow\s*Review input truncated$/,
     /^Upstream refusal\s*Review input truncated$/,
+    'cyber_policy',
+    'Potential cybersecurity risk',
     'No excerpt saved',
     'Saved excerpt',
     'You do not have permission to view excerpts.',
@@ -495,6 +569,11 @@ it('shows text truncation with the result and retention status in the request co
   ]) {
     expect(screen.getByRole('cell', { name })).toBeInTheDocument()
   }
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('combobox', { name: 'Category' }))
+  expect(
+    await screen.findByRole('option', { name: 'Potential cybersecurity risk' })
+  ).toBeInTheDocument()
   client.clear()
 })
 

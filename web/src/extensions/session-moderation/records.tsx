@@ -50,6 +50,8 @@ import { RecordFilterBar, type RecordFilters } from './record-filters'
 
 interface RecordsProps {
   view: RecordView
+  initialFilters?: RecordFilters
+  onTimeline?: (id: number) => void
   settings?: Settings
   canRelease: boolean
   accessKey: string
@@ -59,7 +61,7 @@ export function Records(props: RecordsProps) {
   const { t } = useTranslation()
   const client = useQueryClient()
   const [filters, setFilters] = useState<RecordFilters>(
-    props.view === 'upstream' ? { grouped: true } : {}
+    props.initialFilters ?? (props.view === 'upstream' ? { grouped: true } : {})
   )
   const [selected, select] = useState(0)
   const [userId, setUserId] = useState<number | null>(null)
@@ -77,6 +79,7 @@ export function Records(props: RecordsProps) {
     grouped: !!filters.grouped,
     onUser: setUserId,
     onDetails: select,
+    onTimeline: props.onTimeline ?? setUserId,
     onRelease: (id) => setChange({ id, action: 'release' }),
   })
   const tableProps = { ...props, filters, setFilters }

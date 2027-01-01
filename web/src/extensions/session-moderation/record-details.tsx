@@ -24,7 +24,7 @@ import { CopyButton } from '@/components/copy-button'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
-import { formatTimestamp } from '@/lib/format'
+import { formatQuota, formatTimestamp } from '@/lib/format'
 
 import { geminiDecision2, read, simulate, type Row, type Settings } from './api'
 import { RecordUsername, Value, Verdict } from './labels'
@@ -137,6 +137,12 @@ export function RecordDetails({
             )}
           </dd>
         </div>
+        {r.consumed_quota !== undefined && (
+          <div>
+            <dt className='text-muted-foreground'>{t('Linked consumption')}</dt>
+            <dd>{formatQuota(r.consumed_quota)}</dd>
+          </div>
+        )}
         {[
           [t('Model'), r.model],
           [t('Group'), r.group_name],

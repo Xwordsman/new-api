@@ -350,19 +350,31 @@ func notifyModeration(e engine.Event, s engine.Settings) {
 		return
 	}
 	if s.NotifyAdmin && (e.Scope != "" || e.Kind == "upstream" || s.Rules[e.Category].Alert) {
+		adminMessage := func(lang string) (string, string) {
+			key := i18n.MsgModerationAlert
+			fields := map[string]any{
+				"user": e.UserID, "channel": e.ChannelID, "event": e.ID,
+				"category": i18n.Translate(lang, "moderation.category."+e.Category),
+			}
+			if e.Kind == "upstream" {
+				key = i18n.MsgModerationUpstream
+				fields["code"] = e.Verdict
+				if e.Scope == "user" && s.Mode == "enforce" {
+					key = i18n.MsgModerationAccount
+					fields["minutes"] = s.HoldMinutes
+				}
+			} else if s.Mode == "shadow" {
+				key = i18n.MsgModerationObservation
+			}
+			return i18n.Translate(lang, i18n.MsgModerationSubject), i18n.Translate(lang, key, fields)
+		}
 		if s.Mode == "shadow" {
 			notifyAdmins("session_moderation", func(role int, setting dto.UserSetting) bool {
 				return role == common.RoleRootUser && (setting.ChannelNotifyEnabled == nil || *setting.ChannelNotifyEnabled)
-			}, func(lang string) (string, string) {
-				return i18n.Translate(lang, i18n.MsgModerationSubject), i18n.Translate(lang, i18n.MsgModerationObservation, map[string]any{
-					"user": e.UserID, "event": e.ID, "category": i18n.Translate(lang, "moderation.category."+e.Category),
-				})
-			})
+			}, adminMessage)
 			return
 		}
-		NotifyChannelWatchers("session_moderation", func(lang string) (string, string) {
-			return i18n.Translate(lang, i18n.MsgModerationSubject), i18n.Translate(lang, i18n.MsgModerationAlert, map[string]any{"user": e.UserID, "channel": e.ChannelID, "event": e.ID})
-		})
+		NotifyChannelWatchers("session_moderation", adminMessage)
 	}
 	if s.Mode == "enforce" && s.NotifyUser && (e.Scope != "" || e.WarnUser) {
 		user, err := model.GetUserById(e.UserID, false)
@@ -380,7 +392,11 @@ func notifyModeration(e engine.Event, s engine.Settings) {
 		if e.WarnUser {
 			message = i18n.Translate(settings.Language, i18n.MsgModerationWarning, fields)
 		} else {
-			message = i18n.Translate(settings.Language, i18n.MsgModerationHold, fields)
+			key := i18n.MsgModerationHold
+			if e.Scope == "user" {
+				key = i18n.MsgModerationUserHold
+			}
+			message = i18n.Translate(settings.Language, key, fields)
 			if s.BlockMessage != "" {
 				message += " " + requestcontent.Redact(s.BlockMessage)
 			}

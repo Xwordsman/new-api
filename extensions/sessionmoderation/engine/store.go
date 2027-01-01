@@ -172,6 +172,7 @@ type Job struct {
 	Turn           int64
 	BusinessBase   string
 	InputID        string
+	ReplayID       string
 	Expedited      bool
 	LocalRejection bool
 	Refused        bool
@@ -187,12 +188,17 @@ func (e Event) HasVerdict() bool {
 }
 
 func KeyID(user, token int) string { return fmt.Sprintf("token:%d:%d", user, token) }
-func (j Job) Restricted(db *gorm.DB, now int64) (int64, error) {
+func userID(user int) string       { return fmt.Sprintf("user:%d", user) }
+
+func (j *Job) Restricted(db *gorm.DB, now int64) (int64, error) {
 	e := j.Event
 	if j.Settings.Mode != "enforce" || slices.Contains(j.Settings.Exempt, e.UserID) {
 		return 0, nil
 	}
-	ids := []string{KeyID(e.UserID, e.TokenID)}
+	ids := []string{KeyID(e.UserID, e.TokenID), userID(e.UserID)}
+	if j.ReplayID != "" {
+		ids = append(ids, j.ReplayID)
+	}
 	if e.Reliable {
 		ids = append(ids, e.Session)
 	} else if j.InputID != "" {
@@ -200,6 +206,7 @@ func (j Job) Restricted(db *gorm.DB, now int64) (int64, error) {
 	}
 	var state State
 	err := db.Where("id IN ? AND expires_at > ?", ids, now).Order("expires_at DESC").Limit(1).Find(&state).Error
+	j.Event.Scope = state.Scope
 	return state.ExpiresAt, err
 }
 
@@ -247,17 +254,13 @@ func (j *Job) Schedule(db *gorm.DB, now int64) (bool, error) {
 		}
 		j.Turn = state.Requests
 		j.Expedited = j.Sample.Priority || state.Interval == 0 || cursor.RecentRisk || j.LocalRejection
-		due = state.Requests >= state.NextCheck || j.Sample.Priority || j.LocalRejection
-		// Apply lowered limits to existing sessions without repeatedly scheduling
-		// an outstanding first review. Recent risk shortens the next interval.
+		// Recheck new user turns throughout the risk window, even in a long
+		// conversation whose previous allow verdict set a large interval.
+		due = state.Requests >= state.NextCheck || j.Sample.Priority || j.LocalRejection || cursor.RecentRisk
 		if state.LastCheck == 0 {
-			due = due || state.Requests == int64(s.First) || cursor.RecentRisk && state.Requests == 1
+			due = due || state.Requests == int64(s.First)
 		} else if state.NextCheck == state.LastCheck+state.Interval {
-			limit := int64(s.MaxInterval)
-			if cursor.RecentRisk {
-				limit = min(limit, int64(s.First))
-			}
-			due = due || state.Requests-state.LastCheck >= limit
+			due = due || state.Requests-state.LastCheck >= int64(s.MaxInterval)
 		}
 		// Count distinct weak session starts per key. Never replace a key hold
 		// or its release watermark when advancing the sampling counter.
@@ -421,11 +424,26 @@ func (j Job) RecordDenial(db *gorm.DB, now int64) error {
 	e.Fingerprint = j.Settings.Digest("denial:"+KeyID(e.UserID, e.TokenID), e.RequestID)
 	e.Created, e.Started, e.Mode, e.Revision = now, j.Started, j.Settings.Mode, j.Settings.Revision
 	e.Kind, e.Action, e.Verdict = "denied", "denied", "denied"
-	// Requests stopped by an existing hold never received a review verdict.
-	if j.Turn > 0 && j.Settings.StoreExcerpts && j.Settings.ExcerptUnsafe {
+	// Exact retries inherit the upstream excerpt policy. Other existing
+	// holds can cover unrelated prompts that never received a verdict.
+	keep := j.Turn > 0 && j.Settings.ExcerptUnsafe
+	if e.Scope == "replay" {
+		keep = j.Settings.ExcerptUpstream
+	}
+	if keep && j.Settings.StoreExcerpts {
 		e.Excerpt = j.excerpt("current")
 	}
 	return db.Clauses(clause.OnConflict{DoNothing: true}).Create(&e).Error
+}
+
+// Only complete payloads have a replay ID. A short hold stops client retry
+// loops without counting those local denials towards any escalation.
+func (j Job) holdReplay(tx *gorm.DB, e Event, now int64) error {
+	if j.ReplayID == "" || e.Kind != "upstream" || e.Mode != "enforce" || !e.Counted || e.Scope != "" {
+		return nil
+	}
+	hold := State{ID: j.ReplayID, Scope: "replay", UserID: e.UserID, TokenID: e.TokenID, Cause: e.ID, LastSeen: now, ExpiresAt: now + 60}
+	return tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "id"}}, DoUpdates: clause.AssignmentColumns([]string{"cause", "last_seen", "expires_at"})}).Create(&hold).Error
 }
 
 func (j Job) Record(db *gorm.DB, a Assessment, now int64) (Event, error) {
@@ -464,6 +482,13 @@ func (j Job) Record(db *gorm.DB, a Assessment, now int64) (Event, error) {
 		}
 		if duplicate.RowsAffected > 0 {
 			e.Action = "duplicate"
+			if j.ReplayID != "" && e.Kind == "upstream" && s.Mode == "enforce" {
+				var original Event
+				if err := tx.Select("id", "user_id", "token_id", "kind", "mode", "counted", "scope").Where("fingerprint = ?", e.Fingerprint).Take(&original).Error; err != nil {
+					return err
+				}
+				return j.holdReplay(tx, original, now)
+			}
 			if j.Synchronous() && e.Kind == "review" {
 				var original Event
 				if err := tx.Select("action", "counted", "verdict").Where("fingerprint = ?", e.Fingerprint).Take(&original).Error; err != nil {
@@ -531,14 +556,17 @@ func (j Job) Record(db *gorm.DB, a Assessment, now int64) (Event, error) {
 				return err
 			}
 			e.Notified = sent < int64(s.DailyLimit)
-			if e.Notified && !userAlert && s.Mode == "shadow" {
-				if err := notices.Where("category = ? AND created > ?", e.Category, now-int64(s.WindowMinutes)*60).Count(&sent).Error; err != nil {
+			if e.Notified && !userAlert && (s.Mode == "shadow" || e.Kind == "upstream") {
+				if err := notices.Where("category = ? AND scope = ? AND created > ?", e.Category, e.Scope, now-int64(s.WindowMinutes)*60).Count(&sent).Error; err != nil {
 					return err
 				}
 				e.Notified = sent == 0
 			}
 		}
 		if err := tx.Create(&e).Error; err != nil {
+			return err
+		}
+		if err := j.holdReplay(tx, e, now); err != nil {
 			return err
 		}
 		if e.Scope != "" && s.Mode == "enforce" {
@@ -561,11 +589,33 @@ func (state *State) setWindow(threshold int, since int64) {
 // Count the trigger once, plus the eligible events preceding it. Reuse the
 // same predicate on appeal, even when the policy or the clock has moved on.
 func (state State) meetsThreshold(tx *gorm.DB, trigger Event) (bool, error) {
-	prior := tx.Model(&Event{}).Where("user_id = ? AND token_id = ? AND kind = ? AND revision = ? AND counted = ?", trigger.UserID, trigger.TokenID, trigger.Kind, trigger.Revision, true).
+	prior := tx.Model(&Event{}).Where("user_id = ? AND kind = ? AND revision = ? AND counted = ?", trigger.UserID, trigger.Kind, trigger.Revision, true).
 		Where("created > ? AND started > ?", state.ScoreSince, state.ScoreAfter)
 	if trigger.ID > 0 {
 		prior = prior.Where("id < ?", trigger.ID)
 	}
+	if state.Scope == "user" {
+		// Require repeated explicit refusals of the same class on each of
+		// two distinct keys. An isolated refusal cannot restrict an account.
+		var counts []struct {
+			TokenID int
+			Hits    int
+		}
+		err := prior.Where("token_id > 0 AND category = ?", trigger.Category).Select("token_id, COUNT(*) AS hits").Group("token_id").Scan(&counts).Error
+		if err != nil {
+			return false, err
+		}
+		current, other := 1, false
+		for _, row := range counts {
+			if row.TokenID == trigger.TokenID {
+				current += row.Hits
+			} else if row.Hits >= state.Threshold {
+				other = true
+			}
+		}
+		return other && current >= state.Threshold, nil
+	}
+	prior = prior.Where("token_id = ?", trigger.TokenID)
 	if state.Scope != "token" {
 		prior = prior.Where("session = ?", trigger.Session)
 	}
@@ -588,10 +638,11 @@ func (state State) meetsThreshold(tx *gorm.DB, trigger Event) (bool, error) {
 	}
 	// A single weak session can only escalate on repeated explicit upstream
 	// security signals. Generic content filters alone do not meet this rule.
-	if trigger.Reliable || (trigger.Category != "attack" && trigger.Category != "bio") {
+	securityCategories := []string{"attack", "cyber", "bio"}
+	if trigger.Reliable || !slices.Contains(securityCategories, trigger.Category) {
 		return false, nil
 	}
-	if err := prior.Where("category IN ?", []string{"attack", "bio"}).Count(&count).Error; err != nil {
+	if err := prior.Where("category IN ?", securityCategories).Count(&count).Error; err != nil {
 		return false, err
 	}
 	return count+1 >= int64(state.Threshold), nil
@@ -620,6 +671,32 @@ func (j Job) decide(tx *gorm.DB, e *Event, state *State, now int64) error {
 			e.Counted = false
 			e.Action = "observe"
 			return nil
+		}
+		if e.Category == "cyber" || e.Category == "bio" {
+			var account State
+			id := userID(e.UserID)
+			if err := tx.Where("id = ?", id).Limit(1).Find(&account).Error; err != nil {
+				return err
+			}
+			if account.ReleasedAt >= j.Started || (s.Mode == "enforce" && j.Started < account.ExpiresAt*int64(time.Second)) {
+				e.Counted, e.Action = false, "observe"
+				return nil
+			}
+			account.ID, account.UserID, account.Scope, account.LastSeen = id, e.UserID, "user", now
+			account.setWindow(max(2, (s.KeyRefusals+1)/2), cutoff)
+			met, err := account.meetsThreshold(tx, *e)
+			if err != nil {
+				return err
+			}
+			if met {
+				if s.Mode == "enforce" {
+					if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&account).Error; err != nil {
+						return err
+					}
+				}
+				*state, e.Scope = account, "user"
+				return nil
+			}
 		}
 		key.setWindow(s.KeyRefusals, cutoff)
 		met, err := key.meetsThreshold(tx, *e)
@@ -694,9 +771,9 @@ func Review(db *gorm.DB, id int64, action string, actor int, now time.Time) erro
 		}
 		ids := []string{e.Session}
 		if e.Kind == "upstream" {
-			ids = append(ids, KeyID(e.UserID, e.TokenID))
+			ids = append(ids, KeyID(e.UserID, e.TokenID), userID(e.UserID))
 		}
-		unlock := tx.Model(&State{}).Where("id IN ? AND expires_at > ?", ids, now.Unix())
+		unlock := tx.Model(&State{}).Where("expires_at > ? AND (id IN ? OR (scope = ? AND cause = ? AND user_id = ?))", now.Unix(), ids, "replay", id, e.UserID)
 		if action == "release" {
 			unlock = unlock.Where("cause = ?", id)
 		} else {

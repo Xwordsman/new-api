@@ -85,6 +85,9 @@ func newModerationJob(c *gin.Context, info *relaycommon.RelayInfo, s engine.Sett
 	in.Protocol = string(info.RelayFormat)
 	var session, weak, bodyDigest string
 	idempotency := c.GetHeader("Idempotency-Key")
+	if len(idempotency) > 256 {
+		idempotency = ""
+	}
 	for _, h := range []string{"X-Session-Id", "Session-Id", "X-Conversation-Id", "X-Claude-Code-Session-Id", "X-Deepseek-Harness-Session-Id"} {
 		if v := strings.TrimSpace(c.GetHeader(h)); v != "" && len(v) <= 256 {
 			session = v
@@ -98,7 +101,10 @@ func newModerationJob(c *gin.Context, info *relaycommon.RelayInfo, s engine.Sett
 	if info.RelayFormat == types.RelayFormatOpenAIRealtime {
 		in.Uninspected = "realtime_uninspected"
 	} else if storage, err := common.GetBodyStorage(c); err == nil {
-		if idempotency != "" && len(idempotency) <= 256 {
+		const maxBody = 32 << 20
+		multipart := strings.HasPrefix(c.ContentType(), "multipart/")
+		needDigest := idempotency != "" || s.Mode == "enforce"
+		if needDigest && (multipart || storage.Size() > maxBody) {
 			// Match the original payload, including any omitted or redacted parts.
 			if reader, err := storage.NewReader(); err == nil {
 				digest := sha256.New()
@@ -109,12 +115,11 @@ func newModerationJob(c *gin.Context, info *relaycommon.RelayInfo, s engine.Sett
 				}
 			}
 		}
-		const maxBody = 32 << 20
 		if storage.Size() > maxBody {
 			in.Uninspected = "body_limit"
 			in.Segments = largeModerationInput(info.Request)
 		} else {
-			if session == "" && !strings.HasPrefix(c.ContentType(), "multipart/") {
+			if session == "" && !multipart {
 				values, err := common.ReadBodyJSONFields(storage, "session_id", "conversation_id", "conversation.id", "conversation", "metadata.session_id", "metadata.user_id", "prompt_cache_key", "previous_response_id")
 				if err == nil {
 					for i, v := range values {
@@ -134,11 +139,14 @@ func newModerationJob(c *gin.Context, info *relaycommon.RelayInfo, s engine.Sett
 					}
 				}
 			}
-			if strings.HasPrefix(c.ContentType(), "multipart/") {
+			if multipart {
 				if err := requestcontent.ReadForReview(c.GetHeader("Content-Type"), storage, maxBody, 1<<20, &in, s.ReviewSystem()); err != nil {
 					in.Uninspected = "unsupported_payload"
 				}
 			} else if body, err := storage.Bytes(); err == nil {
+				if needDigest && len(body) > 0 {
+					bodyDigest = fmt.Sprintf("%x", sha256.Sum256(body))
+				}
 				in.Segments, in.Uninspected = requestcontent.ReviewConversation(body, in.Protocol, s.ReviewSystem())
 			} else {
 				in.Uninspected = "unsupported_payload"
@@ -182,7 +190,11 @@ func newModerationJob(c *gin.Context, info *relaycommon.RelayInfo, s engine.Sett
 		e.RequestID = common.NewRequestId()
 	}
 	logical := e.RequestID
-	if bodyDigest != "" {
+	if s.Mode == "enforce" && bodyDigest != "" {
+		purpose := fmt.Sprintf("replay:%d:%s:%s:%q:%q:%q:%q", s.Revision, scope, e.Session, in.Protocol, c.Request.URL.Path, e.Model, e.GroupName)
+		j.ReplayID = s.Digest(purpose, bodyDigest)
+	}
+	if idempotency != "" && bodyDigest != "" {
 		logical = fmt.Sprintf("retry:%d:%q:%q:%s:%s", s.Revision, idempotency, e.Model, e.Session, bodyDigest)
 	}
 	e.Fingerprint = s.Digest("review:"+scope, logical)
@@ -276,7 +288,9 @@ func moderationDenied(c *gin.Context, until int64) *types.NewAPIError {
 	RequestPolicy(c).AddEvent(PolicyEvent{ErrorCode: code, ErrorSource: "local", Decision: PolicyDecision{Action: "stop", Reason: "local_rejection", Source: "session_moderation"}, Health: "unchanged"})
 	body := i18n.T(c, message)
 	if j, ok := moderationJob(c); ok {
-		if strings.TrimSpace(j.Settings.BlockMessage) != "" {
+		if j.Event.Scope == "replay" {
+			body = i18n.T(c, i18n.MsgModerationReplay)
+		} else if strings.TrimSpace(j.Settings.BlockMessage) != "" {
 			body = j.Settings.BlockMessage
 		}
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), time.Second)
@@ -365,6 +379,7 @@ func checkSessionModeration(c *gin.Context, info *relaycommon.RelayInfo, s engin
 	rejected := rejectionDigest != ""
 	if rejected || !active || j.Event.RequestID != request {
 		c.Set("session-moderation-stop", false)
+		c.Set("session-moderation-recorded", "")
 		c.Set("session-moderation-error", nil)
 		if rejected && (s.Mode != "shadow" || !s.External) {
 			return nil
@@ -394,6 +409,7 @@ func checkSessionModeration(c *gin.Context, info *relaycommon.RelayInfo, s engin
 			return moderationUnavailable(c, err)
 		}
 		if until > now {
+			c.Set(moderationContext, j)
 			return moderationDenied(c, until)
 		}
 	}
@@ -432,6 +448,8 @@ func checkSessionModeration(c *gin.Context, info *relaycommon.RelayInfo, s engin
 		c.Header("Retry-After", "5")
 		denial = moderationUnavailable(c, errors.New("urgent review unavailable"))
 	case event.Scope != "":
+		j.Event.Scope = event.Scope
+		c.Set(moderationContext, j)
 		denial = moderationDenied(c, event.Created+int64(j.Settings.HoldMinutes)*60)
 	case event.Action == "block":
 		denial = moderationDenied(c, 0)
@@ -502,20 +520,27 @@ func ModerationTimings() []ModerationTiming {
 }
 
 func upstreamSafety(message string, codes ...string) string {
-	if strings.HasPrefix(strings.TrimSpace(message), "This content was flagged for possible biological risk.") {
+	message = strings.TrimSpace(message)
+	if strings.HasPrefix(message, "This content was flagged for possible biological risk.") {
 		return "biological_risk"
 	}
 	for _, v := range codes {
 		code := strings.ToLower(strings.TrimSpace(v))
 		switch code {
-		case "content_policy_violation", "content_filter", "safety_violation", "session_blocked_by_cyber_policy", "biological_risk", "session_blocked_by_bio_policy", "session_blocked_by_biological_policy":
+		case "content_policy_violation", "content_filter", "safety_violation",
+			"cyber_policy", "session_blocked_by_cyber_policy",
+			"biological_risk", "session_blocked_by_bio_policy", "session_blocked_by_biological_policy":
 			return code
 		}
+	}
+	// Some upstream adapters preserve the refusal message but discard the code.
+	if strings.HasPrefix(message, "This content was flagged for possible cybersecurity risk.") {
+		return "cyber_policy"
 	}
 	return ""
 }
 
-// Plain upstream errors lose their body in the public error. Carry just the
+// Some upstream errors lose their original fields in the public error. Carry the
 // verified classification through the normal error and retry path.
 type moderationRefusal struct {
 	error
@@ -535,30 +560,53 @@ func moderationError(err *types.NewAPIError) string {
 		code, _ := v.Code.(string)
 		return upstreamSafety(v.Message, code, v.Type, string(err.GetErrorCode()))
 	case types.ClaudeError:
-		return upstreamSafety(v.Message, v.Type)
+		return upstreamSafety(v.Message, v.Type, string(err.GetErrorCode()))
 	}
 	return upstreamSafety("", string(err.GetErrorCode()))
 }
 
-// ObserveSessionModerationSafety reads only protocol error fields, never text
-// generated by an assistant or a tool. Also used for HTTP 200 and SSE failures.
-func ObserveSessionModerationSafety(c *gin.Context, info *relaycommon.RelayInfo, data string) {
-	if _, ok := moderationJob(c); !ok || !gjson.Valid(data) {
-		return
-	}
-	root := gjson.Parse(data)
+// Read only protocol error fields, never text generated by an assistant or a tool.
+func moderationSafetyCode(root gjson.Result) string {
 	for _, path := range []string{"error", "response.error"} {
 		field := root.Get(path)
 		if field.IsObject() {
 			code := upstreamSafety(field.Get("message").String(), field.Get("code").String(), field.Get("type").String())
 			if code != "" {
-				recordUpstreamModeration(c, info, code)
-				return
+				return code
 			}
 		}
 	}
 	if root.Get("type").String() == "error" {
-		recordUpstreamModeration(c, info, upstreamSafety(root.Get("message").String(), root.Get("code").String()))
+		return upstreamSafety(root.Get("message").String(), root.Get("code").String())
+	}
+	return ""
+}
+
+// UpstreamSafetyError turns an explicit error inside an HTTP 200 envelope into
+// a terminal upstream rejection, independent of the moderation policy mode.
+func UpstreamSafetyError(c *gin.Context, info *relaycommon.RelayInfo, data string) *types.NewAPIError {
+	if !strings.Contains(data, `"error"`) || !gjson.Valid(data) {
+		return nil
+	}
+	code := moderationSafetyCode(gjson.Parse(data))
+	if code == "" {
+		return nil
+	}
+	info.PerformanceBusinessRejection = true
+	info.StreamStatus.MarkFailed(code, "invalid_request_error", http.StatusBadRequest)
+	return types.WithOpenAIError(types.OpenAIError{
+		Code: code, Type: "invalid_request_error", Message: i18n.T(c, i18n.MsgModerationRefused),
+	}, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+}
+
+// ObserveSessionModerationSafety also handles HTTP 200 and SSE failures.
+func ObserveSessionModerationSafety(c *gin.Context, info *relaycommon.RelayInfo, data string) {
+	if _, ok := moderationJob(c); !ok || !gjson.Valid(data) {
+		return
+	}
+	root := gjson.Parse(data)
+	if code := moderationSafetyCode(root); code != "" {
+		recordUpstreamModeration(c, info, code)
 		return
 	}
 	if reason := root.Get("promptFeedback.blockReason").String(); reason != "" {
@@ -602,10 +650,13 @@ func recordUpstreamModeration(c *gin.Context, info *relaycommon.RelayInfo, code 
 	category := "other"
 	if strings.Contains(code, "bio") {
 		category = "bio"
-	} else if strings.Contains(code, "cyber") {
-		category = "attack"
+	} else if code == "cyber_policy" || code == "session_blocked_by_cyber_policy" {
+		category = "cyber"
 	}
 	recorded := recordModeration(j, engine.Assessment{Verdict: code, Category: category, Source: "upstream"})
+	if recorded.ID > 0 || recorded.Action == "duplicate" {
+		c.Set("session-moderation-recorded", e.RequestID)
+	}
 	if recorded.ID == 0 || !review.Settings.External || !review.Settings.HasReviewInput(review.Sample) {
 		return
 	}

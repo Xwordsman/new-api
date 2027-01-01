@@ -44,6 +44,7 @@ export function useRecordColumns(props: {
   grouped: boolean
   onUser: (id: number) => void
   onDetails: (id: number) => void
+  onTimeline: (id: number) => void
   onRelease: (id: number) => void
 }) {
   const { t } = useTranslation()
@@ -104,6 +105,21 @@ export function useRecordColumns(props: {
       header: t('API Keys'),
       cell: ({ row }) => number(row.original.keys),
     },
+    {
+      id: 'timeline',
+      header: t('Action'),
+      enableHiding: false,
+      size: 150,
+      cell: ({ row }) => (
+        <Button
+          variant='link'
+          size='sm'
+          onClick={() => props.onTimeline(row.original.user_id)}
+        >
+          {t('Moderation records')}
+        </Button>
+      ),
+    },
   ]
   const sessions: ColumnDef<Session>[] = [
     username,
@@ -126,7 +142,7 @@ export function useRecordColumns(props: {
       header: t('Session'),
       size: 200,
       cell: ({ row: { original } }) =>
-        original.scope !== 'token' ? (
+        ['session', 'input'].includes(original.scope) ? (
           <div className='flex flex-wrap items-center gap-1'>
             <span title={original.id} className='font-mono'>
               {original.id.slice(0, 12)}
@@ -151,14 +167,18 @@ export function useRecordColumns(props: {
       header: t('Requests'),
       size: 92,
       cell: ({ row }) =>
-        row.original.scope === 'input' ? '—' : number(row.original.requests),
+        ['input', 'user', 'replay'].includes(row.original.scope)
+          ? '—'
+          : number(row.original.requests),
     },
     {
       accessorKey: 'next_check',
       header: t('Next review'),
       size: 104,
       cell: ({ row }) =>
-        row.original.scope === 'input' ? '—' : number(row.original.next_check),
+        ['input', 'user', 'replay'].includes(row.original.scope)
+          ? '—'
+          : number(row.original.next_check),
     },
     {
       accessorKey: 'last_seen',
