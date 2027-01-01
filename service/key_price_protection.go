@@ -19,6 +19,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/groupdiscount"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -43,6 +44,10 @@ func CaptureTokenGroupPrices(db *gorm.DB, token *model.Token, now time.Time) (st
 		}
 		return routeHash, map[string]float64{ticket.Route: ticket.Ratio}, nil
 	}
+	usable, err := userUsableGroups(db, user.Group)
+	if err != nil {
+		return "", nil, err
+	}
 	if token.Group == "" {
 		groups = []string{user.Group}
 	}
@@ -52,15 +57,15 @@ func CaptureTokenGroupPrices(db *gorm.DB, token *model.Token, now time.Time) (st
 			return "", nil, err
 		}
 		if len(groups) == 0 {
-			groups = GetUserAutoGroup(user.Group)
+			groups = setting.GetAutoGroups()
 		} else {
-			groups = FilterUserTokenAutoGroups(user.Group, groups)
+			groups = usable.filterAuto(groups, setting.GetMaxTokenAutoGroups())
 		}
 	}
 	rates := make(map[string]float64, len(groups))
 	prices := groupdiscount.Default.CaptureForUser(token.UserId, now)
 	for _, group := range groups {
-		if !IsUserSelectableGroup(user.Group, group) {
+		if !usable.Selectable(group) {
 			continue
 		}
 		ratio := prices.Resolve(user.Group, group).GroupRatio

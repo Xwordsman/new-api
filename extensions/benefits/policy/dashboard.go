@@ -43,9 +43,12 @@ func Dashboard(db *gorm.DB, user int, now int64) (gin.H, error) {
 			return err
 		}
 		var tickets []Ticket
-		err = tx.Omit("pool").Where("owner = ? AND ((state IN ? AND deadline > ?) OR (state = ? AND ends > ?))",
+		err = tx.Where("owner = ? AND ((state IN ? AND deadline > ?) OR (state = ? AND ends > ?))",
 			user, []string{"reserved", "ready"}, c.Clock, "active", c.Clock).Order("starts,id").Find(&tickets).Error
 		if err != nil {
+			return err
+		}
+		if err := c.resolveTickets(tx, tickets); err != nil {
 			return err
 		}
 		if grant.State == "active" && grant.ExpiresAt <= now {

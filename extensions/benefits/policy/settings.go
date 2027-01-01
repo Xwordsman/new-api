@@ -11,9 +11,12 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/extensions/referral/ledger"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	_ "golang.org/x/image/webp"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -26,7 +29,6 @@ var (
 	ErrUnavailable = common.NewMessage("This benefit is unavailable, expired or already claimed.")
 	ErrLimit       = common.NewMessage("The benefit limit has been reached.")
 	ErrConflict    = common.NewMessage("Refresh the benefits page and try again.")
-	groupID        = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,48}$`)
 	qqID           = regexp.MustCompile(`^[1-9][0-9]{4,11}$`)
 )
 
@@ -50,8 +52,6 @@ type Settings struct {
 	AllowTrial    bool            `json:"allowTrial"`
 	Rules         map[string]Rule `json:"rules"`
 	Group         string          `json:"group"`
-	Pool          string          `json:"pool"`
-	Models        []string        `json:"models"`
 	ClaimDays     int             `json:"claimDays"`
 	Qualification string          `json:"qualification"`
 	MaxInvites    int             `json:"maxInvites"`
@@ -98,7 +98,6 @@ func Defaults() Settings {
 			"payment": {Hours: 6, Ratio: 0.001, Cap: 20},
 			"spend":   {Hours: 12, Ratio: 0.001, Cap: 30},
 		},
-		Group: "invite-trial", Pool: "default", Models: []string{"gpt-5-mini", "gpt-5-nano"},
 		ClaimDays: 7, Qualification: "usage", MaxInvites: 10, FirstPayment: 10, Spend: 5,
 		Concurrency: 1, RPM: 10, DailyCap: 30, InviteBudget: 1000,
 		QQName: "Moto API 官方交流群", QQNumber: "1135947685", QQLink: "https://qm.qq.com/q/9HcNGEAwuI",
@@ -116,7 +115,16 @@ func Migrate(db *gorm.DB) error {
 // real payment timestamps are always compared in wall-clock time.
 type Campaign struct {
 	Settings
-	Clock int64 `json:"clock"`
+	Clock  int64 `json:"clock"`
+	legacy *legacyRoute
+}
+
+// Old installations used a virtual name and a shared pool (often default).
+// Keep their existing grants until an administrator explicitly picks a group.
+type legacyRoute struct {
+	name   string
+	Pool   string   `json:"pool"`
+	Models []string `json:"models"`
 }
 
 func Read(db *gorm.DB, now int64, image bool) (Campaign, error) {
@@ -130,12 +138,57 @@ func Read(db *gorm.DB, now int64, image bool) (Campaign, error) {
 	if row.FrozenAt > 0 {
 		now = row.FrozenAt
 	}
-	c := Campaign{Clock: now - row.Offset}
-	if err := common.UnmarshalJsonStr(row.Data, &c.Settings); err != nil {
+	var stored struct {
+		Settings
+		legacyRoute
+	}
+	if err := common.UnmarshalJsonStr(row.Data, &stored); err != nil {
 		return Campaign{}, err
+	}
+	c := Campaign{Settings: stored.Settings, Clock: now - row.Offset}
+	if stored.Pool != "" {
+		stored.name = c.Group
+		c.legacy = &stored.legacyRoute
+		c.Group = ""
 	}
 	c.QR = row.QR
 	return c, nil
+}
+
+// A pause freezes coupons but keeps the group reserved. Disabling releases it.
+func ExclusiveGroup(db *gorm.DB) (string, error) {
+	if model.ManualTrialSignup == nil {
+		return "", nil
+	}
+	var row Config
+	if err := db.Select("data").First(&row, 1).Error; err != nil {
+		return "", err
+	}
+	var current struct {
+		Enabled bool
+		Group   string
+		Pool    string
+	}
+	if err := common.UnmarshalJsonStr(row.Data, &current); err != nil {
+		return "", err
+	}
+	if !current.Enabled || current.Pool != "" {
+		return "", nil
+	}
+	return current.Group, nil
+}
+
+func SelectableGroup(group string) bool {
+	return strings.TrimSpace(group) != "" && utf8.RuneCountInString(group) <= 64 &&
+		group != "auto" && !strings.HasPrefix(group, Prefix) && ratio_setting.ContainsGroupRatio(group)
+}
+
+func (s Settings) groupModels(db *gorm.DB) ([]string, error) {
+	if !SelectableGroup(s.Group) {
+		return []string{}, nil
+	}
+	models, err := model.EnabledModelsByGroup(db, []string{s.Group})
+	return models[s.Group], err
 }
 
 func quota(usd float64) int {
@@ -147,16 +200,11 @@ func quota(usd float64) int {
 }
 
 func (s Settings) valid() bool {
-	if !groupID.MatchString(s.Group) || s.Group == "auto" || s.Pool == "" || len(s.Pool) > 128 || s.Pool == "auto" || strings.HasPrefix(s.Pool, Prefix) {
+	if (s.Enabled || s.Group != "") && !SelectableGroup(s.Group) {
 		return false
 	}
-	if len(s.Models) == 0 || len(s.Models) > 100 || len(s.Rules) != 4 {
+	if len(s.Rules) != 4 {
 		return false
-	}
-	for _, m := range s.Models {
-		if m == "" || len(m) > 128 || strings.TrimSpace(m) != m || strings.ContainsAny(m, "*,") {
-			return false
-		}
 	}
 	if !slices.Contains([]string{"usage", "either", "payment"}, s.Qualification) || s.CostRatio < 0 || s.CostRatio > 100 || math.IsNaN(s.CostRatio) || s.FirstPayment <= 0 || s.FirstPayment > 1000000 {
 		return false
@@ -219,6 +267,15 @@ func Save(db *gorm.DB, s Settings, actor int, now int64) error {
 		}
 		if row.Version != s.Version {
 			return ErrConflict
+		}
+		if s.Enabled && !s.Paused {
+			models, err := s.groupModels(tx)
+			if err != nil {
+				return err
+			}
+			if len(models) == 0 {
+				return ErrInvalid
+			}
 		}
 		if s.Enabled && s.Issuing && (s.InvitedOnly || s.Rules["invite"].Enabled || s.Rules["payment"].Enabled || s.Rules["spend"].Enabled) {
 			referral, err := ledger.GetSettings(tx)

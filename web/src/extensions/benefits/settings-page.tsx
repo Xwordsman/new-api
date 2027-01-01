@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Ticket } from 'lucide-react'
+import { ExternalLink, Ticket } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -25,7 +25,7 @@ import { toast } from 'sonner'
 import { ErrorState } from '@/components/error-state'
 import { SectionPageLayout } from '@/components/layout'
 import { LoadingState } from '@/components/loading-state'
-import { TagInput } from '@/components/tag-input'
+import { StatusBadge, StatusBadgeList } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -55,7 +55,7 @@ export function BenefitsSettingsPage() {
   const query = useQuery({
     queryKey: ['benefits', 'settings'],
     queryFn: getSettings,
-    refetchOnWindowFocus: false,
+    refetchOnWindowFocus: true,
   })
   return (
     <SectionPageLayout>
@@ -66,6 +66,19 @@ export function BenefitsSettingsPage() {
       >
         {t('Benefits center')}
       </SectionPageLayout.Title>
+      <SectionPageLayout.Actions>
+        <Button
+          variant='outline'
+          render={
+            <a href='/benefits' target='_blank' rel='noopener noreferrer' />
+          }
+        >
+          {query.data?.settings.enabled
+            ? t('Benefits center')
+            : t('Preview {{name}}', { name: t('Benefits center') })}
+          <ExternalLink aria-hidden />
+        </Button>
+      </SectionPageLayout.Actions>
       <SectionPageLayout.Content>
         {query.isPending && <LoadingState />}
         {query.isError && <ErrorState onRetry={() => void query.refetch()} />}
@@ -87,7 +100,10 @@ function Editor({ data }: { data: AdminData }) {
   const client = useQueryClient()
   const [draft, setDraft] = useState(data.settings)
   const [reading, setReading] = useState(false)
-  const { stats, pools, unit } = data
+  const { stats, groups, unit } = data
+  const selected = groups.find((group) => group.name === draft.group)
+  const groupRequired =
+    draft.enabled && (!selected || (!draft.paused && !selected.models.length))
   const update = (fields: Partial<Settings>) =>
     setDraft((current) => ({ ...current, ...fields }))
   const mutation = useMutation({
@@ -98,6 +114,10 @@ function Editor({ data }: { data: AdminData }) {
         client.invalidateQueries({ queryKey: ['benefits'] }),
         client.invalidateQueries({ queryKey: STATUS_QUERY_KEY }),
         client.invalidateQueries({ queryKey: ['user-groups'] }),
+        client.invalidateQueries({ queryKey: ['user-models'] }),
+        client.invalidateQueries({ queryKey: ['token-auto-groups'] }),
+        client.invalidateQueries({ queryKey: ['playground-groups'] }),
+        client.invalidateQueries({ queryKey: ['playground-models'] }),
       ])
       toast.success(t('Settings saved'))
     },
@@ -191,7 +211,8 @@ function Editor({ data }: { data: AdminData }) {
       className='w-full max-w-5xl'
       onSubmit={(event) => {
         event.preventDefault()
-        mutation.mutate(draft)
+        if (reading || groupRequired || mutation.isPending) return
+        mutation.mutate({ ...draft, group: selected?.name ?? '' })
       }}
     >
       <fieldset className='grid min-w-0 gap-5' disabled={mutation.isPending}>
@@ -285,51 +306,58 @@ function Editor({ data }: { data: AdminData }) {
         <SettingsCard
           title={t('Coupon group')}
           description={t(
-            'Activate a coupon and choose its group for an API key. Expired keys stop working.'
+            'When enabled, only active coupons can use this group. Its models follow the channel settings automatically.'
           )}
         >
           <SettingsFormGrid>
-            <div className='grid gap-2'>
-              <Label htmlFor='benefit-group'>
-                {t('Group name')} · benefits:
-              </Label>
-              <Input
-                id='benefit-group'
-                required
-                maxLength={48}
-                value={draft.group}
-                onChange={(e) => update({ group: e.target.value })}
-              />
-            </div>
-            <div className='grid gap-2'>
-              <Label htmlFor='pool'>{t('Channel pool')}</Label>
+            <div className='grid min-w-0 gap-2'>
+              <Label htmlFor='benefit-group'>{t('Group name')}</Label>
               <NativeSelect
-                id='pool'
-                required
-                value={pools.includes(draft.pool) ? draft.pool : ''}
-                onChange={(e) => update({ pool: e.target.value })}
+                id='benefit-group'
+                className='w-full min-w-0'
+                required={draft.enabled}
+                value={selected?.name ?? ''}
+                onChange={(e) => update({ group: e.target.value })}
               >
-                <NativeSelectOption value='' disabled>
-                  —
+                <NativeSelectOption value='' disabled={draft.enabled}>
+                  {groups.length ? t('Select a group') : t('No group found.')}
                 </NativeSelectOption>
-                {pools.map((group) => (
-                  <NativeSelectOption key={group} value={group}>
-                    {group}
+                {groups.map(({ name }) => (
+                  <NativeSelectOption key={name} value={name}>
+                    {name}
                   </NativeSelectOption>
                 ))}
               </NativeSelect>
             </div>
             {numeric('claimDays', t('Days to claim and activate'))}
-            <div className='grid gap-2'>
-              <Label htmlFor='benefit-models'>{t('Models')}</Label>
-              <TagInput
-                id='benefit-models'
-                value={draft.models}
-                maxTags={100}
-                maxLength={128}
-                onChange={(models) => update({ models })}
-              />
-            </div>
+            {selected && (
+              <div
+                className='col-span-full grid min-w-0 gap-2'
+                aria-live='polite'
+              >
+                <span className='text-sm font-medium'>
+                  {t('Available models')} (
+                  {formatNumber(selected.models.length)})
+                </span>
+                <StatusBadgeList
+                  className='max-h-36 flex-wrap overflow-y-auto'
+                  items={selected.models}
+                  max={selected.models.length}
+                  empty={
+                    <span className='text-muted-foreground text-sm'>
+                      {t('No models available')}
+                    </span>
+                  }
+                  renderItem={(name) => (
+                    <StatusBadge
+                      label={name}
+                      variant='neutral'
+                      copyable={false}
+                    />
+                  )}
+                />
+              </div>
+            )}
             {numeric('concurrency', t('Concurrency'))}
             {numeric('rpm', 'RPM')}
             {numeric('dailyCap', `${t('Daily limit')} (USD)`, 0.000001)}
@@ -445,7 +473,7 @@ function Editor({ data }: { data: AdminData }) {
         <div className='bg-card/95 sticky bottom-2 z-10 flex justify-end rounded-xl border p-3 shadow-sm'>
           <Button
             type='submit'
-            disabled={reading || !draft.models.length || mutation.isPending}
+            disabled={reading || groupRequired || mutation.isPending}
           >
             {t('Save changes')}
           </Button>

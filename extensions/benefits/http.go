@@ -4,8 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
-	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -13,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/extensions/registrationrisk/guard"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -21,7 +20,7 @@ import (
 
 func RegisterRoutes(api *gin.RouterGroup) {
 	group := api.Group("/extensions/benefits", middleware.DisableCache())
-	group.GET("/public", public)
+	group.GET("/public", middleware.TryUserAuth(), public)
 	group.GET("/me", middleware.UserAuth(), dashboard)
 	group.POST("/claim", middleware.UserAuth(), middleware.StrictSessionCookieOriginGuard(), middleware.UserCriticalRateLimit("benefits"), claim)
 	group.GET("/settings", middleware.RootAuth(), settings)
@@ -48,7 +47,7 @@ func public(ctx *gin.Context) {
 		fail(ctx, err)
 		return
 	}
-	if !c.Enabled {
+	if !c.Enabled && ctx.GetInt("role") < common.RoleAdminUser {
 		common.ApiSuccess(ctx, gin.H{"enabled": false})
 		return
 	}
@@ -68,11 +67,10 @@ func public(ctx *gin.Context) {
 			inviteFull = float64(counter.Count)/common.QuotaPerUnit+c.Rules["invite"].Cap > c.InviteBudget+1e-9
 		}
 	}
-	c.Pool = ""
 	c.CostRatio = 0
 	c.Budget = 0
 	c.InviteBudget = 0
-	common.ApiSuccess(ctx, gin.H{"enabled": true, "campaign": c, "trialFull": trialFull, "inviteFull": inviteFull, "now": now, "unit": common.QuotaPerUnit})
+	common.ApiSuccess(ctx, gin.H{"enabled": c.Enabled, "campaign": c, "trialFull": trialFull, "inviteFull": inviteFull, "now": now, "unit": common.QuotaPerUnit})
 }
 
 func dashboard(ctx *gin.Context) {
@@ -112,13 +110,21 @@ func settings(ctx *gin.Context) {
 		fail(ctx, err)
 		return
 	}
-	var pools []string
+	var names []string
 	for group := range ratio_setting.GetGroupRatioCopy() {
-		if group != "auto" && !strings.HasPrefix(group, policy.Prefix) {
-			pools = append(pools, group)
+		if policy.SelectableGroup(group) {
+			names = append(names, group)
 		}
 	}
-	slices.Sort(pools)
+	models, err := model.EnabledModelsByGroup(db, names)
+	if err != nil {
+		fail(ctx, err)
+		return
+	}
+	groups := make([]gin.H, 0, len(names))
+	for _, name := range setting.OrderGroupNames(names) {
+		groups = append(groups, gin.H{"name": name, "models": models[name]})
+	}
 	var stats struct {
 		Invited   int64
 		Qualified int64
@@ -154,17 +160,20 @@ func settings(ctx *gin.Context) {
 	stats.Activated = summary.Activated
 	stats.Paid = summary.Paid
 	stats.Original = summary.Original
-	common.ApiSuccess(ctx, gin.H{"settings": c.Settings, "pools": pools, "stats": stats, "unit": common.QuotaPerUnit})
+	common.ApiSuccess(ctx, gin.H{"settings": c.Settings, "groups": groups, "stats": stats, "unit": common.QuotaPerUnit})
 }
 
 func save(ctx *gin.Context) {
-	var input policy.Settings
+	var input struct {
+		policy.Settings
+		Pool string `json:"pool"` // Older clients sent an alias in group.
+	}
 	ctx.Request.Body = http.MaxBytesReader(ctx.Writer, ctx.Request.Body, 400000)
-	if err := ctx.ShouldBindJSON(&input); err != nil || !ratio_setting.ContainsGroupRatio(input.Pool) {
+	if err := ctx.ShouldBindJSON(&input); err != nil || input.Pool != "" {
 		fail(ctx, policy.ErrInvalid)
 		return
 	}
-	if err := policy.Save(model.DB.WithContext(ctx.Request.Context()), input, ctx.GetInt("id"), time.Now().Unix()); err != nil {
+	if err := policy.Save(model.DB.WithContext(ctx.Request.Context()), input.Settings, ctx.GetInt("id"), time.Now().Unix()); err != nil {
 		fail(ctx, err)
 		return
 	}

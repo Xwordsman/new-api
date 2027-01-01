@@ -9,6 +9,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	benefits "github.com/QuantumNous/new-api/extensions/benefits/policy"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relay"
@@ -277,7 +278,13 @@ func ListModels(c *gin.Context, modelType int) {
 		return
 	}
 	ownerGroups := groups.ownerGroups
-	models := service.GetGroupsEnabledModels(ownerGroups)
+	var models []string
+	if request := benefits.Current(c); request != nil {
+		ownerGroups = []string{request.Ticket.Pool}
+		models = request.Ticket.Models
+	} else {
+		models = service.GetGroupsEnabledModels(ownerGroups)
+	}
 	for _, modelName := range models {
 		if !policy.allows(modelName) {
 			continue

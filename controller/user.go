@@ -12,6 +12,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/extensions"
+	benefits "github.com/QuantumNous/new-api/extensions/benefits/policy"
 	"github.com/QuantumNous/new-api/extensions/registrationrisk"
 	"github.com/QuantumNous/new-api/extensions/registrationrisk/guard"
 	"github.com/QuantumNous/new-api/i18n"
@@ -27,6 +28,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 
 	"github.com/gin-gonic/gin"
+	"github.com/samber/lo"
 	"gorm.io/gorm"
 )
 
@@ -685,11 +687,14 @@ func GetUserModels(c *gin.Context) {
 			groupsToQuery = []string{group}
 		}
 	}
-	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"message": "",
-		"data":    service.GetGroupsEnabledModels(groupsToQuery),
-	})
+	models := service.GetGroupsEnabledModels(groupsToQuery)
+	if model.ManualTrialSignup != nil && (group == "" || strings.HasPrefix(group, benefits.Prefix)) {
+		ticket, err := benefits.Active(model.DB.WithContext(c.Request.Context()), id, time.Now().Unix())
+		if err == nil && (group == "" || group == ticket.Route) {
+			models = lo.Uniq(append(models, ticket.Models...))
+		}
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "message": "", "data": models})
 }
 
 func UpdateUser(c *gin.Context) {

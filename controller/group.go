@@ -55,7 +55,7 @@ func GetUserGroups(c *gin.Context) {
 	}
 	if userId > 0 && model.ManualTrialSignup != nil {
 		if ticket, err := benefits.Active(model.DB.WithContext(c.Request.Context()), userId, time.Now().Unix()); err == nil {
-			usableGroups[ticket.Route] = map[string]any{"ratio": ticket.Ratio, "desc": ticket.Route, "models": ticket.Models}
+			usableGroups[ticket.Route] = map[string]any{"ratio": ticket.Ratio, "desc": "Coupon group", "models": ticket.Models}
 		}
 	}
 	groupNames := make([]string, 0, len(usableGroups))

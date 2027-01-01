@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/extensions/referral/ledger"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -92,6 +94,28 @@ func RevokeRefunds(db *gorm.DB, clock int64) error {
 	return nil
 }
 
+// Coupon duration and price are fixed at issue. Routing follows the current
+// campaign, including coupons issued before a channel or group change.
+func (c Campaign) resolveTickets(tx *gorm.DB, tickets []Ticket) error {
+	if len(tickets) == 0 || c.legacy != nil {
+		return nil
+	}
+	models, err := c.groupModels(tx)
+	if err != nil {
+		return err
+	}
+	for i := range tickets {
+		tickets[i].Pool = c.Group
+		tickets[i].Route = Prefix + c.Group
+		tickets[i].Models = models
+	}
+	return nil
+}
+
+func (t Ticket) AllowsModel(name string) bool {
+	return slices.Contains(t.Models, name) || slices.Contains(t.Models, ratio_setting.RoutingMatchModelName(name))
+}
+
 func active(tx *gorm.DB, c Campaign, user int) (Ticket, error) {
 	if !c.Enabled || c.Paused || user <= 0 {
 		return Ticket{}, ErrUnavailable
@@ -110,7 +134,13 @@ func active(tx *gorm.DB, c Campaign, user int) (Ticket, error) {
 	if len(queue) == 0 || queue[0].Starts > c.Clock {
 		return Ticket{}, ErrUnavailable
 	}
+	if err := c.resolveTickets(tx, queue[:1]); err != nil {
+		return Ticket{}, err
+	}
 	t := queue[0]
+	if len(t.Models) == 0 {
+		return Ticket{}, ErrUnavailable
+	}
 	ok, err = t.valid(tx)
 	if err != nil {
 		return Ticket{}, err
@@ -136,7 +166,18 @@ func Active(db *gorm.DB, user int, now int64) (Ticket, error) {
 
 func Permitted(db *gorm.DB, user int, group string) bool {
 	if !strings.HasPrefix(group, Prefix) {
-		return true
+		exclusive, err := ExclusiveGroup(db)
+		if err != nil || exclusive == "" {
+			return err == nil
+		}
+		if group == "" {
+			var account model.User
+			if err := db.Select("group").Take(&account, user).Error; err != nil {
+				return false
+			}
+			group = account.Group
+		}
+		return group != exclusive
 	}
 	t, err := Active(db, user, time.Now().Unix())
 	return err == nil && t.Route == group
@@ -145,7 +186,7 @@ func Permitted(db *gorm.DB, user int, group string) bool {
 // Reserve serializes admissions across keys and instances for one account.
 // A request finishing above its estimate closes the coupon for subsequent calls.
 func (r *Request) Reserve(db *gorm.DB, id, model string, estimate int, now int64) error {
-	if id == "" || len(id) > 64 || estimate <= 0 || !slices.Contains(r.Ticket.Models, model) {
+	if id == "" || len(id) > 64 || estimate <= 0 || !r.Ticket.AllowsModel(model) {
 		return ErrUnavailable
 	}
 	err := db.Transaction(func(tx *gorm.DB) error {
@@ -161,7 +202,7 @@ func (r *Request) Reserve(db *gorm.DB, id, model string, estimate int, now int64
 		if err != nil {
 			return err
 		}
-		if t.ID != r.Ticket.ID {
+		if t.ID != r.Ticket.ID || t.Pool != r.Ticket.Pool || t.Route != r.Ticket.Route || !t.AllowsModel(model) {
 			return ErrUnavailable
 		}
 		var stats struct{ Inflight, Recent, Daily, Held int64 }

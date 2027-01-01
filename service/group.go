@@ -12,9 +12,25 @@ import (
 	"github.com/QuantumNous/new-api/setting/groupdiscount"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
-func GetUserUsableGroups(userGroup string) map[string]string {
+type UsableGroups map[string]string
+
+func GetUserUsableGroups(userGroup string) UsableGroups {
+	groups, err := userUsableGroups(model.DB, userGroup)
+	if err != nil {
+		common.SysError("load exclusive benefit group: " + err.Error())
+		return UsableGroups{}
+	}
+	return groups
+}
+
+func userUsableGroups(db *gorm.DB, userGroup string) (UsableGroups, error) {
+	exclusive, err := benefits.ExclusiveGroup(db)
+	if err != nil {
+		return nil, err
+	}
 	groupsCopy := setting.GetUserUsableGroupsCopy()
 	if userGroup != "" {
 		specialSettings, b := ratio_setting.GetGroupRatioSetting().GroupSpecialUsableGroup.Get(userGroup)
@@ -42,11 +58,11 @@ func GetUserUsableGroups(userGroup string) map[string]string {
 		}
 	}
 	for name := range groupsCopy {
-		if strings.HasPrefix(name, benefits.Prefix) {
+		if name == exclusive || strings.HasPrefix(name, benefits.Prefix) {
 			delete(groupsCopy, name)
 		}
 	}
-	return groupsCopy
+	return groupsCopy, nil
 }
 
 func GroupInUserUsableGroups(userGroup, groupName string) bool {
@@ -55,37 +71,31 @@ func GroupInUserUsableGroups(userGroup, groupName string) bool {
 }
 
 func IsUserSelectableGroup(userGroup, groupName string) bool {
-	if groupName == "" || groupName == "auto" {
-		return false
-	}
-	return GroupInUserUsableGroups(userGroup, groupName) && ratio_setting.ContainsGroupRatio(groupName)
+	return GetUserUsableGroups(userGroup).Selectable(groupName)
+}
+
+func (groups UsableGroups) Selectable(name string) bool {
+	_, allowed := groups[name]
+	return allowed && name != "" && name != "auto" && ratio_setting.ContainsGroupRatio(name)
 }
 
 // GetUserAutoGroup 根据用户分组获取自动分组设置
 func GetUserAutoGroup(userGroup string) []string {
-	autoGroups := make([]string, 0)
-	seen := make(map[string]struct{})
-	for _, group := range setting.GetAutoGroups() {
-		if !IsUserSelectableGroup(userGroup, group) {
-			continue
-		}
-		if _, ok := seen[group]; ok {
-			continue
-		}
-		seen[group] = struct{}{}
-		autoGroups = append(autoGroups, group)
-	}
-	return autoGroups
+	groups := setting.GetAutoGroups()
+	return GetUserUsableGroups(userGroup).filterAuto(groups, len(groups))
 }
 
 // FilterUserTokenAutoGroups applies current permissions before the current
 // per-token limit. It intentionally does not fall back to the global Auto list.
 func FilterUserTokenAutoGroups(userGroup string, groups []string) []string {
-	maxCount := setting.GetMaxTokenAutoGroups()
+	return GetUserUsableGroups(userGroup).filterAuto(groups, setting.GetMaxTokenAutoGroups())
+}
+
+func (usable UsableGroups) filterAuto(groups []string, maxCount int) []string {
 	filtered := make([]string, 0, min(len(groups), maxCount))
 	seen := make(map[string]struct{})
 	for _, group := range groups {
-		if !IsUserSelectableGroup(userGroup, group) {
+		if !usable.Selectable(group) {
 			continue
 		}
 		if _, ok := seen[group]; ok {

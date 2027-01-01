@@ -49,6 +49,33 @@ func GetGroupEnabledModels(group string) []string {
 	return models
 }
 
+// EnabledModelsByGroup reads the current channel configuration in the caller's
+// transaction. Match names exactly even on case-insensitive database collations.
+func EnabledModelsByGroup(db *gorm.DB, groups []string) (map[string][]string, error) {
+	result := make(map[string][]string, len(groups))
+	for _, group := range groups {
+		result[group] = []string{}
+	}
+	if len(groups) == 0 {
+		return result, nil
+	}
+	var rows []Ability
+	err := db.Select("group", "model").Where(map[string]any{"group": groups, "enabled": true}).Find(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		if _, ok := result[row.Group]; ok && row.Model != "" {
+			result[row.Group] = append(result[row.Group], row.Model)
+		}
+	}
+	for group, names := range result {
+		slices.Sort(names)
+		result[group] = slices.Compact(names)
+	}
+	return result, nil
+}
+
 // PluginReadChannels retains the channel and group behind each visible
 // model. A model name alone cannot establish which plugin or project owns it.
 func PluginReadChannels(ctx context.Context, groups []string, pinnedID int) ([]Channel, map[int][]Ability, error) {

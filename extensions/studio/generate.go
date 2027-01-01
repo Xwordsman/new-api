@@ -63,7 +63,7 @@ func choices(c *gin.Context, onlyGroup, onlyModel string) ([]Choice, map[string]
 	excluded := make(map[string][]int)
 	groupList := make([]any, 0, len(groups))
 	for group := range groups {
-		if (onlyGroup == "" || onlyGroup == group) && service.IsUserSelectableGroup(userGroup, group) {
+		if (onlyGroup == "" || onlyGroup == group) && groups.Selectable(group) {
 			groupList = append(groupList, group)
 		}
 	}

@@ -11225,6 +11225,7 @@
     "When enabled, large request bodies are temporarily stored on disk instead of memory, significantly reducing memory usage. SSD recommended.": "有効にすると、大きなリクエストボディはメモリではなくディスクに一時保存され、メモリ使用量が大幅に削減されます。SSD環境での使用を推奨します。",
     "When enabled, MjProxy callbacks are accepted (reveals server IP).": "有効にすると、MjProxy のコールバックを受け入れます (サーバーの IP を公開します)。",
     "When enabled, newly created tokens start in the first auto group.": "有効にすると、新しく作成されたトークンは最初の自動グループで開始されます。",
+    "When enabled, only active coupons can use this group. Its models follow the channel settings automatically.": "有効にすると、有効なクーポンを持つユーザーだけがこのグループを利用できます。利用可能なモデルはチャネル設定に合わせて自動更新されます。",
     "When enabled, only risk signals in the latest input or system instructions trigger review. Only these sources are sent. When off, all eligible requests are reviewed with context. Local blocks always skip review.": "有効にすると、最新の入力またはシステム指示にリスクの兆候がある場合に限り、この 2 種類の内容だけを審査に送信します。無効にすると、対象の全リクエストを文脈とともに審査します。ローカルでブロックしたリクエストは常に審査をスキップします。",
     "When enabled, password registration requires a valid invitation code": "有効にすると、パスワード登録に有効な招待コードが必要です",
     "When enabled, prompts are scanned before reaching upstream models.": "有効にすると、プロンプトはアップストリームモデルに到達する前にスキャンされます。",

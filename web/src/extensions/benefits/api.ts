@@ -42,8 +42,6 @@ export type Settings = {
   allowTrial: boolean
   rules: Record<Kind, Rule>
   group: string
-  pool: string
-  models: string[]
   claimDays: number
   qualification: 'usage' | 'either' | 'payment'
   maxInvites: number
@@ -61,7 +59,7 @@ export type Settings = {
 }
 export type AdminData = {
   settings: Settings
-  pools: string[]
+  groups: { name: string; models: string[] }[]
   stats: Record<
     | 'Invited'
     | 'Qualified'
@@ -75,7 +73,7 @@ export type AdminData = {
   unit: number
 }
 export type Offer = {
-  enabled: true
+  enabled: boolean
   campaign: Settings
   trialFull: boolean
   inviteFull: boolean

@@ -114,7 +114,7 @@ function installApiFixtures(
   }
 }
 
-async function renderCreateDrawer(smart?: SmartConfigFixture): Promise<void> {
+async function renderCreateDrawer(smart?: SmartConfigFixture) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
@@ -172,6 +172,7 @@ async function renderCreateDrawer(smart?: SmartConfigFixture): Promise<void> {
     },
     { timeout: 1500 }
   )
+  return queryClient
 }
 
 function findButton(text: string, required: true): HTMLButtonElement
@@ -239,6 +240,58 @@ afterEach(() => {
 })
 
 describe('API keys mutate drawer Auto group integration', () => {
+  test('shows the selected system group and saves the coupon-only route', async () => {
+    const created: Array<Record<string, unknown>> = []
+    installApiFixtures(created)
+    const client = await renderCreateDrawer()
+    client.setQueryData(['user-groups'], {
+      success: true,
+      data: {
+        auto: { desc: 'Automatic routing', ratio: 'auto' },
+        'benefits:活动专用': {
+          desc: 'Coupon group',
+          ratio: 0.001,
+          models: ['chat-a'],
+        },
+      },
+    })
+    fireEvent.click(getControlByLabel('Group'))
+    const option = await screen.findByText('活动专用')
+    fireEvent.click(option)
+    expect(getControlByLabel('Group')).not.toHaveTextContent('benefits:')
+    changeInput(getControlByLabel('Name'), 'coupon')
+    fireEvent.click(findButton('Save changes', true))
+    await waitFor(() => expect(created[0]?.group).toBe('benefits:活动专用'))
+  })
+
+  test('requires an explicit group change when the coupon expires', async () => {
+    installApiFixtures([])
+    const client = await renderCreateDrawer()
+    const ordinary = {
+      auto: { desc: 'Automatic routing', ratio: 'auto' },
+      default: { desc: 'Standard access', ratio: 1 },
+    }
+    act(() => {
+      client.setQueryData(['user-groups'], {
+        success: true,
+        data: {
+          ...ordinary,
+          'benefits:活动专用': { desc: 'Coupon group', ratio: 0.001 },
+        },
+      })
+    })
+    fireEvent.click(getControlByLabel('Group'))
+    fireEvent.click(await screen.findByText('活动专用'))
+    expect(getControlByLabel('Group')).toHaveTextContent('活动专用')
+    act(() => {
+      client.setQueryData(['user-groups'], { success: true, data: ordinary })
+    })
+    await waitFor(() => expect(findButton('Save changes', true)).toBeDisabled())
+    expect(getControlByLabel('Group')).toHaveTextContent('Select a group')
+    selectComboboxOption(getControlByLabel('Group'), 'Standard access')
+    expect(findButton('Save changes', true)).toBeEnabled()
+  })
+
   test('inherits the root Auto order and sends an empty override for every batch-created key', async () => {
     const createdPayloads: Array<Record<string, unknown>> = []
     installApiFixtures(createdPayloads)

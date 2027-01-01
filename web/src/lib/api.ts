@@ -64,7 +64,10 @@ export async function getUserGroups(): Promise<{
   message?: string
   group_order?: string[]
   display?: import('@/extensions/group-display/types').GroupDisplaySettings
-  data?: Record<string, { desc: string; ratio: number | string }>
+  data?: Record<
+    string,
+    { desc: string; ratio: number | string; models?: string[] }
+  >
 }> {
   const res = await api.get('/api/user/self/groups')
   return res.data

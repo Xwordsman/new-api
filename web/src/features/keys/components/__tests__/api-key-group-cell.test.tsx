@@ -62,6 +62,12 @@ function CellHarness(props: {
 }
 
 describe('API key group table cell', () => {
+  test('shows the system group name and coupon multiplier for a coupon key', () => {
+    render(<CellHarness group='benefits:活动专用' ratio={0.001} />)
+    expect(screen.getByText('活动专用')).toBeVisible()
+    expect(screen.getByText('0.001x')).toBeVisible()
+  })
+
   test('keeps the group and compact localized multiplier together with one subtle flowing edge', () => {
     const { container } = render(
       <CellHarness group='auto' ratio='自动' crossGroupRetry />

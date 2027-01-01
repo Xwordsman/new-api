@@ -254,8 +254,9 @@ type snapshot struct {
 
 func visibleGroups(s Settings, userGroup string) []GroupSettings {
 	groups := make([]GroupSettings, 0)
+	usable := service.GetUserUsableGroups(userGroup)
 	for _, g := range s.Groups {
-		if service.IsUserSelectableGroup(userGroup, g.Group) {
+		if usable.Selectable(g.Group) {
 			groups = append(groups, g)
 		}
 	}

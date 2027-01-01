@@ -26,6 +26,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
+import { couponGroupLabel } from '@/extensions/benefits/group'
 import { useMediaQuery } from '@/hooks'
 import { cn } from '@/lib/utils'
 
@@ -44,17 +45,19 @@ export function ApiKeyGroupCell(props: ApiKeyGroupCellProps) {
 
   const group = props.group?.trim() || ''
   if (group !== 'auto') {
+    const label = couponGroupLabel(group)
     const ratio =
       group && typeof props.ratio === 'number' ? props.ratio : undefined
     return (
       <TruncatedCell
         className={isMobile ? 'w-full' : 'max-w-50'}
         tabIndex={0}
-        tooltipContent={group || t('Follow user group')}
+        tooltipContent={label || t('Follow user group')}
         tooltipClassName='break-all'
       >
         <GroupBadge
           group={group}
+          label={label}
           ratio={ratio}
           ratioLabel={group ? undefined : t('Inherited')}
           type='text'

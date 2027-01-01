@@ -638,6 +638,7 @@ func TokenAuth() func(c *gin.Context) {
 		if strings.HasPrefix(tokenGroup, benefits.Prefix) {
 			ticket, err := benefits.Active(model.DB.WithContext(c.Request.Context()), token.UserId, time.Now().Unix())
 			allowedPath := c.Request.Method == http.MethodPost && slices.Contains([]string{"/v1/chat/completions", "/v1/responses", "/v1/messages"}, c.Request.URL.Path)
+			allowedPath = allowedPath || c.Request.Method == http.MethodGet && c.Request.URL.Path == "/v1/models"
 			if err != nil || ticket.Route != tokenGroup || !allowedPath || len(parts) > 1 || token.AutoGroups != "" || token.CrossGroupRetry || !ratio_setting.ContainsGroupRatio(ticket.Pool) {
 				abortWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgAuthTokenGroupForbidden, map[string]any{"Group": tokenGroup}))
 				return
@@ -650,7 +651,12 @@ func TokenAuth() func(c *gin.Context) {
 				}
 			}()
 			userGroup = ticket.Pool
-		} else if tokenGroup != "" {
+		} else if tokenGroup == "" {
+			if userGroup != "" && !service.GroupInUserUsableGroups(userGroup, userGroup) {
+				abortWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgAuthTokenGroupForbidden, map[string]any{"Group": userGroup}))
+				return
+			}
+		} else {
 			// check common.UserUsableGroups[userGroup]
 			_, allowed := service.GetUserUsableGroups(userGroup)[tokenGroup]
 			if tokenGroup == "auto" {

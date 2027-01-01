@@ -62,6 +62,7 @@ import {
 } from '@/components/ui/sheet'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
+import { couponGroupLabel, isCouponGroup } from '@/extensions/benefits/group'
 import { applyGroupAppearance } from '@/extensions/group-display/types'
 import { RelatedPolicyLink } from '@/features/system-settings/request-policies/related-policy-link'
 import { useStatus } from '@/hooks/use-status'
@@ -171,7 +172,6 @@ function ApiKeyEditor({
     staleTime: 0,
   })
 
-  const models = modelsData?.data || []
   const groups = useMemo<ApiKeyGroupOption[]>(() => {
     const usableGroups = groupsData?.data ?? {}
     return applyGroupAppearance(
@@ -180,7 +180,7 @@ function ApiKeyEditor({
           const info = usableGroups[key]
           return {
             value: key,
-            label: key,
+            label: couponGroupLabel(key),
             desc: info.desc ? translateServerText(t, info.desc) : key,
             ratio: info.ratio,
           }
@@ -190,14 +190,19 @@ function ApiKeyEditor({
     )
   }, [groupsData, t])
   const backendHasAuto = groups.some((g) => g.value === 'auto')
+  const autoOptions = useMemo(
+    () =>
+      groups.filter(({ value }) => value !== 'auto' && !isCouponGroup(value)),
+    [groups]
+  )
   const smart = autoGroupsData?.data?.smart
   const smartOptions = useMemo(() => {
-    const byName = new Map(groups.map((option) => [option.value, option]))
+    const byName = new Map(autoOptions.map((option) => [option.value, option]))
     return (smart?.groups ?? []).flatMap((name) => {
       const option = byName.get(name)
-      return option && name !== 'auto' ? [option] : []
+      return option ? [option] : []
     })
-  }, [groups, smart])
+  }, [autoOptions, smart])
   const smartAvailable = smartOptions.length > 0
   const groupOptions = useMemo(() => {
     if (backendHasAuto || (!smartAvailable && !apiKeyData?.data?.auto_route)) {
@@ -209,8 +214,8 @@ function ApiKeyEditor({
     ]
   }, [groups, backendHasAuto, smartAvailable, apiKeyData, t])
   const availableAutoGroupNames = useMemo(
-    () => groups.filter((group) => group.value !== 'auto').map((g) => g.value),
-    [groups]
+    () => autoOptions.map((g) => g.value),
+    [autoOptions]
   )
   const globalAutoGroups = useMemo(() => {
     const available = new Set(availableAutoGroupNames)
@@ -289,15 +294,21 @@ function ApiKeyEditor({
     control: form.control,
     name: ['group', 'auto_mode', 'auto_groups_mode', 'unlimited_quota'],
   })
+  const models =
+    groupsData?.data?.[selectedGroup ?? '']?.models ?? modelsData?.data ?? []
   const smartMode = autoMode === 'smart'
   const autoUnavailable =
     selectedGroup === 'auto' && (smartMode ? !smartAvailable : !backendHasAuto)
+  const couponUnavailable =
+    isCouponGroup(selectedGroup ?? '') &&
+    !groups.some((group) => group.value === selectedGroup)
 
-  // Correct group after groups load: if the form value is not in available groups, fall back
+  // A coupon must never silently switch to regular pricing, or vice versa.
   useEffect(() => {
     if (
       !isFormInitialized ||
       groups.length === 0 ||
+      couponUnavailable ||
       (selectedGroup === 'auto' && (smartMode || smartAvailable))
     ) {
       return
@@ -306,7 +317,7 @@ function ApiKeyEditor({
     if (currentGroup && !groups.some((g) => g.value === currentGroup)) {
       const fallback =
         groups.find((g) => g.value === 'default')?.value ??
-        groups[0]?.value ??
+        groups.find((g) => !isCouponGroup(g.value))?.value ??
         ''
       form.setValue('group', fallback)
       if (currentGroup === 'auto') {
@@ -320,12 +331,13 @@ function ApiKeyEditor({
     form,
     selectedGroup,
     isFormInitialized,
+    couponUnavailable,
     smartMode,
     smartAvailable,
   ])
 
   const onSubmit = async (data: ApiKeyFormValues) => {
-    if (autoUnavailable) return
+    if (autoUnavailable || couponUnavailable) return
     setIsSubmitting(true)
     try {
       const basePayload = transformFormDataToPayload(data)
@@ -472,6 +484,13 @@ function ApiKeyEditor({
                         placeholder={t('Select a group')}
                       />
                     </FormControl>
+                    {couponUnavailable && (
+                      <FormDescription>
+                        {t(
+                          'This benefit is unavailable, expired or already claimed.'
+                        )}
+                      </FormDescription>
+                    )}
                     <FormMessage />
                   </FormItem>
                 )}
@@ -548,7 +567,7 @@ function ApiKeyEditor({
                         <AutoGroupOrderEditor
                           value={field.value}
                           mode={autoGroupsMode}
-                          options={groups}
+                          options={autoOptions}
                           globalOptions={globalAutoGroupOptions}
                           maxCount={maxAutoGroups}
                           onChange={(value) => {
@@ -875,7 +894,12 @@ function ApiKeyEditor({
           <Button
             type='button'
             onClick={form.handleSubmit(onSubmit, onInvalid)}
-            disabled={!isFormInitialized || isSubmitting || autoUnavailable}
+            disabled={
+              !isFormInitialized ||
+              isSubmitting ||
+              autoUnavailable ||
+              couponUnavailable
+            }
             className='w-full sm:w-auto'
           >
             {isSubmitting ? t('Saving...') : t('Save changes')}

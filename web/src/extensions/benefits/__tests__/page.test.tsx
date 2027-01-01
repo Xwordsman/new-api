@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import i18next from 'i18next'
 import type { PropsWithChildren, ReactElement } from 'react'
@@ -26,9 +26,12 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import en from '@/i18n/locales/en.json'
 import { api } from '@/lib/api'
+import { ROLE } from '@/lib/roles'
+import { STATUS_QUERY_KEY } from '@/lib/status-query'
 import { useAuthStore } from '@/stores/auth-store'
 
 import type { Action, Settings, Ticket, Wallet } from '../api'
+import { BenefitsLink } from '../benefits-link'
 import { BenefitsPage } from '../page'
 import { BenefitsSettingsPage } from '../settings-page'
 
@@ -40,6 +43,7 @@ vi.mock('@/components/layout', () => {
     PublicLayout: Layout,
     SectionPageLayout: Object.assign(Layout, {
       Title: Layout,
+      Actions: Layout,
       Content: Layout,
     }),
   }
@@ -68,9 +72,7 @@ const settings: Settings = {
     payment: { enabled: false, hours: 6, ratio: 0.001, cap: 20 },
     spend: { enabled: false, hours: 12, ratio: 0.001, cap: 30 },
   },
-  group: 'invite-trial',
-  pool: 'default',
-  models: ['gpt-5-mini'],
+  group: 'vip',
   claimDays: 7,
   qualification: 'usage',
   maxInvites: 10,
@@ -110,6 +112,61 @@ function mount(page: ReactElement) {
   )
 }
 
+it.each([ROLE.ADMIN, ROLE.SUPER_ADMIN])(
+  'shows a read-only preview for role %i and clears it when access changes',
+  async (role) => {
+    const admin = { id: 2, username: 'admin', role }
+    useAuthStore.getState().auth.setUser(admin)
+    client.setQueryData(STATUS_QUERY_KEY, {
+      extension_features: { benefits: false },
+    })
+    const get = vi.spyOn(api, 'get').mockImplementation(async () => {
+      const data =
+        useAuthStore.getState().auth.user?.role === role
+          ? {
+              enabled: false,
+              campaign: { ...settings, enabled: false },
+              unit: 500000,
+            }
+          : { enabled: false }
+      return { data: { success: true, data } }
+    })
+    const post = vi.spyOn(api, 'post')
+    mount(
+      <>
+        <BenefitsLink />
+        <BenefitsPage />
+      </>
+    )
+    expect(await screen.findByText(/Plugin disabled/)).toBeVisible()
+    expect(
+      screen.getByRole('link', { name: 'Preview Benefits center' })
+    ).toHaveAttribute('href', '/benefits')
+    expect(screen.getByText('Community')).toBeVisible()
+    expect(
+      screen.getByRole('button', { name: 'Claim trial credit' })
+    ).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Check in' })).toBeDisabled()
+    expect(screen.queryByText('Sign in')).not.toBeInTheDocument()
+    expect(get.mock.calls.map(([url]) => url)).toEqual([
+      '/api/extensions/benefits/public',
+    ])
+    expect(post).not.toHaveBeenCalled()
+
+    act(() =>
+      useAuthStore.getState().auth.setUser({ ...admin, role: ROLE.USER })
+    )
+    expect(await screen.findByText('No event available')).toBeVisible()
+    expect(screen.queryByText('Community')).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('link', { name: /Benefits center/ })
+    ).not.toBeInTheDocument()
+    act(() => useAuthStore.getState().auth.setUser(null))
+    expect(await screen.findByText('No event available')).toBeVisible()
+    expect(screen.queryByText('Community')).not.toBeInTheDocument()
+  }
+)
+
 it('requires a manual claim and activation before showing key access', async () => {
   const user = userEvent.setup()
   const ticket: Ticket = {
@@ -119,8 +176,8 @@ it('requires a manual claim and activation before showing key access', async () 
     ratio: 0.001,
     limit: 5000000,
     used: 0,
-    route: 'benefits:invite-trial',
-    models: settings.models,
+    route: 'benefits:vip',
+    models: ['gpt-5-mini'],
     state: 'reserved',
     deadline: 200000,
     starts: 0,
@@ -195,12 +252,70 @@ it('requires a manual claim and activation before showing key access', async () 
     'href',
     '/keys'
   )
+  expect(screen.getByText('vip · gpt-5-mini')).toHaveClass(
+    'max-h-24',
+    'overflow-y-auto'
+  )
   expect(post.mock.calls.map((call) => call[1])).toEqual([
     { action: 'trial' },
     { action: 'daily' },
     { action: 'claim', id: 7 },
     { action: 'activate', id: 7 },
   ])
+})
+
+it('selects a system group, previews its live models and saves only the group name', async () => {
+  const user = userEvent.setup()
+  const groups = [
+    { name: 'vip', models: ['gpt-5-mini'] },
+    { name: 'empty', models: [] },
+    { name: '活动专用', models: ['chat-a', 'chat-b'] },
+  ]
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        settings: { ...settings, enabled: false, group: '' },
+        groups,
+        stats: {},
+        unit: 500000,
+      },
+    },
+  })
+  const save = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  mount(<BenefitsSettingsPage />)
+  const group = await screen.findByRole('combobox', { name: 'Group name' })
+  const preview = screen.getByRole('button', {
+    name: 'Preview Benefits center',
+  })
+  expect(preview).toHaveAttribute('href', '/benefits')
+  expect(preview).toHaveAttribute('target', '_blank')
+  await user.click(screen.getByRole('switch', { name: 'Enable' }))
+  const submit = screen.getByRole('button', { name: 'Save changes' })
+  expect(group).toHaveValue('')
+  expect(submit).toBeDisabled()
+  expect(screen.queryByLabelText('Channel pool')).not.toBeInTheDocument()
+  expect(screen.queryByLabelText('Models')).not.toBeInTheDocument()
+  await user.selectOptions(group, 'vip')
+  expect(screen.getByText('gpt-5-mini')).toBeVisible()
+  await user.selectOptions(group, 'empty')
+  expect(screen.getByText('No models available')).toBeVisible()
+  expect(submit).toBeDisabled()
+  await user.selectOptions(group, '活动专用')
+  expect(screen.queryByText('gpt-5-mini')).not.toBeInTheDocument()
+  expect(screen.getByText('chat-a').closest('.overflow-y-auto')).toHaveClass(
+    'max-h-36'
+  )
+  expect(screen.getByText('chat-b')).toBeVisible()
+  await user.click(submit)
+  await waitFor(() =>
+    expect(save).toHaveBeenCalledWith('/api/extensions/benefits/settings', {
+      ...settings,
+      group: '活动专用',
+    })
+  )
 })
 
 it('previews the QQ group, accepts a custom QR and saves the automatic replacement', async () => {
@@ -217,7 +332,12 @@ it('previews the QQ group, accepts a custom QR and saves the automatic replaceme
   vi.spyOn(api, 'get').mockResolvedValue({
     data: {
       success: true,
-      data: { settings, stats, pools: ['default'], unit: 500000 },
+      data: {
+        settings,
+        stats,
+        groups: [{ name: 'vip', models: ['gpt-5-mini'] }],
+        unit: 500000,
+      },
     },
   })
   const save = vi

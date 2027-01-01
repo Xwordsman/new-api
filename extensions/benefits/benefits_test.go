@@ -60,6 +60,13 @@ func TestBenefits(t *testing.T) {
 			sqlDB, err := db.DB()
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
+			versionQuery := "SELECT version()"
+			if engine == common.DatabaseTypeSQLite {
+				versionQuery = "SELECT sqlite_version()"
+			}
+			var version string
+			require.NoError(t, db.Raw(versionQuery).Scan(&version).Error)
+			t.Logf("%s %s", engine, version)
 			oldDB, oldLog := model.DB, model.LOG_DB
 			mainType, logType := common.MainDatabaseType(), common.LogDatabaseType()
 			master, redis, secret, signup := common.IsMasterNode, common.RedisEnabled, common.SessionSecret, common.QuotaForNewUser
@@ -74,7 +81,7 @@ func TestBenefits(t *testing.T) {
 			common.IsMasterNode, common.RedisEnabled, common.SessionSecret, common.QuotaForNewUser = false, false, common.GetRandomString(64), 100
 			t.Setenv("LOG_SQL_DSN", "")
 			require.NoError(t, db.AutoMigrate(&model.User{}, &model.Option{}, &model.Token{}, &model.AuditLog{},
-				&model.UserSession{}, &model.UserAccessToken{}, &model.Log{}, &model.Channel{}))
+				&model.UserSession{}, &model.UserAccessToken{}, &model.Log{}, &model.Channel{}, &model.Ability{}))
 			require.NoError(t, ledger.Migrate(db))
 			require.NoError(t, guard.Migrate(db))
 			require.NoError(t, Migrate(db))
@@ -94,10 +101,34 @@ func exerciseBenefits(t *testing.T, db *gorm.DB) {
 	c, err := policy.Read(db, now, true)
 	require.NoError(t, err)
 	require.False(t, c.Enabled)
+	assert.Empty(t, c.Group)
+	legacy := struct {
+		policy.Settings
+		Pool   string   `json:"pool"`
+		Models []string `json:"models"`
+	}{c.Settings, "default", []string{"old-model"}}
+	legacy.Group, legacy.Enabled = "invite-trial", true
+	require.NoError(t, db.Model(&policy.Config{ID: 1}).Update("data", common.GetJsonString(legacy)).Error)
+	old, err := policy.Read(db, now, true)
+	require.NoError(t, err)
+	assert.Empty(t, old.Group)
+	assert.Contains(t, service.GetUserUsableGroups("default"), "default")
+	require.NoError(t, db.Model(&policy.Config{ID: 1}).Update("data", common.GetJsonString(policy.Defaults())).Error)
+	require.NoError(t, db.Create(&[]model.Ability{
+		{Group: "vip", Model: "gpt-5-mini", ChannelId: 1, Enabled: true},
+		{Group: "vip", Model: "gpt-5-mini", ChannelId: 2, Enabled: true},
+		{Group: "vip", Model: "disabled", ChannelId: 1},
+		{Group: "default", Model: "ordinary", ChannelId: 1, Enabled: true},
+	}).Error)
 	owner := model.User{Username: "benefit-owner", AffCode: "benefit-a", Group: "default", Status: common.UserStatusEnabled, Role: common.RoleCommonUser, AuthVersion: 1}
 	require.NoError(t, db.Create(&owner).Error)
 	require.Error(t, policy.Claim(db, owner.Id, "daily", 0, now))
 	c.Enabled = true
+	for _, group := range []string{"", "auto", "benefits:vip", "missing", "svip"} {
+		c.Group = group
+		require.ErrorIs(t, policy.Save(db, c.Settings, owner.Id, now), policy.ErrInvalid, group)
+	}
+	c.Group = "vip"
 	c.Budget = c.Amount
 	c.RPM = 2
 	c.InviteBudget = c.Rules["invite"].Cap
@@ -119,6 +150,9 @@ func exerciseBenefits(t *testing.T, db *gorm.DB) {
 	saved, err := policy.Read(db, now, true)
 	require.NoError(t, err)
 	assert.Equal(t, c.QR, saved.QR)
+	assert.NotContains(t, service.GetUserUsableGroups("vip"), "vip")
+	assert.Equal(t, []string{"default"}, service.FilterUserTokenAutoGroups("default", []string{"vip", "default"}))
+	assert.False(t, policy.Permitted(db, owner.Id, "vip"))
 	c = saved
 	register := func(name, ip string, inviter int, verified bool) model.User {
 		user := model.User{Username: name, Email: name + "@example.com", Group: "default", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}
@@ -149,7 +183,7 @@ func exerciseBenefits(t *testing.T, db *gorm.DB) {
 	require.Empty(t, tickets)
 	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
 	ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
-	info := &relaycommon.RelayInfo{UserId: friend.Id, RequestId: "trial-call", IsPlayground: true, OriginModelName: c.Models[0]}
+	info := &relaycommon.RelayInfo{UserId: friend.Id, RequestId: "trial-call", IsPlayground: true, OriginModelName: "gpt-5-mini"}
 	info.UserSetting.BillingPreference = "wallet_only"
 	require.Nil(t, service.PreConsumeBilling(ctx, 0, info))
 	require.NoError(t, service.SettleBilling(ctx, info, 80))
@@ -174,12 +208,38 @@ func exerciseBenefits(t *testing.T, db *gorm.DB) {
 	require.Error(t, policy.Claim(db, owner.Id, "daily", 0, now))
 	var daily policy.Ticket
 	require.NoError(t, db.Where("kind = ?", "daily").Take(&daily).Error)
-	assert.False(t, policy.Permitted(db, owner.Id, daily.Route))
+	assert.False(t, policy.Permitted(db, owner.Id, policy.Prefix+c.Group))
+	require.NoError(t, db.Model(&model.Ability{}).Where("model = ?", "gpt-5-mini").Update("enabled", false).Error)
+	require.ErrorIs(t, policy.Claim(db, owner.Id, "activate", daily.ID, now), policy.ErrUnavailable)
+	empty, err := policy.Dashboard(db, owner.Id, now)
+	require.NoError(t, err)
+	for _, ticket := range empty["tickets"].([]policy.Ticket) {
+		assert.Equal(t, "benefits:vip", ticket.Route)
+		assert.Equal(t, []string{}, ticket.Models)
+	}
+	require.NoError(t, db.Model(&model.Ability{}).Where("model = ?", "gpt-5-mini").Update("enabled", true).Error)
 	require.NoError(t, policy.Claim(db, owner.Id, "activate", daily.ID, now))
 	require.Error(t, policy.Claim(db, owner.Id, "activate", daily.ID, now))
+	daily, err = policy.Active(db, owner.Id, now)
+	require.NoError(t, err)
+	assert.Equal(t, "benefits:vip", daily.Route)
+	assert.Equal(t, []string{"gpt-5-mini"}, daily.Models)
 	assert.True(t, policy.Permitted(db, owner.Id, daily.Route))
-	require.NoError(t, db.First(&daily, daily.ID).Error)
+	assert.False(t, policy.Permitted(db, owner.Id, "vip"))
 	exerciseAccess(t, db, owner, daily)
+	require.NoError(t, db.Model(&model.Ability{}).Where(map[string]any{"group": "vip", "model": "gpt-5-mini"}).Update("enabled", false).Error)
+	require.NoError(t, db.Create(&model.Ability{Group: "vip", Model: "new-model", ChannelId: 3, Enabled: true}).Error)
+	stale := policy.Request{Ticket: daily}
+	require.ErrorIs(t, stale.Reserve(db, "removed-model", "gpt-5-mini", 1, now), policy.ErrUnavailable)
+	updated, err := policy.Active(db, owner.Id, now)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"new-model"}, updated.Models)
+	view, err := policy.Dashboard(db, owner.Id, now)
+	require.NoError(t, err)
+	for _, ticket := range view["tickets"].([]policy.Ticket) {
+		assert.Equal(t, updated.Models, ticket.Models)
+	}
+	require.NoError(t, db.Model(&model.Ability{}).Where("model = ?", "gpt-5-mini").Update("enabled", true).Error)
 	c.Issuing = false
 	c.QR = ""
 	c.Rules["invite"] = policy.Rule{Enabled: true, Hours: 6, Ratio: 0.01, Cap: 5}
@@ -191,6 +251,7 @@ func exerciseBenefits(t *testing.T, db *gorm.DB) {
 	require.Error(t, policy.Claim(db, friend.Id, "daily", 0, now))
 	c.Paused = true
 	require.NoError(t, policy.Save(db, c.Settings, owner.Id, now+1))
+	assert.NotContains(t, service.GetUserUsableGroups("vip"), "vip")
 	c.Version++
 	_, err = policy.Active(db, owner.Id, now+5)
 	require.Error(t, err)
@@ -202,12 +263,12 @@ func exerciseBenefits(t *testing.T, db *gorm.DB) {
 	assert.Equal(t, daily.ID, active.ID)
 	request := policy.Request{Ticket: active}
 	require.Error(t, request.Reserve(db, "denied", "other-model", 1, now+7202))
-	require.ErrorIs(t, request.Reserve(db, "denied", c.Models[0], daily.LimitQuota+1, now+7202), policy.ErrLimit)
-	require.NoError(t, request.Reserve(db, "first", c.Models[0], 1, now+7202))
+	require.ErrorIs(t, request.Reserve(db, "denied", "new-model", daily.LimitQuota+1, now+7202), policy.ErrLimit)
+	require.NoError(t, request.Reserve(db, "first", "new-model", 1, now+7202))
 	second := policy.Request{Ticket: active}
-	require.ErrorIs(t, second.Reserve(db, "second", c.Models[0], 1, now+7202), policy.ErrLimit)
+	require.ErrorIs(t, second.Reserve(db, "second", "new-model", 1, now+7202), policy.ErrLimit)
 	require.NoError(t, request.Finish(db, 0, 0, true, now+7202))
-	require.NoError(t, second.Reserve(db, "second", c.Models[0], daily.LimitQuota, now+7203))
+	require.NoError(t, second.Reserve(db, "second", "new-model", daily.LimitQuota, now+7203))
 	failed, cancel := context.WithCancel(context.Background())
 	cancel()
 	require.Error(t, second.Finish(db.WithContext(failed), daily.LimitQuota, 2500, false, now+7204))
@@ -219,7 +280,7 @@ func exerciseBenefits(t *testing.T, db *gorm.DB) {
 	assert.Equal(t, 0.001, active.Ratio)
 	assert.Equal(t, int64(10800), active.Ends-active.Starts)
 	third := policy.Request{Ticket: active}
-	require.ErrorIs(t, third.Reserve(db, "third", c.Models[0], 1, now+7205), policy.ErrLimit)
+	require.ErrorIs(t, third.Reserve(db, "third", "new-model", 1, now+7205), policy.ErrLimit)
 	_, err = policy.Active(db, owner.Id, now+7204+10800)
 	require.Error(t, err)
 	first := ledger.Reward{UserID: friend.Id, InviterID: owner.Id, TradeNo: "first", PaidAt: now + 1, AvailableAt: now + 8000, Amount: "10", Currency: "CNY", PaidQuota: 5000000, State: "pending"}
@@ -246,7 +307,7 @@ func exerciseBenefits(t *testing.T, db *gorm.DB) {
 	assert.Equal(t, spend.ID, active.ID)
 	assert.Equal(t, int64(spend.Hours)*3600, active.Ends-active.Starts)
 	exerciseBilling(t, db, friend, grant)
-	exerciseAdmin(t, db)
+	exerciseAdmin(t, db, friend.Id)
 	require.NoError(t, maintain(db, now+10*86400))
 	data, err := policy.Dashboard(db, owner.Id, now+10*86400)
 	require.NoError(t, err)
@@ -254,9 +315,74 @@ func exerciseBenefits(t *testing.T, db *gorm.DB) {
 	data, err = policy.Dashboard(db, friend.Id, now+10*86400)
 	require.NoError(t, err)
 	assert.Equal(t, "expired", data["trialState"])
+	c, err = policy.Read(db, now, true)
+	require.NoError(t, err)
+	c.Enabled = false
+	require.NoError(t, policy.Save(db, c.Settings, owner.Id, now))
+	assert.Contains(t, service.GetUserUsableGroups("default"), "default")
+	assert.False(t, policy.Permitted(db, friend.Id, "benefits:default"))
+	exerciseDisabledPreview(t, db)
 }
 
-func exerciseAdmin(t *testing.T, db *gorm.DB) {
+func exerciseDisabledPreview(t *testing.T, db *gorm.DB) {
+	router := gin.New()
+	RegisterRoutes(router.Group("/api"))
+	request := func(method, path, credential string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "/api/extensions/benefits/"+path, strings.NewReader(`{"action":"daily"}`))
+		req.Header.Set("Origin", "http://example.com")
+		req.Header.Set("Content-Type", "application/json")
+		if credential != "" {
+			req.Header.Set("Authorization", "Bearer "+credential)
+		}
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+	guest := request("GET", "public?preview=true", "")
+	require.Equal(t, http.StatusOK, guest.Code)
+	assert.Contains(t, guest.Body.String(), `"enabled":false`)
+	assert.NotContains(t, guest.Body.String(), `"campaign"`)
+	for _, tc := range []struct {
+		name string
+		role int
+	}{
+		{"member", common.RoleCommonUser},
+		{"admin", common.RoleAdminUser},
+		{"root", common.RoleRootUser},
+	} {
+		user := model.User{Username: "preview-" + tc.name, AffCode: tc.name, Role: tc.role, Status: common.UserStatusEnabled, AuthVersion: 1}
+		require.NoError(t, db.Create(&user).Error)
+		bundle, err := service.CreateLoginSession(user.Id, "test", "127.0.0.1", "benefits")
+		require.NoError(t, err)
+		response := request("GET", "public", bundle.AccessToken)
+		require.Equal(t, http.StatusOK, response.Code)
+		if tc.role == common.RoleCommonUser {
+			assert.JSONEq(t, guest.Body.String(), response.Body.String())
+			continue
+		}
+		var result struct {
+			Success bool
+			Data    struct {
+				Enabled  bool
+				Campaign policy.Settings
+			}
+		}
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+		assert.True(t, result.Success)
+		assert.False(t, result.Data.Enabled)
+		assert.Equal(t, "Test community", result.Data.Campaign.QQName)
+		assert.Zero(t, result.Data.Campaign.Budget)
+		assert.Zero(t, result.Data.Campaign.InviteBudget)
+		assert.Contains(t, response.Header().Get("Cache-Control"), "no-store")
+		assert.Contains(t, request("POST", "claim", bundle.AccessToken).Body.String(), `"success":false`)
+		revoked, err := model.RevokeUserSession(user.Id, bundle.Session.SID, "logout")
+		require.NoError(t, err)
+		require.True(t, revoked)
+		assert.Equal(t, http.StatusUnauthorized, request("GET", "public", bundle.AccessToken).Code)
+	}
+}
+
+func exerciseAdmin(t *testing.T, db *gorm.DB, couponOwner int) {
 	root := model.User{Username: "benefit-admin", AffCode: "benefit-b", Group: "default", Status: common.UserStatusEnabled, Role: common.RoleRootUser, AuthVersion: 1}
 	require.NoError(t, db.Create(&root).Error)
 	bundle, err := service.CreateLoginSession(root.Id, "password", "127.0.0.1", "benefits")
@@ -277,22 +403,51 @@ func exerciseAdmin(t *testing.T, db *gorm.DB) {
 		Success bool
 		Data    struct {
 			Settings policy.Settings
-			Stats    struct{ Invited, Qualified int }
+			Groups   []struct {
+				Name   string
+				Models []string
+			}
+			Stats struct{ Invited, Qualified int }
 		}
 	}
 	require.NoError(t, common.Unmarshal(request("GET", nil), &response))
 	require.True(t, response.Success)
 	assert.Equal(t, 1, response.Data.Stats.Invited)
 	assert.Equal(t, 1, response.Data.Stats.Qualified)
+	require.Len(t, response.Data.Groups, 3)
+	assert.Equal(t, "default", response.Data.Groups[0].Name)
+	assert.Equal(t, []string{"ordinary"}, response.Data.Groups[0].Models)
+	assert.Equal(t, "svip", response.Data.Groups[1].Name)
+	assert.Equal(t, []string{}, response.Data.Groups[1].Models)
+	assert.Equal(t, "vip", response.Data.Groups[2].Name)
+	assert.Equal(t, []string{"gpt-5-mini", "new-model"}, response.Data.Groups[2].Models)
 	s := response.Data.Settings
+	s.Group = "default"
+	legacy, err := common.Marshal(struct {
+		policy.Settings
+		Pool string `json:"pool"`
+	}{s, "vip"})
+	require.NoError(t, err)
+	assert.Contains(t, string(request("PUT", legacy)), `"success":false`)
 	s.QQName, s.QQNumber, s.QQLink = "Test community", "1234567", "https://qm.qq.com/q/changed"
-	body, err := common.Marshal(s)
+	body, err := common.Marshal(struct {
+		policy.Settings
+		Models []string `json:"models"`
+	}{s, []string{"injected-model"}})
 	require.NoError(t, err)
 	assert.Contains(t, string(request("PUT", body)), `"success":true`)
 	require.NoError(t, common.Unmarshal(request("GET", nil), &response))
 	assert.Equal(t, s.QQLink, response.Data.Settings.QQLink)
 	assert.Equal(t, s.QQNumber, response.Data.Settings.QQNumber)
 	assert.Equal(t, s.QQName, response.Data.Settings.QQName)
+	assert.Equal(t, "default", response.Data.Settings.Group)
+	assert.Equal(t, []string{"vip"}, service.FilterUserTokenAutoGroups("default", []string{"vip", "default"}))
+	assert.False(t, policy.Permitted(db, couponOwner, ""))
+	assert.False(t, policy.Permitted(db, couponOwner, "benefits:vip"))
+	active, err := policy.Active(db, couponOwner, time.Now().Unix())
+	require.NoError(t, err)
+	assert.Equal(t, "benefits:default", active.Route)
+	assert.Equal(t, []string{"ordinary"}, active.Models)
 }
 
 func exerciseBilling(t *testing.T, db *gorm.DB, friend model.User, grant guard.Grant) {
@@ -343,8 +498,13 @@ func exerciseAccess(t *testing.T, db *gorm.DB, owner model.User, ticket policy.T
 		ctx.Status(http.StatusNoContent)
 	})
 	router.POST("/v1/images/generations", middleware.TokenAuth(), func(ctx *gin.Context) { ctx.Status(http.StatusNoContent) })
+	router.GET("/v1/models", middleware.TokenAuth(), func(ctx *gin.Context) {
+		require.NotNil(t, policy.Current(ctx))
+		ctx.JSON(http.StatusOK, policy.Current(ctx).Ticket.Models)
+	})
+	router.POST("/pg/chat/completions", middleware.UserAuth(), middleware.Distribute(), func(ctx *gin.Context) { ctx.Status(http.StatusNoContent) })
 	request := func(method, path, credential, origin string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(method, path, strings.NewReader(`{"action":"daily"}`))
+		req := httptest.NewRequest(method, path, strings.NewReader(`{"action":"daily","model":"gpt-5-mini","group":"vip"}`))
 		req.Header.Set("Content-Type", "application/json")
 		if credential != "" {
 			req.Header.Set("Authorization", "Bearer "+credential)
@@ -363,9 +523,23 @@ func exerciseAccess(t *testing.T, db *gorm.DB, owner model.User, ticket policy.T
 	assert.NotContains(t, public.Body.String(), `"pool":"default"`)
 	assert.Equal(t, 403, request("POST", "/v1/images/generations", "sk-"+key, "").Code)
 	const path = "/v1/chat/completions"
+	assert.Equal(t, 403, request("POST", "/pg/chat/completions", bundle.AccessToken, "").Code)
+	for _, group := range []string{"vip", "benefits:default"} {
+		direct := model.Token{UserId: owner.Id, Key: common.GetRandomString(48), Group: group, Status: common.TokenStatusEnabled, UnlimitedQuota: true, ExpiredTime: -1}
+		require.NoError(t, db.Create(&direct).Error)
+		assert.Equal(t, 403, request("POST", path, "sk-"+direct.Key, "").Code)
+	}
+	member := model.User{Username: "vip-user", AffCode: "benefit-v", Group: "vip", Status: common.UserStatusEnabled, Role: common.RoleCommonUser, AuthVersion: 1}
+	require.NoError(t, db.Create(&member).Error)
+	inherited := model.Token{UserId: member.Id, Key: common.GetRandomString(48), Status: common.TokenStatusEnabled, UnlimitedQuota: true, ExpiredTime: -1}
+	require.NoError(t, db.Create(&inherited).Error)
+	assert.Equal(t, 403, request("POST", path, "sk-"+inherited.Key, "").Code)
+	assert.False(t, policy.Permitted(db, member.Id, ""))
+	assert.JSONEq(t, `["gpt-5-mini"]`, request("GET", "/v1/models", "sk-"+key, "").Body.String())
 	assert.Equal(t, 204, request("POST", path, "sk-"+key, "").Code)
 	assert.Equal(t, 403, request("POST", path, "sk-"+key+"-1", "").Code)
 	require.NoError(t, db.Model(&ticket).Update("ends", time.Now().Unix()).Error)
+	assert.Equal(t, 403, request("GET", "/v1/models", "sk-"+key, "").Code)
 	assert.Equal(t, 403, request("POST", path, "sk-"+key, "").Code)
 	require.NoError(t, db.Model(&ticket).Update("ends", ticket.Starts+3600).Error)
 }

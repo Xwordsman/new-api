@@ -11225,6 +11225,7 @@
     "When enabled, large request bodies are temporarily stored on disk instead of memory, significantly reducing memory usage. SSD recommended.": "Khi bật, nội dung yêu cầu lớn sẽ được lưu tạm trên đĩa thay vì bộ nhớ, giảm đáng kể việc sử dụng bộ nhớ. Khuyến nghị dùng SSD.",
     "When enabled, MjProxy callbacks are accepted (reveals server IP).": "Khi được bật, các callback của MjProxy được chấp nhận (lộ IP máy chủ).",
     "When enabled, newly created tokens start in the first auto group.": "Khi được bật, các token mới được tạo sẽ bắt đầu trong nhóm tự động đầu tiên.",
+    "When enabled, only active coupons can use this group. Its models follow the channel settings automatically.": "Khi bật, chỉ người dùng có phiếu giảm giá đang hoạt động mới dùng được nhóm này. Danh sách mô hình tự động cập nhật theo cài đặt kênh.",
     "When enabled, only risk signals in the latest input or system instructions trigger review. Only these sources are sent. When off, all eligible requests are reviewed with context. Local blocks always skip review.": "Khi bật, chỉ dấu hiệu rủi ro trong đầu vào mới nhất hoặc chỉ dẫn hệ thống mới kích hoạt kiểm duyệt. Chỉ hai phần này được gửi đi. Khi tắt, mọi yêu cầu thuộc phạm vi đều được kiểm duyệt kèm ngữ cảnh. Yêu cầu đã bị chặn cục bộ luôn được bỏ qua khi kiểm duyệt.",
     "When enabled, password registration requires a valid invitation code": "Khi bật, đăng ký bằng mật khẩu cần mã mời hợp lệ",
     "When enabled, prompts are scanned before reaching upstream models.": "Khi được bật,",

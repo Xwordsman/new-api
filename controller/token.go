@@ -143,6 +143,7 @@ func setTokenAutoGroups(c *gin.Context, token *model.Token, request tokenRequest
 		return false
 	}
 	allowed := service.SmartAutoGroups(userGroup)
+	usable := service.GetUserUsableGroups(userGroup)
 	seen := make(map[string]struct{}, len(groups))
 	for _, group := range groups {
 		if _, ok := seen[group]; ok {
@@ -150,7 +151,7 @@ func setTokenAutoGroups(c *gin.Context, token *model.Token, request tokenRequest
 			return false
 		}
 		seen[group] = struct{}{}
-		if !service.IsUserSelectableGroup(userGroup, group) || route != nil && !slices.Contains(allowed, group) {
+		if !usable.Selectable(group) || route != nil && !slices.Contains(allowed, group) {
 			common.ApiErrorT(c, "Auto group {{group}} is unavailable or unauthorized", map[string]any{"group": group})
 			return false
 		}

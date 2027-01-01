@@ -44,6 +44,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { useNewYearTheme } from '@/extensions/new-year-theme/context'
 import { generateAffiliateLink } from '@/features/wallet/lib/affiliate'
+import { useIsAdmin } from '@/hooks/use-admin'
 import { formatCNYAmount } from '@/lib/currency'
 import { formatNumber } from '@/lib/format'
 import { getServerErrorMessage } from '@/lib/server-error-message'
@@ -58,6 +59,7 @@ import {
   type Offer,
   type Wallet,
 } from './api'
+import { couponGroupLabel } from './group'
 import { Community } from './shared'
 import { useRuleLabels } from './use-rule-labels'
 
@@ -66,15 +68,21 @@ import './page.css'
 export function BenefitsPage() {
   const { t } = useTranslation()
   const user = useAuthStore((s) => s.auth.user)
+  const isAdmin = useIsAdmin()
   const offer = useQuery({
-    queryKey: ['benefits', 'offer'],
+    queryKey: ['benefits', 'offer', user?.id, isAdmin],
     queryFn: getOffer,
     refetchInterval: 60000,
   })
+  const visibleOffer =
+    offer.data && 'campaign' in offer.data && (offer.data.enabled || isAdmin)
+      ? offer.data
+      : undefined
+  const needsWallet = !!user && !!visibleOffer?.enabled
   const account = useQuery({
     queryKey: ['benefits', 'wallet', user?.id],
     queryFn: getWallet,
-    enabled: !!user && !!offer.data?.enabled,
+    enabled: needsWallet,
     refetchInterval: 30000,
   })
   return (
@@ -82,23 +90,23 @@ export function BenefitsPage() {
       <main className='bg-muted/40 min-h-screen pt-[var(--app-header-height)]'>
         {offer.isPending && <LoadingState />}
         {offer.isError && <ErrorState onRetry={() => void offer.refetch()} />}
-        {offer.isSuccess && !offer.data.enabled && (
+        {offer.isSuccess && !visibleOffer && (
           <EmptyState
             className='mt-20'
             title={t('No event available')}
             icon={Ticket}
           />
         )}
-        {offer.isSuccess && offer.data.enabled && (
+        {offer.isSuccess && visibleOffer && (
           <>
-            {user && account.isPending && <LoadingState />}
-            {user && account.isError && (
+            {needsWallet && account.isPending && <LoadingState />}
+            {needsWallet && account.isError && (
               <ErrorState onRetry={() => void account.refetch()} />
             )}
-            {(!user || account.isSuccess) && (
+            {(!needsWallet || account.isSuccess) && (
               <Benefits
-                offer={offer.data}
-                wallet={user ? account.data : undefined}
+                offer={visibleOffer}
+                wallet={needsWallet ? account.data : undefined}
                 receivedAt={account.dataUpdatedAt}
               />
             )}
@@ -159,9 +167,11 @@ function Benefits({
       Promise.all([
         client.invalidateQueries({ queryKey: ['benefits'] }),
         client.invalidateQueries({ queryKey: ['user-groups'] }),
+        client.invalidateQueries({ queryKey: ['user-models'] }),
       ]),
   })
-  const busy = mutation.isPending || c.paused
+  const preview = !offer.enabled
+  const busy = preview || mutation.isPending || c.paused
   const signIn = (
     <Button render={<a href='/sign-in?redirect=%2Fbenefits' />}>
       {t('Sign in')}
@@ -182,9 +192,8 @@ function Benefits({
       'First billed request in a regular group or a cleared first top-up.'
     ),
   }[c.qualification]
-  let trialLabel = wallet?.canClaim
-    ? t('Claim trial credit')
-    : t('Not eligible')
+  let trialLabel =
+    preview || wallet?.canClaim ? t('Claim trial credit') : t('Not eligible')
   if (offer.trialFull) trialLabel = t('Daily allocation exhausted')
   if (wallet?.claimed) trialLabel = t('Claimed')
   const trialStatus =
@@ -257,9 +266,14 @@ function Benefits({
         >
           {newYear && <img src='/images/moto-new-year-2027.webp' alt='' />}
           <div className='relative z-10 space-y-4 sm:max-w-[66%]'>
-            <span className='inline-flex items-center gap-2 font-semibold'>
+            <span className='inline-flex flex-wrap items-center gap-2 font-semibold'>
               <Gift className='size-4' />
               {newYear ? t('New Year') : t('Benefits center')}
+              {preview && (
+                <Badge variant='secondary'>
+                  {t('Preview')} · {t('Plugin disabled')}
+                </Badge>
+              )}
             </span>
             <h1 className='text-xl font-bold tracking-tight text-balance sm:text-4xl'>
               {invite.enabled
@@ -310,7 +324,7 @@ function Benefits({
           ))}
         </div>
       </section>
-      {(c.paused || !c.issuing) && (
+      {!preview && (c.paused || !c.issuing) && (
         <p role='status' className='rounded-xl bg-amber-500/15 p-4'>
           {c.paused
             ? t('Paused')
@@ -342,9 +356,9 @@ function Benefits({
                 : trialStatus}
             </p>
           )}
-          {wallet ? (
+          {preview || wallet ? (
             <Button
-              disabled={busy || !wallet.canClaim || offer.trialFull}
+              disabled={busy || !wallet?.canClaim || offer.trialFull}
               onClick={() => mutation.mutate({ action: 'trial' })}
             >
               {c.trial ? trialLabel : t('Disabled')}
@@ -366,9 +380,9 @@ function Benefits({
             {t('List price cap')} {usd(daily.cap)} ·{' '}
             {t('Resets at midnight Beijing time.')}
           </p>
-          {wallet ? (
+          {preview || wallet ? (
             <Button
-              disabled={busy || !daily.enabled || !c.issuing || wallet.daily}
+              disabled={busy || !daily.enabled || !c.issuing || wallet?.daily}
               onClick={() => mutation.mutate({ action: 'daily' })}
             >
               {overview[1].value}
@@ -401,7 +415,7 @@ function Benefits({
           {offer.inviteFull && (
             <Badge variant='outline'>{t('Daily allocation exhausted')}</Badge>
           )}
-          {!wallet && signIn}
+          {!preview && !wallet && signIn}
           {wallet && !link && t('Unavailable')}
           {link && (
             <div className='bg-muted flex w-full flex-wrap items-center gap-3 rounded-xl p-3'>
@@ -472,7 +486,7 @@ function Benefits({
         </p>
         {!coupons.length && (
           <div className='text-muted-foreground w-full rounded-xl border border-dashed p-7 text-center'>
-            {wallet ? t('No coupons yet') : signIn}
+            {preview || wallet ? t('No coupons yet') : signIn}
           </div>
         )}
         {coupons.map((ticket) => {
@@ -491,8 +505,9 @@ function Benefits({
                   {labels[ticket.kind]} · {formatNumber(ticket.hours)}{' '}
                   {t('hours')} · {ticket.ratio}×
                 </strong>
-                <p>
-                  {ticket.route} · {ticket.models.join(', ')}
+                <p className='max-h-24 overflow-y-auto'>
+                  {couponGroupLabel(ticket.route)} ·{' '}
+                  {ticket.models.join(', ') || t('No models available')}
                 </p>
                 <p>
                   {t('List price cap')} {usd(ticket.used / unit)} /{' '}
@@ -505,6 +520,7 @@ function Benefits({
                 <Button
                   disabled={
                     busy ||
+                    !ticket.models.length ||
                     (!!active &&
                       (active.route !== ticket.route ||
                         active.ratio !== ticket.ratio))
@@ -516,7 +532,7 @@ function Benefits({
                   {active ? t('Queue coupon') : t('Activate coupon')}
                 </Button>
               )}
-              {running && !c.paused && (
+              {running && !c.paused && ticket.models.length > 0 && (
                 <Button render={<Link to='/keys' />}>
                   <Check />
                   {t('API Keys')}

@@ -43,7 +43,7 @@ type Ticket struct {
 	LimitQuota int      `json:"limit"`
 	Used       int64    `json:"used"`
 	Route      string   `gorm:"size:64" json:"route"`
-	Pool       string   `gorm:"size:128" json:"pool"`
+	Pool       string   `gorm:"size:128" json:"-"`
 	Models     []string `gorm:"serializer:json;type:text" json:"models"`
 	State      string   `gorm:"size:16;index:idx_benefit_wallet" json:"state"`
 	IssuedAt   int64    `gorm:"index" json:"issuedAt"`
@@ -129,12 +129,16 @@ func trialEligible(tx *gorm.DB, c Campaign, member Member) (bool, error) {
 
 func newTicket(c Campaign, owner int, kind, source string, now int64) Ticket {
 	rule := c.Rules[kind]
-	return Ticket{
+	ticket := Ticket{
 		Owner: owner, Source: source, Kind: kind, Version: c.Version,
 		Hours: rule.Hours, Ratio: rule.Ratio, LimitQuota: quota(rule.Cap),
-		Route: Prefix + c.Group, Pool: c.Pool, Models: c.Models,
+		Pool:  c.Group,
 		State: "reserved", IssuedAt: now, Deadline: c.Clock + int64(c.ClaimDays)*86400,
 	}
+	if c.legacy != nil {
+		ticket.Route, ticket.Pool, ticket.Models = Prefix+c.legacy.name, c.legacy.Pool, c.legacy.Models
+	}
+	return ticket
 }
 
 func Claim(db *gorm.DB, user int, action string, id int, now int64) error {
@@ -228,6 +232,15 @@ func Claim(db *gorm.DB, user int, action string, id int, now int64) error {
 			if ticket.State != "ready" {
 				return ErrUnavailable
 			}
+			if c.legacy == nil {
+				models, err := c.groupModels(tx)
+				if err != nil {
+					return err
+				}
+				if len(models) == 0 {
+					return ErrUnavailable
+				}
+			}
 			queue, err := activeQueue(tx, user, c.Clock)
 			if err != nil {
 				return err
@@ -235,7 +248,7 @@ func Claim(db *gorm.DB, user int, action string, id int, now int64) error {
 			ticket.Starts = c.Clock
 			if len(queue) > 0 {
 				last := queue[len(queue)-1]
-				if last.Route != ticket.Route || last.Ratio != ticket.Ratio || last.Pool != ticket.Pool {
+				if last.Ratio != ticket.Ratio || c.legacy != nil && (last.Route != ticket.Route || last.Pool != ticket.Pool) {
 					return ErrConflict
 				}
 				ticket.Starts = last.Ends

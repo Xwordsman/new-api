@@ -11225,6 +11225,7 @@
     "When enabled, large request bodies are temporarily stored on disk instead of memory, significantly reducing memory usage. SSD recommended.": "启用磁盘缓存后，大请求体将临时存储到磁盘而非内存，可显著降低内存占用。建议在 SSD 环境下使用。",
     "When enabled, MjProxy callbacks are accepted (reveals server IP).": "启用时，接受 MjProxy 回调 (会泄露服务器 IP)。",
     "When enabled, newly created tokens start in the first auto group.": "启用后，新创建的令牌将从第一个自动分组开始。",
+    "When enabled, only active coupons can use this group. Its models follow the channel settings automatically.": "开启后，只有持有效折扣券的用户才能使用此分组。可用模型随渠道配置自动更新。",
     "When enabled, only risk signals in the latest input or system instructions trigger review. Only these sources are sent. When off, all eligible requests are reviewed with context. Local blocks always skip review.": "开启后，仅当本轮输入或系统指令出现风险信号时才送审，且只发送这两部分内容。关闭后，审核范围内的请求都会连同上下文送审。本地已拦截的请求始终跳过审核。",
     "When enabled, password registration requires a valid invitation code": "开启后，用户通过密码注册时必须输入有效邀请码",
     "When enabled, prompts are scanned before reaching upstream models.": "启用后，提示将在到达上游模型之前被扫描。",

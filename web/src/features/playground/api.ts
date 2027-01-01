@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { isCouponGroup } from '@/extensions/benefits/group'
 import { api } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
@@ -79,10 +80,12 @@ export async function getUserGroups(): Promise<GroupOption[]> {
   >
 
   // label is for button display (name only); desc is for dropdown content
-  return Object.entries(groupData).map(([group, info]) => ({
-    label: group,
-    value: group,
-    ratio: info.ratio,
-    desc: info.desc,
-  }))
+  return Object.entries(groupData)
+    .filter(([group]) => !isCouponGroup(group))
+    .map(([group, info]) => ({
+      label: group,
+      value: group,
+      ratio: info.ratio,
+      desc: info.desc,
+    }))
 }

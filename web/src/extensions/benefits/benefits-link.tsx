@@ -22,23 +22,26 @@ import { Ticket } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import type { ExtensionFeatures } from '@/features/auth/types'
+import { useIsAdmin } from '@/hooks/use-admin'
 import { statusQueryOptions } from '@/lib/status-query'
 
 export function BenefitsLink({ compact }: { compact?: boolean }) {
   const { t } = useTranslation()
+  const isAdmin = useIsAdmin()
   const { data } = useQuery(statusQueryOptions)
   const features = data?.extension_features as ExtensionFeatures | undefined
-  if (!features?.benefits) return null
+  if (!features?.benefits && !isAdmin) return null
+  const label = features?.benefits
+    ? t('Benefits center')
+    : t('Preview {{name}}', { name: t('Benefits center') })
   return (
     <Link
       to='/benefits'
-      title={t('Benefits center')}
+      title={label}
       className='inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full bg-violet-500/10 px-2 text-sm font-medium text-violet-700 hover:bg-violet-500/20 xl:px-3 dark:text-violet-300'
     >
       <Ticket className='size-4' aria-hidden />
-      <span className={compact ? 'max-xl:sr-only' : undefined}>
-        {t('Benefits center')}
-      </span>
+      <span className={compact ? 'max-xl:sr-only' : undefined}>{label}</span>
     </Link>
   )
 }
