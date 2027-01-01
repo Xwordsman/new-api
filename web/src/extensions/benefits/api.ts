@@ -90,10 +90,15 @@ export type Ticket = {
   route: string
   models: string[]
   state: 'reserved' | 'ready' | 'active'
+  claimedAt: number
   deadline: number
   starts: number
   ends: number
 }
+export type PastCoupon = Pick<
+  Ticket,
+  'id' | 'kind' | 'hours' | 'ratio' | 'claimedAt' | 'limit' | 'used'
+> & { state: 'expired' | 'used' | 'revoked' }
 export type Wallet = {
   aff: string
   invited: number
@@ -101,6 +106,8 @@ export type Wallet = {
   todayInvites?: { hours: number; ratio: number; state: string }[]
   daily: boolean
   tickets: Ticket[] | null
+  expiredCount?: number
+  historyCount?: number
   clock: number
   now: number
   canClaim: boolean
@@ -123,6 +130,9 @@ async function read<T>(path: string) {
 }
 export const getOffer = () => read<Offer | { enabled: false }>('/public')
 export const getSettings = () => read<AdminData>('/settings')
+export function getCouponHistory(filter: 'expired' | 'all', before: number) {
+  return read<PastCoupon[]>(`/history?filter=${filter}&before=${before}`)
+}
 export async function getWallet() {
   const wallet = await read<Wallet>('/me')
   if (wallet.aff) return wallet

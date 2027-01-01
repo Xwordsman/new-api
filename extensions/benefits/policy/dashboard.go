@@ -6,6 +6,52 @@ import (
 	"gorm.io/gorm"
 )
 
+// Expiration is effective on the campaign clock, even before the sweep runs.
+// Unclaimed referral awards never entered the user's coupon wallet.
+func couponHistory(db *gorm.DB, user int, clock int64) *gorm.DB {
+	return db.Model(&Ticket{}).Where("owner = ? AND claimed_at > 0", user).
+		Where("state IN ? OR (state = ? AND deadline <= ?) OR (state = ? AND ends <= ?)",
+			[]string{"expired", "used", "revoked"}, "ready", clock, "active", clock)
+}
+
+type PastCoupon struct {
+	ID         int     `json:"id"`
+	Kind       string  `json:"kind"`
+	Hours      int     `json:"hours"`
+	Ratio      float64 `json:"ratio"`
+	State      string  `json:"state"`
+	ClaimedAt  int64   `json:"claimedAt"`
+	LimitQuota int     `json:"limit"`
+	Used       int64   `json:"used"`
+}
+
+func History(db *gorm.DB, user int, now int64, expiredOnly bool, before int) ([]PastCoupon, error) {
+	c, err := Read(db, now, false)
+	if err != nil {
+		return nil, err
+	}
+	if !c.Enabled {
+		return nil, ErrUnavailable
+	}
+	query := couponHistory(db, user, c.Clock)
+	if expiredOnly {
+		query = query.Where("state NOT IN ?", []string{"used", "revoked"})
+	}
+	if before > 0 {
+		query = query.Where("id < ?", before)
+	}
+	var items []PastCoupon
+	if err := query.Order("id DESC").Limit(24).Find(&items).Error; err != nil {
+		return nil, err
+	}
+	for i := range items {
+		if items[i].State == "ready" || items[i].State == "active" {
+			items[i].State = "expired"
+		}
+	}
+	return items, nil
+}
+
 func Dashboard(db *gorm.DB, user int, now int64) (gin.H, error) {
 	data := gin.H{}
 	err := db.Transaction(func(tx *gorm.DB) error {
@@ -62,13 +108,28 @@ func Dashboard(db *gorm.DB, user int, now int64) (gin.H, error) {
 		if err := c.resolveTickets(tx, tickets); err != nil {
 			return err
 		}
+		var totals []struct {
+			State string
+			Total int64
+		}
+		if err := couponHistory(tx, user, c.Clock).Select("state, COUNT(*) AS total").Group("state").Find(&totals).Error; err != nil {
+			return err
+		}
+		var expired, history int64
+		for _, row := range totals {
+			history += row.Total
+			if row.State != "used" && row.State != "revoked" {
+				expired += row.Total
+			}
+		}
 		if grant.State == "active" && grant.ExpiresAt <= now {
 			grant.State = "expired"
 		}
 		data = gin.H{
 			"aff": profile.AffCode, "invited": invited, "qualified": qualified,
 			"todayInvites": todayInvites,
-			"daily":        daily > 0, "tickets": tickets, "clock": c.Clock, "now": now,
+			"expiredCount": expired, "historyCount": history,
+			"daily": daily > 0, "tickets": tickets, "clock": c.Clock, "now": now,
 			"canClaim": canClaim && grant.UserID == 0, "newcomer": m.JoinedAt > 0,
 			"claimed": grant.UserID > 0, "remaining": grant.Remaining,
 			"expires": grant.ExpiresAt, "trialState": grant.State,

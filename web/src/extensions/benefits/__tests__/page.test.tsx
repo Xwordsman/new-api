@@ -17,7 +17,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import i18next from 'i18next'
 import type { PropsWithChildren, ReactElement } from 'react'
@@ -28,6 +35,7 @@ import { NewYearContext } from '@/extensions/new-year-theme/context'
 import en from '@/i18n/locales/en.json'
 import zh from '@/i18n/locales/zh.json'
 import { api } from '@/lib/api'
+import { formatTimestamp } from '@/lib/format'
 import { ROLE } from '@/lib/roles'
 import { STATUS_QUERY_KEY } from '@/lib/status-query'
 import { useAuthStore } from '@/stores/auth-store'
@@ -238,8 +246,7 @@ it.each([
   }
 )
 
-it('requires a manual claim and activation before showing key access', async () => {
-  const user = userEvent.setup()
+function couponAccount() {
   const ticket: Ticket = {
     id: 7,
     kind: 'invite',
@@ -250,11 +257,12 @@ it('requires a manual claim and activation before showing key access', async () 
     route: 'benefits:vip',
     models: ['gpt-5-mini'],
     state: 'reserved',
+    claimedAt: 0,
     deadline: 200000,
     starts: 0,
     ends: 0,
   }
-  let wallet: Wallet = {
+  const wallet: Wallet = {
     aff: 'abc',
     invited: 4,
     qualified: 3,
@@ -270,6 +278,13 @@ it('requires a manual claim and activation before showing key access', async () 
     expires: 0,
     trialState: '',
   }
+  return { ticket, wallet }
+}
+
+it('requires a manual claim and activation before showing key access', async () => {
+  const user = userEvent.setup()
+  const { ticket, wallet: initial } = couponAccount()
+  let wallet = initial
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
     const data = url.endsWith('/public')
       ? { enabled: true, campaign: settings, unit: 500000 }
@@ -336,6 +351,86 @@ it('requires a manual claim and activation before showing key access', async () 
     { action: 'claim', id: 7 },
     { action: 'activate', id: 7 },
   ])
+})
+
+it('explains the new user restriction and opens the correct coupon tab without activating a coupon', async () => {
+  const user = userEvent.setup()
+  const { ticket, wallet } = couponAccount()
+  const claimed = { ...ticket, claimedAt: 9000 }
+  const data = {
+    ...wallet,
+    newcomer: false,
+    now: wallet.clock + 3600,
+    canClaim: false,
+    expiredCount: 1,
+    historyCount: 2,
+    tickets: [
+      ticket,
+      { ...claimed, id: 8, state: 'ready' },
+      { ...claimed, id: 9, state: 'active', starts: 10000, ends: 20800 },
+      { ...claimed, id: 10, state: 'active', starts: 20800, ends: 31600 },
+      { ...claimed, id: 11, state: 'ready', deadline: 9999 },
+    ],
+  }
+  const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    let response: unknown = data
+    if (url.endsWith('/public')) {
+      response = { enabled: true, campaign: settings, unit: 500000 }
+    }
+    if (url.includes('/history?')) {
+      const past = [{ ...claimed, id: 6, state: 'expired' }]
+      if (url.includes('filter=all')) {
+        past.push({ ...claimed, id: 5, state: 'revoked' })
+      }
+      response = past
+    }
+    return { data: { success: true, data: response } }
+  })
+  const post = vi.spyOn(api, 'post')
+  mount(<BenefitsPage />)
+  const locked = await screen.findByRole('button', {
+    name: 'Only for users who joined during the event',
+  })
+  expect(locked).toBeDisabled()
+  expect(
+    screen.queryByText('Try it without topping up')
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('link', { name: 'Claim welcome gift' })
+  ).not.toBeInTheDocument()
+  expect(screen.getByRole('timer')).toHaveTextContent('06:00:00')
+  expect(screen.getByRole('link', { name: 'Recharge' })).toHaveAttribute(
+    'href',
+    '/wallet'
+  )
+  const ready = screen.getByRole('tab', { name: 'Awaiting activation 1' })
+  expect(ready).toHaveAttribute('aria-selected', 'true')
+  expect(screen.getByText('Pending coupons: 1 · 3h total')).toBeVisible()
+  expect(screen.getByRole('tabpanel')).toHaveTextContent(
+    `Activate by ${formatTimestamp(ticket.deadline + 3600).slice(0, 16)}`
+  )
+  expect(screen.getByRole('button', { name: 'Queue coupon' })).toBeEnabled()
+  await user.click(screen.getByRole('tab', { name: 'Activated 2' }))
+  expect(screen.getByText('Queued')).toBeVisible()
+  expect(screen.getByText('API Keys')).toBeVisible()
+  expect(get.mock.calls.every(([url]) => !url.includes('/history'))).toBe(true)
+  await user.click(screen.getByRole('tab', { name: 'Expired 2' }))
+  await waitFor(() =>
+    expect(
+      within(screen.getByRole('tabpanel')).getAllByText('Expired')
+    ).toHaveLength(2)
+  )
+  expect(screen.queryByText('API Keys')).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('button', { name: 'Queue coupon' })
+  ).not.toBeInTheDocument()
+  await user.click(screen.getByRole('tab', { name: 'All 6' }))
+  expect(await screen.findByText('Revoked')).toBeVisible()
+  await user.click(
+    screen.getByRole('link', { name: 'Open coupons to activate' })
+  )
+  expect(ready).toHaveAttribute('aria-selected', 'true')
+  expect(post).not.toHaveBeenCalled()
 })
 
 it('selects a system group, previews its live models and saves only the group name', async () => {

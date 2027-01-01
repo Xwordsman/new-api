@@ -17,7 +17,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link } from '@tanstack/react-router'
 import {
   AlarmClock,
   Calculator,
@@ -26,7 +25,7 @@ import {
   Gift,
   KeyRound,
   Ticket,
-  Tickets,
+  LockKeyhole,
   WalletCards,
 } from 'lucide-react'
 import { useEffect, useState } from 'react'
@@ -49,7 +48,8 @@ import { useAuthStore } from '@/stores/auth-store'
 
 import { claim, getOffer, getWallet, usd, type Offer, type Wallet } from './api'
 import { BenefitsHero } from './benefits-hero'
-import { couponGroupLabel } from './group'
+import { CouponWallet } from './coupon-wallet'
+import { duration, groupCoupons, type CouponTab } from './coupons'
 import { Referrals } from './referrals'
 import { Community } from './shared'
 import { useRuleLabels } from './use-rule-labels'
@@ -108,13 +108,6 @@ export function BenefitsPage() {
   )
 }
 
-function duration(seconds: number) {
-  const s = Math.max(0, seconds)
-  return [Math.floor(s / 3600), Math.floor(s / 60) % 60, s % 60]
-    .map((n) => String(n).padStart(2, '0'))
-    .join(':')
-}
-
 function Benefits({
   offer,
   wallet,
@@ -145,14 +138,11 @@ function Benefits({
   }, [wallet])
   const elapsed = Math.max(0, Math.floor((time - receivedAt) / 1000))
   const clock = (wallet?.clock ?? 0) + (c.paused ? 0 : elapsed)
-  const tickets = (wallet?.tickets ?? []).filter((ticket) =>
-    ticket.state === 'active' ? ticket.ends > clock : ticket.deadline > clock
-  )
-  const reserved = tickets.filter((ticket) => ticket.state === 'reserved')
-  const coupons = tickets.filter((ticket) => ticket.state !== 'reserved')
-  const active = coupons.find(
-    (ticket) => ticket.state === 'active' && ticket.starts <= clock
-  )
+  const coupons = groupCoupons(wallet?.tickets ?? [], clock)
+  const { active, ready, activated, reserved } = coupons
+  const defaultTab = ready.length || !activated.length ? 'ready' : 'active'
+  const [tab, setTab] = useState<CouponTab>()
+  const openCoupons = () => setTab(defaultTab)
   const balance =
     wallet?.trialState === 'active' && wallet.expires > wallet.now + elapsed
       ? wallet.remaining / unit
@@ -160,7 +150,11 @@ function Benefits({
   const mutation = useMutation({
     mutationFn: claim,
     onError: (error) => toast.error(getServerErrorMessage(error)),
-    onSuccess: () => toast.success(t('Success')),
+    onSuccess: (_, { action }) => {
+      if (action === 'activate') setTab('active')
+      if (action === 'daily' || action === 'claim') setTab('ready')
+      toast.success(t('Success'))
+    },
     onSettled: () =>
       Promise.all([
         client.invalidateQueries({ queryKey: ['benefits'] }),
@@ -180,9 +174,11 @@ function Benefits({
   )
   const showInvite = invite.enabled || payment.enabled || spend.enabled
   const hasInviteSection = showInvite || reserved.length > 0
+  const returning = wallet?.newcomer === false && !wallet.claimed
   let trialLabel =
     preview || wallet?.canClaim ? t('Claim trial credit') : t('Not eligible')
   if (offer.trialFull) trialLabel = t('Daily allocation exhausted')
+  if (returning) trialLabel = t('Only for users who joined during the event')
   if (wallet?.claimed) trialLabel = t('Claimed')
   const trialStatus =
     wallet?.trialState === 'expired' ? t('Expired') : t('Unavailable')
@@ -200,8 +196,7 @@ function Benefits({
   if (reserved.length) {
     couponLink = { href: '#invite', label: t('Claim coupon') }
   }
-  const readyCount = coupons.filter((ticket) => ticket.state === 'ready').length
-  const timeLeft = active ? duration(active.ends - clock) : undefined
+  const timeLeft = active ? duration(coupons.ends - clock) : undefined
   const rules = [
     {
       icon: WalletCards,
@@ -238,7 +233,9 @@ function Benefits({
         wallet={wallet}
         balance={formatUSDAmount(balance, currency)}
         timeLeft={timeLeft}
-        couponCount={coupons.length}
+        activeRatio={active?.ratio}
+        readyCount={ready.length}
+        onOpenCoupons={openCoupons}
         pending={reserved.length > 0}
         hasInviteSection={hasInviteSection}
       />
@@ -249,7 +246,7 @@ function Benefits({
             : t('Issuance stopped. Existing coupons remain valid.')}
         </p>
       )}
-      <section id='welcome' className='panel reward'>
+      <section id='welcome' className='panel reward' data-returning={returning}>
         <div className='red-envelope' aria-hidden='true'>
           <div className='note' />
           <div className='fold' />
@@ -264,7 +261,7 @@ function Benefits({
             <strong>
               {formatUSDAmount(wallet?.claimed ? balance : c.amount, currency)}
             </strong>
-            {c.trial && !wallet?.claimed && (
+            {c.trial && !returning && !wallet?.claimed && (
               <span>{t('Try it without topping up')}</span>
             )}
             {wallet?.claimed && (
@@ -286,17 +283,30 @@ function Benefits({
             <Button
               className='btn primary'
               disabled={
-                busy || !c.trial || !wallet?.canClaim || offer.trialFull
+                busy ||
+                !c.trial ||
+                returning ||
+                !wallet?.canClaim ||
+                offer.trialFull
               }
               onClick={() => mutation.mutate({ action: 'trial' })}
             >
-              <Gift />
+              {returning ? <LockKeyhole /> : <Gift />}
               {c.trial || wallet?.claimed ? trialLabel : t('Disabled')}
             </Button>
           ) : (
             signIn
           )}
-          {!wallet?.claimed && c.trial && (
+          {returning &&
+            c.trial &&
+            (dailyOpen || (showInvite && c.issuing && !c.paused)) && (
+              <small className='other-rewards'>
+                {t('You can still earn coupons')}
+                {dailyOpen && <a href='#daily'>{labels.daily}</a>}
+                {showInvite && <a href='#invite'>{t('Invite friends')}</a>}
+              </small>
+            )}
+          {!returning && !wallet?.claimed && c.trial && (
             <small>
               {t('Valid for {{days}} days after claiming', {
                 days: formatNumber(c.days),
@@ -364,7 +374,7 @@ function Benefits({
             signIn
           )}
           {wallet?.daily ? (
-            <a className='text-link' href='#coupons'>
+            <a className='text-link' href='#coupons' onClick={openCoupons}>
               {t('My coupons')}
             </a>
           ) : (
@@ -394,122 +404,25 @@ function Benefits({
           ))}
         </Referrals>
       )}
-      <section id='coupons' className='panel'>
-        <div className='between section-title'>
-          <h2>
-            <span className='square'>
-              <Ticket />
-            </span>
-            {t('My coupons')}
-            <span className='wallet-count'>
-              {t('Awaiting activation')} · {formatNumber(readyCount)}
-            </span>
-          </h2>
-          <Badge className='tag'>
-            {t('Coupon group')} · {active ? t('Active') : t('Not activated')}
-          </Badge>
-        </div>
-        <div className='access' data-live={!!active}>
-          <div>
-            <h3>
-              {active
-                ? `${couponGroupLabel(active.route)} · ${active.ratio}×`
-                : t('Activate a coupon to unlock the group')}
-            </h3>
-            <p>
-              {t(
-                'Activate a coupon and choose its group for an API key. Expired keys stop working.'
-              )}
-            </p>
-          </div>
-          {active && <strong>{timeLeft}</strong>}
-        </div>
-        {!coupons.length && (
-          <EmptyState
-            className='empty-bag'
-            icon={Tickets}
-            title={t('No coupons yet')}
-            description={t('Check-in and referral coupons appear here.')}
-            action={
-              !preview && !wallet
-                ? signIn
-                : couponLink && (
-                    <a className='text-link' href={couponLink.href}>
-                      {couponLink.label}
-                    </a>
-                  )
-            }
-          />
-        )}
-        {coupons.map((ticket) => {
-          const ready = ticket.state === 'ready'
-          const running = active?.id === ticket.id
-          const activation = running ? ticket.ends : ticket.starts
-          const status = running ? t('Group time left') : t('Queued')
-          const end = ready ? ticket.deadline : activation
-          return (
-            <article key={ticket.id} className='voucher' data-running={running}>
-              <div className='face'>
-                <b>
-                  {formatNumber(ticket.hours)} {t('hours')}
-                </b>
-                <span>
-                  {t('{{ratio}}× coupon', { ratio: String(ticket.ratio) })}
-                </span>
-              </div>
-              <div className='meta min-w-0'>
-                <h3>{labels[ticket.kind]}</h3>
-                <p className='max-h-24 overflow-y-auto'>
-                  {couponGroupLabel(ticket.route)} ·{' '}
-                  {ticket.models.join(', ') || t('No models available')}
-                </p>
-                <p>
-                  {t('List price cap')} {usd(ticket.used / unit)} /{' '}
-                  {usd(ticket.limit / unit)} ·{' '}
-                  {ready ? t('Activate within') : status}{' '}
-                  {duration(end - clock)}
-                </p>
-              </div>
-              {ready && (
-                <Button
-                  className='btn primary'
-                  disabled={
-                    busy ||
-                    !ticket.models.length ||
-                    (!!active &&
-                      (active.route !== ticket.route ||
-                        active.ratio !== ticket.ratio))
-                  }
-                  onClick={() =>
-                    mutation.mutate({ action: 'activate', id: ticket.id })
-                  }
-                >
-                  {active ? t('Queue coupon') : t('Activate coupon')}
-                </Button>
-              )}
-              {running && !c.paused && ticket.models.length > 0 && (
-                <Button className='btn primary' render={<Link to='/keys' />}>
-                  <Check />
-                  {t('API Keys')}
-                </Button>
-              )}
-            </article>
-          )
-        })}
-        <div className='wallet-foot'>
-          <small>
-            {t('Queue coupons with the same group and multiplier.')}{' '}
-            {t(
-              'Coupon requests support Chat Completions, Responses and Messages only.'
-            )}
-          </small>
-          <small>
-            {labels.daily} · {t('List price cap')} {usd(daily.cap)} ·{' '}
-            {t('Daily limit')} {usd(c.dailyCap)} · {t('Concurrency')}{' '}
-            {formatNumber(c.concurrency)} · {formatNumber(c.rpm)} RPM
-          </small>
-        </div>
-      </section>
+      <CouponWallet
+        offer={offer}
+        wallet={wallet}
+        coupons={coupons}
+        clock={clock}
+        tab={tab ?? defaultTab}
+        onTabChange={setTab}
+        busy={busy}
+        onActivate={(id) => mutation.mutate({ action: 'activate', id })}
+        emptyAction={
+          !preview && !wallet
+            ? signIn
+            : couponLink && (
+                <a className='text-link' href={couponLink.href}>
+                  {couponLink.label}
+                </a>
+              )
+        }
+      />
       <section className='rules'>
         {rules.map(({ icon: Icon, title, body }) => (
           <article key={title}>

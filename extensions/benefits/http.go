@@ -22,6 +22,7 @@ func RegisterRoutes(api *gin.RouterGroup) {
 	group := api.Group("/extensions/benefits", middleware.DisableCache())
 	group.GET("/public", middleware.TryUserAuth(), public)
 	group.GET("/me", middleware.UserAuth(), dashboard)
+	group.GET("/history", middleware.UserAuth(), history)
 	group.POST("/claim", middleware.UserAuth(), middleware.StrictSessionCookieOriginGuard(), middleware.UserCriticalRateLimit("benefits"), claim)
 	group.GET("/settings", middleware.RootAuth(), settings)
 	group.PUT("/settings", middleware.RootAuth(), middleware.StrictSessionCookieOriginGuard(), middleware.UserCriticalRateLimit("benefits-admin"), save)
@@ -83,6 +84,24 @@ func dashboard(ctx *gin.Context) {
 		return
 	}
 	common.ApiSuccess(ctx, data)
+}
+
+func history(ctx *gin.Context) {
+	var input struct {
+		Before int    `form:"before" binding:"min=0"`
+		Filter string `form:"filter" binding:"oneof=expired all"`
+	}
+	if err := ctx.ShouldBindQuery(&input); err != nil {
+		fail(ctx, policy.ErrInvalid)
+		return
+	}
+	db := model.DB.WithContext(ctx.Request.Context())
+	items, err := policy.History(db, ctx.GetInt("id"), time.Now().Unix(), input.Filter == "expired", input.Before)
+	if err != nil {
+		fail(ctx, err)
+		return
+	}
+	common.ApiSuccess(ctx, items)
 }
 
 func claim(ctx *gin.Context) {

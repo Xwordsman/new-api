@@ -140,11 +140,11 @@
     background:
       radial-gradient(ellipse at 80% 20%, #f67227, transparent 55%),
       linear-gradient(115deg, #790504, #bf1c0c);
-    min-height: clamp(280px, 29.4vw, 345px);
-    display: flex;
-    justify-content: center;
-    flex-direction: column;
-    padding: 38px 5%;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 42%;
+    align-items: center;
+    gap: 3%;
+    padding: 48px 5%;
     color: #fff9e5;
     position: relative;
   }
@@ -170,7 +170,7 @@
     letter-spacing: -2px;
     margin: 13px 0 10px;
     text-shadow: 0 4px 10px #53020038;
-    width: 58%;
+
     overflow-wrap: anywhere;
   }
   .benefit-banner h1 b {
@@ -183,7 +183,7 @@
   }
   .benefit-banner .hero-text {
     color: #ffeedd;
-    max-width: 49%;
+
     font-size: 16px;
     line-height: 1.7;
     text-shadow: 0 2px 3px #5d0b00;
@@ -197,7 +197,7 @@
     border-radius: 100px;
     font-size: 15px;
     min-height: 46px;
-    padding-inline: 22px;
+    padding-inline: 18px;
   }
   .gold {
     background: linear-gradient(150deg, #fff2c5, #ffce7c);
@@ -211,14 +211,21 @@
     border: 1px solid #ffd89099;
     background: #82110a75;
   }
-  .hero-links span {
-    color: #ffe195;
-  }
   .benefit-banner.is-holiday {
+    --banner-fade: min(100%, 33vw, 395px);
     background:
       linear-gradient(90deg, #73000065 0%, #92000022 39%, transparent 60%),
-      var(--holiday-image) center 45%/cover no-repeat,
+      linear-gradient(
+        180deg,
+        transparent calc(var(--banner-fade) - 62px),
+        #970903 var(--banner-fade)
+      ),
+      var(--holiday-image) center top max(-62px, -5.3vw) / 100% auto no-repeat,
       #9f0906;
+    padding-block: 24px;
+  }
+  .is-holiday .coupon-pass {
+    margin-top: clamp(114px, 15.15vw, 180px);
   }
   .eyebrow {
     text-transform: uppercase;
@@ -233,15 +240,69 @@
     font-weight: 500;
     letter-spacing: 0;
   }
-  .banner-ticket {
-    position: absolute;
-    right: 8%;
-    width: 24%;
-    height: 65%;
-    color: #ffe094;
-    stroke-width: 1;
-    transform: rotate(-15deg);
-    filter: drop-shadow(0 5px 5px #91080040);
+  .coupon-pass {
+    color: #492917;
+    padding: 16px 21px 19px;
+    border: 1px solid #fff4cc;
+    border-radius: 19px;
+    background: linear-gradient(120deg, #fff5dd, #fffdf7 58%, #ffefcd);
+    box-shadow:
+      0 9px 24px #57060052,
+      inset 0 0 0 4px #fffbec,
+      inset 0 0 0 5px #efc57b80;
+  }
+  .coupon-pass h2 {
+    gap: 7px;
+    font-size: 16px;
+  }
+  .coupon-pass h2 svg {
+    width: 20px;
+    color: #ce4415;
+  }
+  .coupon-pass .tag {
+    color: #72584b;
+    background: #efe7dc;
+    border-radius: 20px;
+    gap: 5px;
+  }
+  .coupon-pass[data-active='true'] .tag {
+    color: #106c49;
+    background: #dcf5e5;
+  }
+  .pass-time {
+    margin: 8px 0 13px;
+  }
+  .pass-time strong {
+    color: #a47458;
+    font-size: clamp(31px, 3.7vw, 43px);
+    letter-spacing: -1.3px;
+    line-height: 1.15;
+    font-weight: 750;
+  }
+  .coupon-pass[data-active='true'] strong {
+    color: var(--scarlet);
+  }
+  .pass-time span {
+    font-size: 13px;
+    color: #80563b;
+  }
+  .pass-time span b {
+    color: #bb2c0d;
+    font-size: 18px;
+    margin-left: 4px;
+  }
+  .pass-links .btn {
+    padding: 9px 12px;
+    min-height: 40px;
+  }
+  .pass-links .primary {
+    flex: 1;
+  }
+  .pass-links a:last-child {
+    color: #743d1f;
+    border: 1px solid #e5c297;
+    background: #fffdf8;
+    min-width: 28%;
   }
   .summary {
     display: grid;
@@ -312,7 +373,10 @@
   }
   .reward {
     display: grid;
-    grid-template-columns: 132px minmax(0, 1fr) minmax(178px, 22%);
+    grid-template-columns: 132px minmax(0, 1fr) var(
+        --claim-width,
+        minmax(178px, 22%)
+      );
     gap: 22px;
     align-items: center;
     padding: 26px 32px;
@@ -390,8 +454,6 @@
   }
   .claim-box .btn {
     width: 100%;
-  }
-  .claim-box .btn {
     font-size: 16px;
     min-height: 49px;
   }
@@ -401,6 +463,29 @@
   }
   .claim-box a {
     line-height: 1.2;
+  }
+  .reward[data-returning='true'] {
+    --claim-width: minmax(240px, 28%);
+  }
+  .reward[data-returning='true'] .btn:disabled {
+    font-size: 14px;
+    padding-inline: 9px;
+    gap: 6px;
+    color: #75594e;
+    text-wrap: balance;
+  }
+  .other-rewards {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 5px 10px;
+  }
+  .other-rewards a {
+    color: var(--scarlet);
+    font-weight: 600;
+    text-decoration: underline;
+    text-underline-offset: 3px;
   }
   .red-envelope,
   .calendar {
@@ -564,13 +649,9 @@
     margin-bottom: 5px;
     line-height: 1.5;
   }
-  .invite-lead b,
-  .wallet-count {
+  .invite-lead b {
     display: inline-block;
     color: var(--scarlet);
-  }
-  .wallet-count {
-    font-size: 15px;
   }
   .share {
     background: #fff8ec;
@@ -712,31 +793,67 @@
   .collect p {
     font-size: 13px;
   }
-  .access {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 16px 20px;
-    border-radius: 13px;
-    background: #fff8ed;
-    overflow-wrap: anywhere;
+  #coupons .section-title {
+    margin-bottom: 8px;
   }
-  .access[data-live='true'] {
-    background: linear-gradient(125deg, #a10d09, #d32a12);
-    color: #fff6d7;
-  }
-  .access p {
+  .refresh-coupons.btn {
+    padding: 6px 12px;
     font-size: 13px;
-    margin-top: 4px;
+    color: #683b25;
+    border-color: #e8d9cf;
+    background: #fffcf8;
+    min-height: 34px;
   }
-  .access[data-live='true'] p {
-    color: #ffe7d5;
+  .refresh-coupons.btn svg {
+    width: 14px;
   }
-  .access strong {
-    font-size: 28px;
-    letter-spacing: 1px;
-    font-weight: 680;
+  .wallet-controls {
+    margin: 18px 0 11px;
+  }
+  .coupon-tabs {
+    height: auto;
+    max-width: 100%;
+    padding: 0;
+    gap: 9px;
+    background: transparent;
+    flex-wrap: wrap;
+    justify-content: start;
+  }
+  .coupon-tabs [role='tab'] {
+    flex: auto;
+    white-space: normal;
+    min-height: 36px;
+    height: auto;
+    font-size: 13px;
+    color: #694635;
+    border-radius: 40px;
+    border: 1px solid #ecddd4;
+    padding: 7px 14px;
+    background: white;
+  }
+  .coupon-tabs [role='tab'] span {
+    font-size: 12px;
+    background: #f6f0eb;
+    border-radius: 20px;
+    padding: 0 6px;
+    font-weight: 650;
+    line-height: 19px;
+  }
+  .coupon-tabs [role='tab'][data-active] {
+    background: linear-gradient(110deg, #d92116, #ef5418);
+    color: white;
+    border-color: #e93515;
+    box-shadow: 0 4px 10px #d7321826;
+  }
+  .coupon-tabs [data-active] span {
+    background: #ffffff38;
+  }
+  .ready-total {
+    padding: 6px 13px;
+    background: #fff6e9;
+    border: 1px solid #ffdfb7;
+    border-radius: 20px;
+    color: #af4612;
   }
   .empty-bag {
     min-height: 0;
@@ -769,52 +886,91 @@
     gap: 4px;
     margin-top: 12px;
   }
-  .voucher {
-    margin-top: 14px;
+  .coupon-grid {
     display: grid;
-    grid-template-columns: 23% minmax(0, 1fr) auto;
-    align-items: center;
-    border-radius: 14px;
-    border: 1px solid #eed8c9;
-    gap: 18px;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 295px), 1fr));
+    gap: 16px;
+  }
+  .voucher {
+    display: grid;
+    grid-template-columns: 30% minmax(0, 1fr);
+    border: 1px solid #e9dfd9;
+    border-radius: 15px;
+    background: #fff;
     overflow: hidden;
-    padding-right: 18px;
+    box-shadow: 0 4px 12px #8b3c1609;
   }
   .face {
-    color: #8d3514;
-    padding: 18px 12px;
-    text-align: center;
-    background: linear-gradient(120deg, #fff6e7, #ffe7c1);
-    border-right: 2px dashed #ecbc9b;
-    height: 100%;
     display: flex;
     flex-direction: column;
     justify-content: center;
+    text-align: center;
+    background: #927d73;
+    color: white;
+    padding: 16px 5px;
+    gap: 4px;
   }
   .face b {
-    font-size: 24px;
-    line-height: 1.4;
-    overflow-wrap: anywhere;
+    font-size: clamp(18px, 2vw, 22px);
+    letter-spacing: -0.7px;
   }
   .face span {
     font-size: 13px;
-    font-weight: 570;
-  }
-  .voucher[data-running='true'] .face {
-    background: #c62614;
-    color: #fff2cb;
-  }
-  .voucher h3 {
-    overflow-wrap: anywhere;
-  }
-  .voucher p {
-    font-size: 13px;
+    font-weight: 630;
   }
   .voucher .meta {
-    padding: 12px 0;
+    display: flex;
+    flex-direction: column;
+    padding: 15px;
+  }
+  .voucher .between {
+    gap: 5px;
+    margin-bottom: 7px;
+  }
+  .voucher h3 {
+    font-size: 15px;
+  }
+  .voucher .tag {
+    font-size: 11px;
+    padding: 3px 7px;
+    border-radius: 10px;
+    background: #f3eeea;
+    color: #786358;
+  }
+  .voucher p {
+    font-size: 12px;
+    line-height: 1.65;
+  }
+  .voucher p:last-of-type {
+    margin-bottom: auto;
   }
   .voucher .btn {
-    margin: 10px 0;
+    align-self: start;
+    min-height: 35px;
+    font-size: 13px;
+    padding: 7px 15px;
+    margin-top: 11px;
+    border-radius: 9px;
+  }
+  .voucher[data-state='ready'] {
+    border-color: #f9b8a7;
+  }
+  .voucher[data-state='ready'] .face {
+    background: linear-gradient(160deg, #c51914, #f4550d);
+  }
+  .voucher[data-state='ready'] .tag {
+    color: #c02116;
+    background: #fff0ea;
+  }
+  .voucher[data-state='active'] {
+    border-color: #9ad1b8;
+  }
+  .voucher[data-state='active'] .face {
+    background: linear-gradient(160deg, #107051, #17a574);
+  }
+  .voucher[data-state='active'] .tag {
+    color: #116748;
+    background: #e2f6ec;
   }
   .rules {
     display: grid;
@@ -918,7 +1074,7 @@
       padding: 24px;
     }
     .reward {
-      grid-template-columns: 110px 1fr 20%;
+      grid-template-columns: 110px 1fr var(--claim-width, 20%);
       gap: 18px;
     }
     .stamp {
@@ -980,7 +1136,7 @@
       grid-template-columns: repeat(2, 1fr);
     }
     .reward {
-      grid-template-columns: 90px 1fr 163px;
+      grid-template-columns: 90px 1fr var(--claim-width, 163px);
       gap: 20px;
     }
     .calendar,
@@ -1018,7 +1174,17 @@
       display: none;
     }
     .benefit-banner {
-      min-height: 242px;
+      grid-template-columns: minmax(0, 1fr) 46%;
+    }
+    .coupon-pass {
+      padding: 14px 16px 16px;
+    }
+    .pass-links .btn {
+      padding-inline: 8px;
+      font-size: 13px;
+    }
+    .pass-time strong {
+      font-size: 28px;
     }
     .benefit-banner h1 {
       font-size: 36px;
@@ -1027,7 +1193,7 @@
       font-size: 13px;
     }
     .reward {
-      grid-template-columns: 72px minmax(0, 1fr) 142px;
+      grid-template-columns: 72px minmax(0, 1fr) var(--claim-width, 142px);
       gap: 15px;
     }
     .red-envelope,
@@ -1071,34 +1237,25 @@
     .benefit-community {
       padding: 20px;
     }
-    .voucher {
-      gap: 11px;
-    }
-    .face b {
-      font-size: 21px;
-    }
-    .face span {
-      font-size: 12px;
-    }
   }
   @media (max-width: 650px) {
+    .benefit-banner,
     .benefit-banner.is-holiday {
-      background-image:
-        linear-gradient(0deg, #8f0804 1%, #9c0904c9 31%, #99010000 74%),
-        var(--holiday-image);
-      background-size:
-        100% 100%,
-        auto 84%;
-      background-position:
-        center,
-        83% top;
+      grid-template-columns: 1fr;
+      gap: 18px;
+      padding: 36px 18px 18px;
     }
-    .benefit-banner {
-      padding: 20px 21px 24px;
-      min-height: 306px;
-      justify-content: flex-end;
+    .benefit-banner.is-holiday {
+      padding-top: 20px;
+      background:
+        linear-gradient(180deg, transparent 68px, #940601 196px),
+        var(--holiday-image) 81% top / max(100%, 504px) auto no-repeat,
+        #940601;
     }
-    .eyebrow {
+    .is-holiday .coupon-pass {
+      margin-top: 0;
+    }
+    .is-holiday .eyebrow {
       font-size: 13px;
       position: absolute;
       left: 20px;
@@ -1109,17 +1266,15 @@
       gap: 5px;
       letter-spacing: 1px;
     }
-    .banner-ticket {
-      display: none;
-    }
     .benefit-banner h1 {
-      width: 100%;
       font-size: clamp(31px, 8.2vw, 42px);
-      margin: 88px 0 5px;
+      margin: 12px 0 5px;
       letter-spacing: -1px;
     }
+    .is-holiday h1 {
+      margin-top: 111px;
+    }
     .benefit-banner .hero-text {
-      max-width: 100%;
       font-size: 13px;
     }
     .hero-links {
@@ -1230,29 +1385,22 @@
     .rules p {
       font-size: 12px;
     }
-    .access {
-      flex-wrap: wrap;
-      padding: 14px;
+    .coupon-tabs {
+      width: 100%;
+      gap: 5px;
     }
-    .voucher {
-      grid-template-columns: 32% minmax(0, 1fr);
-      padding: 0;
-      gap: 0 13px;
+    .coupon-tabs [role='tab'] {
+      padding: 6px;
+      font-size: 12px;
+      gap: 3px;
     }
-    .voucher .meta {
-      padding: 12px 12px 0 0;
+    .coupon-tabs [role='tab'] span {
+      font-size: 11px;
+      padding: 0 4px;
+      line-height: 16px;
     }
-    .voucher .face {
-      grid-row: span 2;
-      padding: 12px 6px;
-    }
-    .voucher .btn {
-      min-height: 35px;
-      font-size: 13px;
-      padding: 7px 14px;
-    }
-    .face b {
-      font-size: 18px;
+    .ready-total {
+      padding: 3px 9px;
     }
     .benefit-community {
       justify-content: center;
@@ -1263,20 +1411,6 @@
     }
   }
   @media (max-width: 445px) {
-    .benefit-banner {
-      min-height: 286px;
-    }
-    .benefit-banner.is-holiday {
-      background-size:
-        100% 100%,
-        auto 64%;
-      background-position:
-        center,
-        81% top;
-    }
-    .benefit-banner h1 {
-      margin-top: 111px;
-    }
     .eyebrow {
       font-size: 11px;
     }
@@ -1323,6 +1457,12 @@
     }
   }
   @media (max-width: 360px) {
+    .coupon-tabs {
+      gap: 3px;
+    }
+    .coupon-tabs [role='tab'] {
+      padding-inline: 3px;
+    }
     .hero-links .btn {
       font-size: 12px;
       padding-inline: 9px;
@@ -1387,19 +1527,6 @@
     }
     .summary a {
       min-width: 0;
-    }
-  }
-  @media (max-width: 445px) {
-    .benefit-banner.is-holiday {
-      background-image:
-        linear-gradient(
-          0deg,
-          #8f0804 0%,
-          #900500 36%,
-          #9603004d 52%,
-          transparent 76%
-        ),
-        var(--holiday-image);
     }
   }
 }

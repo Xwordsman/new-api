@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { Link } from '@tanstack/react-router'
 import {
   ArrowDown,
   CalendarCheck2,
@@ -41,7 +42,9 @@ type HeroProps = {
   wallet?: BenefitWallet
   balance: string
   timeLeft?: string
-  couponCount: number
+  activeRatio?: number
+  readyCount: number
+  onOpenCoupons: () => void
   pending: boolean
   hasInviteSection: boolean
 }
@@ -51,7 +54,9 @@ export function BenefitsHero({
   wallet,
   balance,
   timeLeft,
-  couponCount,
+  activeRatio,
+  readyCount,
+  onOpenCoupons,
   pending,
   hasInviteSection,
 }: HeroProps) {
@@ -65,9 +70,15 @@ export function BenefitsHero({
     !daily.enabled || !invite.enabled || daily.ratio === invite.ratio
   const featured = daily.enabled ? daily : invite
   const open = issuing && !paused
+  const offerRatio =
+    open && sameRate && featured.enabled ? featured.ratio : undefined
+  const groupRatio = activeRatio ?? offerRatio
   const canCheckIn = open && daily.enabled && !wallet?.daily
   const welcome =
-    open && trial && !offer.trialFull && (!wallet || wallet.canClaim)
+    open &&
+    trial &&
+    !offer.trialFull &&
+    (!wallet || (wallet.newcomer && wallet.canClaim))
   const checkInStatus = canCheckIn ? t('Not checked in') : t('Paused')
   const overview = [
     {
@@ -95,19 +106,22 @@ export function BenefitsHero({
       label: timeLeft ? t('Group time left') : t('Coupon group'),
       value:
         timeLeft ??
-        (couponCount ? t('Awaiting activation') : t('Not activated')),
+        (readyCount ? t('Awaiting activation') : t('Not activated')),
       href: '#coupons',
     },
   ]
-  let primary = { href: '#coupons', label: t('My coupons') }
-  if (hasInviteSection && open) {
-    primary = { href: '#invite', label: t('Invite friends') }
+  const shortcuts = []
+  if (welcome) {
+    shortcuts.push({ href: '#welcome', label: t('Claim welcome gift') })
   }
-  if (canCheckIn && !couponCount) {
-    primary = { href: '#daily', label: t('Check in') }
+  if (canCheckIn) shortcuts.push({ href: '#daily', label: t('Check in') })
+  if (pending || (hasInviteSection && open)) {
+    shortcuts.push({
+      href: '#invite',
+      label: pending ? t('Claim coupon') : t('Invite friends'),
+    })
   }
-  if (pending) primary = { href: '#invite', label: t('Claim coupon') }
-  if (welcome) primary = { href: '#welcome', label: t('Claim welcome gift') }
+  const status = timeLeft ? t('Activated') : t('Not activated')
 
   let description = t(
     'Activate a coupon and choose its group for an API key. Expired keys stop working.'
@@ -141,36 +155,77 @@ export function BenefitsHero({
           } as CSSProperties
         }
       >
-        <div className='eyebrow'>
-          <b>{newYear ? t('New Year') : t('My coupons')}</b>
-          <span />
-          {systemName}
-        </div>
-        <h1>
-          {open && sameRate && featured.enabled && <b>{featured.ratio}×</b>}{' '}
-          {newYear ? t('New Year special') : t('Benefits center')}
-        </h1>
-        <p className='hero-text'>{description}</p>
-        <div className='hero-links row'>
-          {primary.href !== '#coupons' && (
-            <a
-              className={buttonVariants({ className: 'btn gold' })}
-              href={primary.href}
-            >
-              {primary.label}
-              <ArrowDown />
-            </a>
+        <div className='hero-copy'>
+          <div className='eyebrow'>
+            <b>{newYear ? t('New Year') : t('My coupons')}</b>
+            <span />
+            {systemName}
+          </div>
+          <h1>
+            {offerRatio !== undefined && <b>{offerRatio}×</b>}{' '}
+            {newYear ? t('New Year special') : t('Benefits center')}
+          </h1>
+          <p className='hero-text'>{description}</p>
+          {shortcuts.length > 0 && (
+            <div className='hero-links row'>
+              {shortcuts.map(({ href, label }, index) => (
+                <a
+                  key={href}
+                  className={buttonVariants({
+                    className: index === 0 ? 'btn gold' : 'btn ghost',
+                  })}
+                  href={href}
+                >
+                  {label}
+                  {index === 0 && <ArrowDown />}
+                </a>
+              ))}
+            </div>
           )}
-          <a
-            className={buttonVariants({ className: 'btn ghost' })}
-            href='#coupons'
-          >
-            <Ticket />
-            {t('My coupons')}
-            <span>{formatNumber(couponCount)}</span>
-          </a>
         </div>
-        {!newYear && <Ticket className='banner-ticket' aria-hidden />}
+        <aside
+          className='coupon-pass'
+          aria-label={t('My coupons')}
+          data-active={!!timeLeft && !paused}
+        >
+          <div className='between'>
+            <h2>
+              <Ticket />
+              {groupRatio !== undefined && <b>{groupRatio}×</b>}
+              {t('Coupon group')}
+            </h2>
+            <Badge className='tag'>{paused ? t('Paused') : status}</Badge>
+          </div>
+          <div className='between pass-time'>
+            <strong role='timer' aria-label={t('Group time left')}>
+              {timeLeft ?? '00:00:00'}
+            </strong>
+            <span>
+              {t('Awaiting activation')} <b>{formatNumber(readyCount)}</b>
+            </span>
+          </div>
+          <div className='row pass-links'>
+            <a
+              className={buttonVariants({ className: 'btn primary' })}
+              href='#coupons'
+              onClick={onOpenCoupons}
+            >
+              {readyCount && !paused
+                ? t('Open coupons to activate')
+                : t('My coupons')}
+              <ChevronRight />
+            </a>
+            <Link
+              className={buttonVariants({
+                variant: 'outline',
+                className: 'btn',
+              })}
+              to='/wallet'
+            >
+              {t('Recharge')}
+            </Link>
+          </div>
+        </aside>
         {!offer.enabled && (
           <Badge className='preview-label'>
             {t('Preview')} · {t('Plugin disabled')}
@@ -179,7 +234,12 @@ export function BenefitsHero({
       </div>
       <nav className='summary' aria-label={t('Benefits center')}>
         {overview.map(({ icon: Icon, label, value, href }, index) => (
-          <a href={href} key={label} aria-label={`${label} ${value}`}>
+          <a
+            href={href}
+            key={label}
+            onClick={href === '#coupons' ? onOpenCoupons : undefined}
+            aria-label={`${label} ${value}`}
+          >
             <span className='square'>
               <Icon />
             </span>
