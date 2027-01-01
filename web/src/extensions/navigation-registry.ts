@@ -26,6 +26,7 @@ const EXTENSION_NAV_ITEMS = [
   },
   { titleKey: 'Redemption stores', url: '/system-settings/redemption-stores' },
   { titleKey: 'Event center', url: '/system-settings/events' },
+  { titleKey: 'Benefits center', url: '/system-settings/benefits' },
   { titleKey: 'New Year theme', url: '/system-settings/new-year-theme' },
   { titleKey: 'Lucky draw', url: '/system-settings/lucky-draw' },
   {

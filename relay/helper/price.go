@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	benefits "github.com/QuantumNous/new-api/extensions/benefits/policy"
 	"github.com/QuantumNous/new-api/extensions/leaderboard/record"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
@@ -53,6 +54,11 @@ func HandleGroupRatio(ctx *gin.Context, relayInfo *relaycommon.RelayInfo) hostty
 		relayInfo.ClientServiceTier = requestedServiceTier(relayInfo.Request)
 	}
 	relayInfo.SelectChannelTier(ctx)
+	if request := benefits.Current(ctx); request != nil {
+		relayInfo.TokenGroup = request.Ticket.Pool
+		relayInfo.LeaderboardSavings = &record.SavingsBasis{Standard: 1, Effective: request.Ticket.Ratio}
+		return hosttypes.GroupRatioInfo{GroupRatio: request.Ticket.Ratio, GroupSpecialRatio: -1}
+	}
 	groupRatioInfo := prices.Resolve(relayInfo.UserGroup, relayInfo.UsingGroup)
 	relayInfo.LeaderboardSavings = &record.SavingsBasis{
 		Standard: ratio_setting.GetGroupRatio(relayInfo.UsingGroup), Effective: groupRatioInfo.GroupRatio,

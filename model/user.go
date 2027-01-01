@@ -22,6 +22,21 @@ import (
 
 const UserNameMaxLength = 20
 
+// ManualTrialSignup participates in registration so a manual grant cannot
+// stack with the normal automatic signup rewards.
+var ManualTrialSignup func(*gorm.DB, *User) (*gorm.DB, bool, error)
+
+func (user *User) signupFunding(tx *gorm.DB) (*gorm.DB, bool, error) {
+	user.Quota = common.QuotaForNewUser
+	if guard.OverrideSignupQuota(tx) || rewardpolicy.OverridesSignupQuota(tx) {
+		user.Quota = 0
+	}
+	if ManualTrialSignup == nil || guard.SignupDecision(tx) == nil {
+		return tx, false, nil
+	}
+	return ManualTrialSignup(tx, user)
+}
+
 var userSortColumns = map[string]string{
 	"id":            "id",
 	"username":      "username",
@@ -691,9 +706,9 @@ func (user *User) Insert(inviterId int) error {
 			if err := user.prepareForInsert(tx); err != nil {
 				return err
 			}
-			user.Quota = common.QuotaForNewUser
-			if guard.OverrideSignupQuota(tx) {
-				user.Quota = 0
+			tx, _, err := user.signupFunding(tx)
+			if err != nil {
+				return err
 			}
 			user.AffCode = common.GetRandomString(4)
 
@@ -773,9 +788,9 @@ func (user *User) InsertWithTx(tx *gorm.DB, inviterId int) error {
 		if err := user.prepareForInsert(tx); err != nil {
 			return err
 		}
-		user.Quota = common.QuotaForNewUser
-		if guard.OverrideSignupQuota(tx) || rewardpolicy.OverridesSignupQuota(tx) {
-			user.Quota = 0
+		tx, manual, err := user.signupFunding(tx)
+		if err != nil {
+			return err
 		}
 		user.AffCode = common.GetRandomString(4)
 
@@ -797,11 +812,13 @@ func (user *User) InsertWithTx(tx *gorm.DB, inviterId int) error {
 		if err := guard.AfterSignup(tx, user.Id, time.Now()); err != nil {
 			return err
 		}
-		credited, err := rewardpolicy.AfterSignup(tx, user.Id, time.Now())
-		if err != nil {
-			return err
+		if !manual {
+			credited, err := rewardpolicy.AfterSignup(tx, user.Id, time.Now())
+			if err != nil {
+				return err
+			}
+			user.Quota += credited
 		}
-		user.Quota += credited
 		if ReferralSignupCompletedHook != nil {
 			return ReferralSignupCompletedHook(tx, user.Id)
 		}

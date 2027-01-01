@@ -8,6 +8,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	benefits "github.com/QuantumNous/new-api/extensions/benefits/policy"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
@@ -390,6 +391,10 @@ func AddToken(c *gin.Context) {
 		common.ApiErrorT(c, "Maximum number of tokens reached ({{max}})", map[string]any{"max": maxTokens})
 		return
 	}
+	if !benefits.Permitted(model.DB, c.GetInt("id"), token.Group) {
+		common.ApiError(c, benefits.ErrUnavailable)
+		return
+	}
 	if token.Group == "auto" {
 		if !setTokenAutoGroups(c, &token, request) {
 			return
@@ -515,6 +520,10 @@ func UpdateToken(c *gin.Context) {
 		cleanToken.AllowIps = token.AllowIps
 		if request.AllowUserQuotaQuery != nil {
 			cleanToken.AllowUserQuotaQuery = *request.AllowUserQuotaQuery
+		}
+		if !benefits.Permitted(model.DB, c.GetInt("id"), token.Group) {
+			common.ApiError(c, benefits.ErrUnavailable)
+			return
 		}
 		cleanToken.Group = token.Group
 		cleanToken.CrossGroupRetry = token.CrossGroupRetry

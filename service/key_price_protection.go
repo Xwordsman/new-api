@@ -8,10 +8,12 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	benefits "github.com/QuantumNous/new-api/extensions/benefits/policy"
 	"github.com/QuantumNous/new-api/extensions/keypricing/policy"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
@@ -34,6 +36,13 @@ func CaptureTokenGroupPrices(db *gorm.DB, token *model.Token, now time.Time) (st
 		return "", nil, err
 	}
 	groups := []string{token.Group}
+	if strings.HasPrefix(token.Group, benefits.Prefix) {
+		ticket, err := benefits.Active(db, token.UserId, now.Unix())
+		if err != nil || ticket.Route != token.Group {
+			return "", nil, benefits.ErrUnavailable
+		}
+		return routeHash, map[string]float64{ticket.Route: ticket.Ratio}, nil
+	}
 	if token.Group == "" {
 		groups = []string{user.Group}
 	}
@@ -173,7 +182,11 @@ func CheckTokenGroupPrice(c *gin.Context, info *relaycommon.RelayInfo, ratio flo
 			if err != nil {
 				return err
 			}
-			result = policy.Check(tx, s, token.Id, token.UserId, routeHash, info.UsingGroup, ratio, time.Now().Unix())
+			group := info.UsingGroup
+			if request := benefits.Current(c); request != nil {
+				group = request.Ticket.Route
+			}
+			result = policy.Check(tx, s, token.Id, token.UserId, routeHash, group, ratio, time.Now().Unix())
 			if errors.Is(result, policy.ErrPaused) {
 				return nil // Commit the pause and its audit event.
 			}

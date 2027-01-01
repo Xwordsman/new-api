@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/QuantumNous/new-api/extensions/benchmark"
+	"github.com/QuantumNous/new-api/extensions/benefits"
 	"github.com/QuantumNous/new-api/extensions/channelmonitor"
 	"github.com/QuantumNous/new-api/extensions/checkin"
 	"github.com/QuantumNous/new-api/extensions/concurrency"
@@ -37,6 +38,9 @@ import (
 
 // Migrate runs database migrations owned by compile-time extensions.
 func Migrate(db *gorm.DB) error {
+	if err := benefits.Migrate(db); err != nil {
+		return err
+	}
 	if err := grouppricing.Migrate(db); err != nil {
 		return err
 	}
@@ -91,6 +95,7 @@ func Initialize(db *gorm.DB) {
 	service.InstallSessionModeration()
 	service.InstallKeyPriceProtection()
 	referral.Initialize(db)
+	benefits.Initialize()
 	checkin.Initialize(db)
 	luckydraw.Initialize()
 	registrationrisk.Initialize(db)
@@ -101,6 +106,7 @@ func Initialize(db *gorm.DB) {
 func RegisterRoutes(apiRouter *gin.RouterGroup) {
 	groupdisplay.RegisterRoutes(apiRouter)
 	grouppricing.RegisterRoutes(apiRouter)
+	benefits.RegisterRoutes(apiRouter)
 	redemptionshop.RegisterRoutes(apiRouter)
 	events.RegisterRoutes(apiRouter)
 	documentation.RegisterRoutes(apiRouter)
@@ -145,6 +151,7 @@ func FeatureStatus(db *gorm.DB) (map[string]bool, error) {
 	}{
 		{"channel_monitor", channelmonitor.Enabled},
 		{"referrals", referral.Enabled},
+		{"benefits", benefits.Enabled},
 		{"checkin", checkin.Enabled},
 		{"lucky_draw", luckydraw.Enabled},
 		{"leaderboard", leaderboard.Enabled},

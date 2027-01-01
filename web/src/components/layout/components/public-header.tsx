@@ -26,6 +26,7 @@ import { ProfileDropdown } from '@/components/profile-dropdown'
 import { ThemeSwitch } from '@/components/theme-switch'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
+import { BenefitsLink } from '@/extensions/benefits/benefits-link'
 import { EventLink } from '@/extensions/events/event-link'
 import { TicketNotificationPopover } from '@/extensions/tickets/notifications'
 import { useNotifications } from '@/hooks/use-notifications'
@@ -239,6 +240,7 @@ export function PublicHeader(props: PublicHeaderProps) {
               </div>
               <div className='ms-auto flex shrink-0 items-center gap-2 ps-6'>
                 <EventLink />
+                <BenefitsLink />
                 {showLanguageSwitcher && <LanguageSwitcher />}
                 {showThemeSwitch && <ThemeSwitch />}
                 {showNotifications && (
@@ -264,8 +266,9 @@ export function PublicHeader(props: PublicHeaderProps) {
             </div>
 
             {/* Mobile: compact actions + hamburger */}
-            <div className='ms-auto flex shrink-0 items-center gap-2 lg:hidden'>
+            <div className='ms-auto flex shrink-0 items-center gap-1 sm:gap-2 lg:hidden max-[380px]:[&>.event-link>span]:hidden'>
               <EventLink />
+              <BenefitsLink compact />
               {showThemeSwitch && <ThemeSwitch />}
               {showAuthButtons && !loading && isAuthenticated && (
                 <ProfileDropdown />

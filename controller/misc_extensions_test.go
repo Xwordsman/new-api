@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	benefitpolicy "github.com/QuantumNous/new-api/extensions/benefits/policy"
 	checkinpolicy "github.com/QuantumNous/new-api/extensions/checkin/policy"
 	"github.com/QuantumNous/new-api/extensions/invitation"
 	luckypolicy "github.com/QuantumNous/new-api/extensions/luckydraw/policy"
@@ -48,6 +49,7 @@ func extensionStatusResponse(t *testing.T) map[string]bool {
 	assert.Equal(t, common.OptionMap["SidebarModulesAdmin"], payload.Data.Sidebar)
 	assert.NotContains(t, response.Body.String(), "private-referral-risk-salt")
 	assert.NotContains(t, response.Body.String(), "private-documentation-draft")
+	assert.NotContains(t, response.Body.String(), "private-benefits-config")
 	return payload.Data.Features
 }
 
@@ -56,6 +58,7 @@ func TestGetStatusExtensionFeaturesWithoutDatabase(t *testing.T) {
 	model.DB = nil
 	t.Cleanup(func() { model.DB = previousDB })
 	assert.Equal(t, map[string]bool{
+		"benefits":        false,
 		"channel_monitor": false, "benchmark": false, "referrals": false, "checkin": false, "lucky_draw": false, "studio": false, "leaderboard": false, "documentation": false,
 	}, extensionStatusResponse(t))
 }
@@ -92,6 +95,7 @@ func TestGetStatusExtensionFeaturesFromPersistedSettings(t *testing.T) {
 			}
 			require.NoError(t, database.Raw(query).Scan(&version).Error)
 			t.Logf("database version: %s", version)
+			require.NoError(t, database.AutoMigrate(&benefitpolicy.Config{}))
 			require.NoError(t, database.AutoMigrate(&model.Option{}, &ledger.Settings{}, &invitation.Settings{}, &guard.Secret{}, &checkinpolicy.Settings{}, &luckypolicy.Settings{}, &model.CustomOAuthProvider{}, &oauthpolicy.Setting{}))
 
 			// All fixture writes roll back; the DSNs point to dedicated test databases.
@@ -108,7 +112,10 @@ func TestGetStatusExtensionFeaturesFromPersistedSettings(t *testing.T) {
 			checkinSettings, err := checkinpolicy.DefaultSettings()
 			require.NoError(t, err)
 			require.NoError(t, tx.Create(&checkinSettings).Error)
+			config := benefitpolicy.Config{ID: 1, Data: `{"enabled":false,"pool":"private-benefits-config"}`}
+			require.NoError(t, tx.Create(&config).Error)
 			assert.Equal(t, map[string]bool{
+				"benefits":        false,
 				"channel_monitor": false, "benchmark": false, "referrals": true, "checkin": false, "lucky_draw": false, "studio": false, "leaderboard": true, "documentation": true,
 			}, extensionStatusResponse(t))
 
@@ -122,7 +129,9 @@ func TestGetStatusExtensionFeaturesFromPersistedSettings(t *testing.T) {
 				}
 				require.NoError(t, tx.Model(&ledger.Settings{}).Where("id = ?", 1).Update("enabled", enabled).Error)
 				require.NoError(t, tx.Model(&checkinpolicy.Settings{}).Where("id = ?", 1).Update("enabled", enabled).Error)
+				require.NoError(t, tx.Model(&config).Update("data", string(value)).Error)
 				assert.Equal(t, map[string]bool{
+					"benefits":        enabled,
 					"channel_monitor": enabled, "benchmark": enabled, "referrals": enabled, "checkin": enabled, "lucky_draw": false, "studio": false, "leaderboard": enabled, "documentation": enabled,
 				}, extensionStatusResponse(t))
 			}
@@ -136,6 +145,7 @@ func TestGetStatusExtensionFeaturesFromPersistedSettings(t *testing.T) {
 			require.NoError(t, tx.Model(&model.Option{}).Where(clause.Eq{Column: "key", Value: "BenchmarkExtensionSettings"}).Update("value", `{"enabled":`).Error)
 			require.NoError(t, tx.Delete(&ledger.Settings{}, 1).Error)
 			assert.Equal(t, map[string]bool{
+				"benefits":        true,
 				"channel_monitor": true, "benchmark": false, "referrals": false, "checkin": true, "lucky_draw": false, "studio": false, "leaderboard": true, "documentation": true,
 			}, extensionStatusResponse(t))
 		})

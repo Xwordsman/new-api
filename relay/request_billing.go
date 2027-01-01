@@ -3,11 +3,14 @@ package relay
 import (
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	benefits "github.com/QuantumNous/new-api/extensions/benefits/policy"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -53,6 +56,16 @@ func PrepareRequestBilling(c *gin.Context, info *relaycommon.RelayInfo) *types.N
 	}
 	if apiErr := service.CheckTokenGroupPrice(c, info, priceData.GroupRatioInfo.GroupRatio); apiErr != nil {
 		return apiErr
+	}
+	if request := benefits.Current(c); request != nil {
+		estimate, err := common.QuotaRoundStrict((float64(priceData.QuotaToPreConsume) + 1) / request.Ticket.Ratio)
+		if err != nil || priceData.FreeModel || info.UsingGroup != request.Ticket.Pool || priceData.GroupRatioInfo.GroupRatio != request.Ticket.Ratio || info.UserId != request.Ticket.Owner {
+			return types.NewErrorWithStatusCode(errors.New(i18n.T(c, i18n.MsgDistributorGroupAccessDenied)), types.ErrorCodeAccessDenied, http.StatusForbidden, types.ErrOptionWithSkipRetry())
+		}
+		if err := request.Reserve(model.DB.WithContext(c.Request.Context()), info.RequestId, info.OriginModelName, estimate, time.Now().Unix()); err != nil {
+			return types.NewErrorWithStatusCode(errors.New(i18n.T(c, i18n.MsgAuthTokenGroupForbidden, map[string]any{"Group": request.Ticket.Route})), types.ErrorCodeAccessDenied, http.StatusForbidden, types.ErrOptionWithSkipRetry())
+		}
+		priceData.QuotaToPreConsume = max(1, priceData.QuotaToPreConsume)
 	}
 	if priceData.FreeModel {
 		logger.LogInfo(c, common.LogText("model %s is free, skipping pre-consume", info.OriginModelName))

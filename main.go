@@ -20,6 +20,7 @@ import (
 	"github.com/QuantumNous/new-api/controller"
 	"github.com/QuantumNous/new-api/extensions"
 	"github.com/QuantumNous/new-api/extensions/benchmark"
+	"github.com/QuantumNous/new-api/extensions/benefits"
 	"github.com/QuantumNous/new-api/extensions/channelmonitor"
 	"github.com/QuantumNous/new-api/extensions/events"
 	"github.com/QuantumNous/new-api/extensions/leaderboard"
@@ -207,6 +208,7 @@ func main() {
 	registrationrisk.RegisterTasks()
 	referral.RegisterTasks()
 	events.RegisterTasks()
+	benefits.RegisterTasks()
 	requestprotection.RegisterTasks()
 	sessionmoderation.RegisterTasks()
 	service.StartSystemTaskRunner()

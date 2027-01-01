@@ -4,10 +4,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	benefits "github.com/QuantumNous/new-api/extensions/benefits/policy"
 	"github.com/QuantumNous/new-api/extensions/leaderboard/record"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
@@ -95,6 +98,31 @@ func SettleBilling(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, actualQuo
 			session.mu.Unlock()
 		}
 		if fundingApplied {
+			if request := benefits.Current(ctx); request != nil {
+				original := common.MaxQuota
+				basis := relayInfo.LeaderboardSavings
+				if basis != nil && basis.StandardQuota != nil {
+					original = *basis.StandardQuota
+				} else if relayInfo.QuotaClamp == nil {
+					var clamp *common.QuotaClamp
+					original, clamp = common.QuotaRoundChecked(float64(actualQuota) / request.Ticket.Ratio)
+					noteQuotaClamp(relayInfo, clamp)
+				}
+				if finishErr := request.Finish(model.DB, original, actualQuota, false, time.Now().Unix()); finishErr != nil {
+					common.SysError("benefits settlement: " + finishErr.Error())
+				}
+			} else if model.ManualTrialSignup != nil && !relayInfo.IsChannelTest && !relayInfo.ForcePreConsume {
+				wallet := 0
+				switch relayInfo.BillingSource {
+				case BillingSourceWallet:
+					wallet = actualQuota
+				case BillingSourcePromotional:
+					wallet = relayInfo.PromotionalWalletConsumed
+				}
+				if usageErr := benefits.Ordinary(model.DB, relayInfo.RequestId, relayInfo.UserId, actualQuota, wallet, time.Now().Unix()); usageErr != nil {
+					common.SysError("benefits qualification: " + usageErr.Error())
+				}
+			}
 			record.Settled(ctx, relayInfo.RequestId, relayInfo.UserId, relayInfo.LeaderboardSavings, actualQuota, false)
 		}
 		if err != nil {

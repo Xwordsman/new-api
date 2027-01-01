@@ -5,12 +5,15 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
+	benefits "github.com/QuantumNous/new-api/extensions/benefits/policy"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
@@ -632,7 +635,22 @@ func TokenAuth() func(c *gin.Context) {
 
 		userGroup := userCache.Group
 		tokenGroup := token.Group
-		if tokenGroup != "" {
+		if strings.HasPrefix(tokenGroup, benefits.Prefix) {
+			ticket, err := benefits.Active(model.DB.WithContext(c.Request.Context()), token.UserId, time.Now().Unix())
+			allowedPath := c.Request.Method == http.MethodPost && slices.Contains([]string{"/v1/chat/completions", "/v1/responses", "/v1/messages"}, c.Request.URL.Path)
+			if err != nil || ticket.Route != tokenGroup || !allowedPath || len(parts) > 1 || token.AutoGroups != "" || token.CrossGroupRetry || !ratio_setting.ContainsGroupRatio(ticket.Pool) {
+				abortWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgAuthTokenGroupForbidden, map[string]any{"Group": tokenGroup}))
+				return
+			}
+			usage := &benefits.Request{Ticket: ticket}
+			c.Set(benefits.ContextKey, usage)
+			defer func() {
+				if err := usage.Finish(model.DB, 0, 0, true, time.Now().Unix()); err != nil {
+					common.SysError("benefits release: " + err.Error())
+				}
+			}()
+			userGroup = ticket.Pool
+		} else if tokenGroup != "" {
 			// check common.UserUsableGroups[userGroup]
 			_, allowed := service.GetUserUsableGroups(userGroup)[tokenGroup]
 			if tokenGroup == "auto" {

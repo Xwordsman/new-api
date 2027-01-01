@@ -14,11 +14,14 @@ var promotionalFundingInstalled atomic.Bool
 
 func EnablePromotionalFunding() { promotionalFundingInstalled.Store(true) }
 
-// PromotionalFunding uses an expiring grant for the initial estimate and the
-// existing cache-aware wallet for further reservations or final overages.
+// PromotionalFunding uses an expiring grant for the initial estimate. Manual
+// trials can cover additional output before the wallet pays the remainder.
 // Synchronous BillingSession requests only: asynchronous task settlement keeps
 // the host's durable wallet/subscription accounting unchanged.
 type PromotionalFunding struct {
+	coupon         bool
+	manualOnly     bool
+	trial          int
 	requestID      string
 	userID         int
 	model          string
@@ -33,7 +36,7 @@ type PromotionalFunding struct {
 
 func (p *PromotionalFunding) Source() string { return BillingSourcePromotional }
 func (p *PromotionalFunding) PreConsume(amount int) error {
-	reserved, err := guard.ReserveTrial(model.DB, p.requestID, p.userID, amount, p.model, time.Now())
+	reserved, err := guard.ReserveTrialForGroup(model.DB, p.requestID, p.userID, amount, p.model, p.coupon, p.manualOnly, time.Now())
 	if errors.Is(err, guard.ErrUnavailable) {
 		return ErrInsufficientWalletQuota
 	}
@@ -53,9 +56,16 @@ func (p *PromotionalFunding) Settle(delta int) error {
 	if p.committed && p.finalActual != actual {
 		return guard.ErrConflict
 	}
-	trial := min(actual, p.initial)
 	if !p.walletDone {
-		if err := p.wallet.Settle(actual - trial - p.wallet.consumed); err != nil {
+		p.trial = min(actual, p.initial)
+		if actual > p.initial {
+			reserved, err := guard.ExtendManualTrial(model.DB, p.requestID, p.userID, p.initial, actual, time.Now())
+			if err != nil {
+				return err
+			}
+			p.trial = reserved
+		}
+		if err := p.wallet.Settle(actual - p.trial - p.wallet.consumed); err != nil {
 			return err
 		}
 		// Once either leg is committed a later failure must never refund the whole
@@ -65,7 +75,7 @@ func (p *PromotionalFunding) Settle(delta int) error {
 		p.finalActual = actual
 	}
 	if !p.grantDone {
-		if err := guard.FinishTrial(model.DB, p.requestID, p.userID, trial, false); err != nil {
+		if err := guard.FinishTrial(model.DB, p.requestID, p.userID, p.trial, false); err != nil {
 			return err
 		}
 		p.grantDone = true

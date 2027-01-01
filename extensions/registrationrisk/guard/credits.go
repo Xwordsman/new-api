@@ -10,20 +10,24 @@ import (
 	"gorm.io/gorm"
 )
 
+const (
+	ManualTrial         = "benefits"
+	ManualStandardTrial = "benefits-standard"
+)
+
 // ReserveTrial funds an entire initial estimate from a grant. If the grant
 // cannot cover it, the caller falls back to the ordinary paid funding path.
-// Further estimates and settlement overages use the host wallet, whose cache
-// and batch semantics remain owned by the host rather than this extension.
 func ReserveTrial(db *gorm.DB, requestID string, userID, amount int, model string, now time.Time) (int, error) {
+	return ReserveTrialForGroup(db, requestID, userID, amount, model, false, false, now)
+}
+
+func ReserveTrialForGroup(db *gorm.DB, requestID string, userID, amount int, model string, coupon, manualOnly bool, now time.Time) (int, error) {
 	if requestID == "" || len(requestID) > 64 || userID <= 0 || amount < 0 || amount > math.MaxInt32 {
 		return 0, ErrInvalid
 	}
 	s, err := GetSettings(db)
 	if err != nil {
 		return 0, err
-	}
-	if !s.BonusEnabled || len(s.BonusModels) > 0 && !slices.Contains(s.BonusModels, model) {
-		return 0, ErrUnavailable
 	}
 	reserved := 0
 	err = db.Transaction(func(tx *gorm.DB) error {
@@ -41,6 +45,18 @@ func ReserveTrial(db *gorm.DB, requestID string, userID, amount int, model strin
 			return err
 		}
 		var existing Reservation
+		switch grant.Source {
+		case ManualStandardTrial:
+			if coupon {
+				return ErrUnavailable
+			}
+		case ManualTrial:
+			// Manual grants retain the scope selected when they were claimed.
+		default:
+			if manualOnly || !s.BonusEnabled || len(s.BonusModels) > 0 && !slices.Contains(s.BonusModels, model) {
+				return ErrUnavailable
+			}
+		}
 		err := tx.First(&existing, "request_id = ?", requestID).Error
 		if err == nil {
 			if existing.UserID != userID || existing.State != "reserved" || existing.Trial != amount {
@@ -75,6 +91,44 @@ func ReserveTrial(db *gorm.DB, requestID string, userID, amount int, model strin
 		}
 		reserved = amount
 		return tx.Create(&Reservation{RequestID: requestID, UserID: userID, Trial: amount, State: "reserved", CreatedAt: now.Unix(), LeaseUntil: now.Unix() + int64(s.LeaseSeconds)}).Error
+	})
+	return reserved, err
+}
+
+// ExtendManualTrial covers output beyond the original estimate before charging
+// the wallet. Persist the new reservation so retries and refunds see it too.
+func ExtendManualTrial(db *gorm.DB, requestID string, userID, initial, actual int, now time.Time) (int, error) {
+	if initial < 0 || actual <= initial || actual > math.MaxInt32 {
+		return 0, ErrInvalid
+	}
+	reserved := initial
+	err := db.Transaction(func(tx *gorm.DB) error {
+		locked := tx.Model(&Grant{}).Where("user_id = ? AND source IN ?", userID, []string{ManualTrial, ManualStandardTrial}).
+			UpdateColumn("version", gorm.Expr("version + 1"))
+		if locked.Error != nil || locked.RowsAffected == 0 {
+			return locked.Error
+		}
+		var row Reservation
+		if err := tx.First(&row, "request_id = ? AND user_id = ?", requestID, userID).Error; err != nil {
+			return err
+		}
+		if row.State != "reserved" || row.Trial < initial || row.Trial > actual {
+			return ErrConflict
+		}
+		reserved = row.Trial
+		var grant Grant
+		if err := tx.First(&grant, "user_id = ?", userID).Error; err != nil {
+			return err
+		}
+		extra := min(grant.Remaining, actual-reserved)
+		if extra <= 0 || grant.State != "active" || grant.ExpiresAt <= now.Unix() {
+			return nil
+		}
+		if err := tx.Model(&grant).UpdateColumn("remaining", grant.Remaining-extra).Error; err != nil {
+			return err
+		}
+		reserved += extra
+		return tx.Model(&row).UpdateColumn("trial", reserved).Error
 	})
 	return reserved, err
 }

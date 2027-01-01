@@ -6,6 +6,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	benefits "github.com/QuantumNous/new-api/extensions/benefits/policy"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/groupdiscount"
@@ -38,6 +39,11 @@ func GetUserUsableGroups(userGroup string) map[string]string {
 		// 描述是英文源文本，由 web 控制台翻译；管理员配置的描述原样显示。
 		if _, ok := groupsCopy[userGroup]; !ok {
 			groupsCopy[userGroup] = "User group"
+		}
+	}
+	for name := range groupsCopy {
+		if strings.HasPrefix(name, benefits.Prefix) {
+			delete(groupsCopy, name)
 		}
 	}
 	return groupsCopy

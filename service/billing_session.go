@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/QuantumNous/new-api/common"
+	benefits "github.com/QuantumNous/new-api/extensions/benefits/policy"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
@@ -66,7 +67,7 @@ func (s *BillingSession) Settle(actualQuota int) error {
 		s.fundingSettled = true
 	}
 	if promo, ok := s.funding.(*PromotionalFunding); ok {
-		s.relayInfo.PromotionalConsumed = min(promo.finalActual, promo.initial)
+		s.relayInfo.PromotionalConsumed = promo.trial
 		s.relayInfo.PromotionalWalletConsumed = promo.finalActual - s.relayInfo.PromotionalConsumed
 	}
 	// 2) 调整令牌额度
@@ -352,7 +353,7 @@ func (s *BillingSession) reserveToken(delta int) error {
 // shouldTrust 统一信任额度检查，适用于钱包和订阅。
 func (s *BillingSession) shouldTrust(c *gin.Context) bool {
 	// 异步任务（ForcePreConsume=true）必须预扣全额，不允许信任旁路
-	if s.relayInfo.ForcePreConsume {
+	if s.relayInfo.ForcePreConsume || benefits.Current(c) != nil {
 		return false
 	}
 
@@ -426,10 +427,16 @@ func NewBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, preCons
 		if err != nil {
 			return nil, types.NewError(err, types.ErrorCodeQueryDataError, types.ErrOptionWithSkipRetry())
 		}
-		if promotionalFundingInstalled.Load() && !relayInfo.ForcePreConsume && preConsumedQuota > 0 {
+		canUseTrial := preConsumedQuota > 0 || model.ManualTrialSignup != nil && relayInfo.RequestId != "" && userQuota == 0
+		if promotionalFundingInstalled.Load() && !relayInfo.ForcePreConsume && canUseTrial {
 			relayInfo.UserQuota = userQuota
-			session := &BillingSession{relayInfo: relayInfo, lang: i18n.StatedLang(c), funding: &PromotionalFunding{requestID: relayInfo.RequestId, userID: relayInfo.UserId, model: relayInfo.GetBillingModelName()}}
-			apiErr := session.preConsume(c, preConsumedQuota)
+			funding := &PromotionalFunding{
+				requestID: relayInfo.RequestId, userID: relayInfo.UserId,
+				model: relayInfo.GetBillingModelName(), coupon: benefits.Current(c) != nil,
+				manualOnly: preConsumedQuota == 0,
+			}
+			session := &BillingSession{relayInfo: relayInfo, lang: i18n.StatedLang(c), funding: funding}
+			apiErr := session.preConsume(c, max(1, preConsumedQuota))
 			if apiErr == nil {
 				return session, nil
 			}

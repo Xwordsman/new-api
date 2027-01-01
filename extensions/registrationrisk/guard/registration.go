@@ -40,6 +40,7 @@ type Input struct {
 }
 
 type Decision struct {
+	VerifiedEmail     bool
 	Settings          Settings
 	Event             Event
 	RegistrationIP    string
@@ -56,6 +57,11 @@ func WithoutSignupBonus(tx *gorm.DB) *gorm.DB {
 
 func WithDecision(tx *gorm.DB, d *Decision) *gorm.DB {
 	return tx.WithContext(context.WithValue(tx.Statement.Context, signupKey{}, d))
+}
+
+func SignupDecision(tx *gorm.DB) *Decision {
+	d, _ := tx.Statement.Context.Value(signupKey{}).(*Decision)
+	return d
 }
 
 func OverrideSignupQuota(tx *gorm.DB) bool {
@@ -158,7 +164,7 @@ func Evaluate(db *gorm.DB, input Input, now time.Time) (*Decision, error) {
 		e.DeviceHash = ""
 	}
 	ip, agent := memberClientMetadata(input.IP, input.UserAgent)
-	d := &Decision{Settings: s, RegistrationIP: ip, RegistrationAgent: agent}
+	d := &Decision{Settings: s, RegistrationIP: ip, RegistrationAgent: agent, VerifiedEmail: input.VerifiedEmail}
 	if ip, parseErr := netip.ParseAddr(input.IP); parseErr == nil {
 		ip = ip.Unmap()
 		e.IPHash = Digest(salt, "ip:"+ip.String())

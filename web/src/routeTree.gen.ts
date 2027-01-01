@@ -30,6 +30,7 @@ import { Route as AuthenticatedChat2linkRouteImport } from './routes/_authentica
 import { Route as AuthenticatedStudioRouteImport } from './routes/_authenticated/studio'
 import { Route as AuthenticatedSystemSettingsRouteRouteImport } from './routes/_authenticated/system-settings/route'
 import { Route as AboutIndexRouteImport } from './routes/about/index'
+import { Route as BenefitsIndexRouteImport } from './routes/benefits/index'
 import { Route as DocsIndexRouteImport } from './routes/docs/index'
 import { Route as EventsIndexRouteImport } from './routes/events/index'
 import { Route as EventsSlugRouteImport } from './routes/events/$slug'
@@ -62,6 +63,7 @@ import { Route as AuthenticatedSubscriptionsIndexRouteImport } from './routes/_a
 import { Route as AuthenticatedSystemInfoIndexRouteImport } from './routes/_authenticated/system-info/index'
 import { Route as AuthenticatedSystemSettingsIndexRouteImport } from './routes/_authenticated/system-settings/index'
 import { Route as AuthenticatedSystemSettingsBenchmarkRouteImport } from './routes/_authenticated/system-settings/benchmark'
+import { Route as AuthenticatedSystemSettingsBenefitsRouteImport } from './routes/_authenticated/system-settings/benefits'
 import { Route as AuthenticatedSystemSettingsChannelMonitorRouteImport } from './routes/_authenticated/system-settings/channel-monitor'
 import { Route as AuthenticatedSystemSettingsCheckinRouteImport } from './routes/_authenticated/system-settings/checkin'
 import { Route as AuthenticatedSystemSettingsConcurrencyRouteImport } from './routes/_authenticated/system-settings/concurrency'
@@ -210,6 +212,11 @@ const AuthenticatedSystemSettingsRouteRoute =
 const AboutIndexRoute = AboutIndexRouteImport.update({
   id: '/about/',
   path: '/about/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const BenefitsIndexRoute = BenefitsIndexRouteImport.update({
+  id: '/benefits/',
+  path: '/benefits/',
   getParentRoute: () => rootRouteImport,
 } as any)
 const DocsIndexRoute = DocsIndexRouteImport.update({
@@ -392,6 +399,12 @@ const AuthenticatedSystemSettingsBenchmarkRoute =
   AuthenticatedSystemSettingsBenchmarkRouteImport.update({
     id: '/benchmark',
     path: '/benchmark',
+    getParentRoute: () => AuthenticatedSystemSettingsRouteRoute,
+  } as any)
+const AuthenticatedSystemSettingsBenefitsRoute =
+  AuthenticatedSystemSettingsBenefitsRouteImport.update({
+    id: '/benefits',
+    path: '/benefits',
     getParentRoute: () => AuthenticatedSystemSettingsRouteRoute,
   } as any)
 const AuthenticatedSystemSettingsChannelMonitorRoute =
@@ -684,6 +697,7 @@ export interface FileRoutesByFullPath {
   '/events/$slug': typeof EventsSlugRoute
   '/oauth/$provider': typeof OauthProviderRoute
   '/about/': typeof AboutIndexRoute
+  '/benefits/': typeof BenefitsIndexRoute
   '/docs/': typeof DocsIndexRoute
   '/events/': typeof EventsIndexRoute
   '/pricing/': typeof PricingIndexRoute
@@ -695,6 +709,7 @@ export interface FileRoutesByFullPath {
   '/errors/$error': typeof AuthenticatedErrorsErrorRoute
   '/models/$section': typeof AuthenticatedModelsSectionRoute
   '/system-settings/benchmark': typeof AuthenticatedSystemSettingsBenchmarkRoute
+  '/system-settings/benefits': typeof AuthenticatedSystemSettingsBenefitsRoute
   '/system-settings/channel-monitor': typeof AuthenticatedSystemSettingsChannelMonitorRoute
   '/system-settings/checkin': typeof AuthenticatedSystemSettingsCheckinRoute
   '/system-settings/concurrency': typeof AuthenticatedSystemSettingsConcurrencyRoute
@@ -781,6 +796,7 @@ export interface FileRoutesByTo {
   '/events/$slug': typeof EventsSlugRoute
   '/oauth/$provider': typeof OauthProviderRoute
   '/about': typeof AboutIndexRoute
+  '/benefits': typeof BenefitsIndexRoute
   '/docs': typeof DocsIndexRoute
   '/events': typeof EventsIndexRoute
   '/pricing': typeof PricingIndexRoute
@@ -792,6 +808,7 @@ export interface FileRoutesByTo {
   '/errors/$error': typeof AuthenticatedErrorsErrorRoute
   '/models/$section': typeof AuthenticatedModelsSectionRoute
   '/system-settings/benchmark': typeof AuthenticatedSystemSettingsBenchmarkRoute
+  '/system-settings/benefits': typeof AuthenticatedSystemSettingsBenefitsRoute
   '/system-settings/channel-monitor': typeof AuthenticatedSystemSettingsChannelMonitorRoute
   '/system-settings/checkin': typeof AuthenticatedSystemSettingsCheckinRoute
   '/system-settings/concurrency': typeof AuthenticatedSystemSettingsConcurrencyRoute
@@ -882,6 +899,7 @@ export interface FileRoutesById {
   '/events/$slug': typeof EventsSlugRoute
   '/oauth/$provider': typeof OauthProviderRoute
   '/about/': typeof AboutIndexRoute
+  '/benefits/': typeof BenefitsIndexRoute
   '/docs/': typeof DocsIndexRoute
   '/events/': typeof EventsIndexRoute
   '/pricing/': typeof PricingIndexRoute
@@ -893,6 +911,7 @@ export interface FileRoutesById {
   '/_authenticated/errors/$error': typeof AuthenticatedErrorsErrorRoute
   '/_authenticated/models/$section': typeof AuthenticatedModelsSectionRoute
   '/_authenticated/system-settings/benchmark': typeof AuthenticatedSystemSettingsBenchmarkRoute
+  '/_authenticated/system-settings/benefits': typeof AuthenticatedSystemSettingsBenefitsRoute
   '/_authenticated/system-settings/channel-monitor': typeof AuthenticatedSystemSettingsChannelMonitorRoute
   '/_authenticated/system-settings/checkin': typeof AuthenticatedSystemSettingsCheckinRoute
   '/_authenticated/system-settings/concurrency': typeof AuthenticatedSystemSettingsConcurrencyRoute
@@ -982,6 +1001,7 @@ export interface FileRouteTypes {
     | '/events/$slug'
     | '/oauth/$provider'
     | '/about/'
+    | '/benefits/'
     | '/docs/'
     | '/events/'
     | '/pricing/'
@@ -993,6 +1013,7 @@ export interface FileRouteTypes {
     | '/errors/$error'
     | '/models/$section'
     | '/system-settings/benchmark'
+    | '/system-settings/benefits'
     | '/system-settings/channel-monitor'
     | '/system-settings/checkin'
     | '/system-settings/concurrency'
@@ -1079,6 +1100,7 @@ export interface FileRouteTypes {
     | '/events/$slug'
     | '/oauth/$provider'
     | '/about'
+    | '/benefits'
     | '/docs'
     | '/events'
     | '/pricing'
@@ -1090,6 +1112,7 @@ export interface FileRouteTypes {
     | '/errors/$error'
     | '/models/$section'
     | '/system-settings/benchmark'
+    | '/system-settings/benefits'
     | '/system-settings/channel-monitor'
     | '/system-settings/checkin'
     | '/system-settings/concurrency'
@@ -1179,6 +1202,7 @@ export interface FileRouteTypes {
     | '/events/$slug'
     | '/oauth/$provider'
     | '/about/'
+    | '/benefits/'
     | '/docs/'
     | '/events/'
     | '/pricing/'
@@ -1190,6 +1214,7 @@ export interface FileRouteTypes {
     | '/_authenticated/errors/$error'
     | '/_authenticated/models/$section'
     | '/_authenticated/system-settings/benchmark'
+    | '/_authenticated/system-settings/benefits'
     | '/_authenticated/system-settings/channel-monitor'
     | '/_authenticated/system-settings/checkin'
     | '/_authenticated/system-settings/concurrency'
@@ -1270,6 +1295,7 @@ export interface RootRouteChildren {
   EventsSlugRoute: typeof EventsSlugRoute
   OauthProviderRoute: typeof OauthProviderRoute
   AboutIndexRoute: typeof AboutIndexRoute
+  BenefitsIndexRoute: typeof BenefitsIndexRoute
   DocsIndexRoute: typeof DocsIndexRoute
   EventsIndexRoute: typeof EventsIndexRoute
   PricingIndexRoute: typeof PricingIndexRoute
@@ -1426,6 +1452,13 @@ declare module '@tanstack/react-router' {
       path: '/about'
       fullPath: '/about/'
       preLoaderRoute: typeof AboutIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/benefits/': {
+      id: '/benefits/'
+      path: '/benefits'
+      fullPath: '/benefits/'
+      preLoaderRoute: typeof BenefitsIndexRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/docs/': {
@@ -1650,6 +1683,13 @@ declare module '@tanstack/react-router' {
       path: '/benchmark'
       fullPath: '/system-settings/benchmark'
       preLoaderRoute: typeof AuthenticatedSystemSettingsBenchmarkRouteImport
+      parentRoute: typeof AuthenticatedSystemSettingsRouteRoute
+    }
+    '/_authenticated/system-settings/benefits': {
+      id: '/_authenticated/system-settings/benefits'
+      path: '/benefits'
+      fullPath: '/system-settings/benefits'
+      preLoaderRoute: typeof AuthenticatedSystemSettingsBenefitsRouteImport
       parentRoute: typeof AuthenticatedSystemSettingsRouteRoute
     }
     '/_authenticated/system-settings/channel-monitor': {
@@ -1998,6 +2038,7 @@ const authRouteRouteWithChildren = authRouteRoute._addFileChildren(
 
 interface AuthenticatedSystemSettingsRouteRouteChildren {
   AuthenticatedSystemSettingsBenchmarkRoute: typeof AuthenticatedSystemSettingsBenchmarkRoute
+  AuthenticatedSystemSettingsBenefitsRoute: typeof AuthenticatedSystemSettingsBenefitsRoute
   AuthenticatedSystemSettingsChannelMonitorRoute: typeof AuthenticatedSystemSettingsChannelMonitorRoute
   AuthenticatedSystemSettingsCheckinRoute: typeof AuthenticatedSystemSettingsCheckinRoute
   AuthenticatedSystemSettingsConcurrencyRoute: typeof AuthenticatedSystemSettingsConcurrencyRoute
@@ -2040,6 +2081,8 @@ const AuthenticatedSystemSettingsRouteRouteChildren: AuthenticatedSystemSettings
   {
     AuthenticatedSystemSettingsBenchmarkRoute:
       AuthenticatedSystemSettingsBenchmarkRoute,
+    AuthenticatedSystemSettingsBenefitsRoute:
+      AuthenticatedSystemSettingsBenefitsRoute,
     AuthenticatedSystemSettingsChannelMonitorRoute:
       AuthenticatedSystemSettingsChannelMonitorRoute,
     AuthenticatedSystemSettingsCheckinRoute:
@@ -2212,6 +2255,7 @@ const rootRouteChildren: RootRouteChildren = {
   EventsSlugRoute: EventsSlugRoute,
   OauthProviderRoute: OauthProviderRoute,
   AboutIndexRoute: AboutIndexRoute,
+  BenefitsIndexRoute: BenefitsIndexRoute,
   DocsIndexRoute: DocsIndexRoute,
   EventsIndexRoute: EventsIndexRoute,
   PricingIndexRoute: PricingIndexRoute,

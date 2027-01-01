@@ -15,6 +15,12 @@ import (
 )
 
 type signupContextKey struct{}
+type manualTrialKey struct{}
+
+func WithManualTrial(tx *gorm.DB) *gorm.DB {
+	return tx.WithContext(context.WithValue(tx.Statement.Context, manualTrialKey{}, true))
+}
+
 type signupSignals struct{ Network, Client, Browser string }
 
 // WithSignupBrowser receives the registration guard's signed-cookie digest.
@@ -134,7 +140,8 @@ func registerInvitation(tx *gorm.DB, userID, inviterID int, registeredAt int64, 
 		}
 	}
 	binding := Binding{UserID: userID, InviterID: inviterID, RegisteredAt: registeredAt, ExpiresAt: registeredAt + int64(settings.WindowDays)*86400, RateBPS: settings.RateBPS, CapQuota: settings.CapQuota, CoolingHours: settings.CoolingHours, SettingsVersion: settings.Version, State: state, Reason: reason, Historical: historical}
-	if signup && settings.Enabled && settings.SignupBonusEnabled && !historical {
+	manual, _ := tx.Statement.Context.Value(manualTrialKey{}).(bool)
+	if signup && !manual && settings.Enabled && settings.SignupBonusEnabled && !historical {
 		binding.SignupBonusQuota = settings.SignupBonusQuota
 		binding.SignupBonusAvailableAt = registeredAt + int64(settings.SignupCoolingHours)*3600
 	}

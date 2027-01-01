@@ -57,6 +57,7 @@ type Account struct {
 func (Account) TableName() string { return "extension_registration_accounts" }
 
 type Grant struct {
+	Source    string `gorm:"size:32" json:"source,omitempty"`
 	UserID    int    `gorm:"primaryKey;autoIncrement:false" json:"user_id"`
 	Total     int    `json:"total"`
 	Remaining int    `json:"remaining"`
