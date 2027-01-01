@@ -39,6 +39,17 @@ func Dashboard(db *gorm.DB, user int, now int64) (gin.H, error) {
 		if err := tx.Model(&Ticket{}).Where("owner = ? AND kind = ?", user, "invite").Count(&qualified).Error; err != nil {
 			return err
 		}
+		// Today's progress includes coupons that have already left the wallet.
+		var todayInvites []struct {
+			Hours int     `json:"hours"`
+			Ratio float64 `json:"ratio"`
+			State string  `json:"state"`
+		}
+		if err := tx.Model(&Ticket{}).Select("hours", "ratio", "state").
+			Where("owner = ? AND kind = ? AND issued_at >= ?", user, "invite", day(now)).
+			Order("id").Find(&todayInvites).Error; err != nil {
+			return err
+		}
 		if err := tx.Model(&Ticket{}).Where("owner = ? AND kind = ? AND issued_at >= ?", user, "daily", day(now)).Count(&daily).Error; err != nil {
 			return err
 		}
@@ -56,7 +67,8 @@ func Dashboard(db *gorm.DB, user int, now int64) (gin.H, error) {
 		}
 		data = gin.H{
 			"aff": profile.AffCode, "invited": invited, "qualified": qualified,
-			"daily": daily > 0, "tickets": tickets, "clock": c.Clock, "now": now,
+			"todayInvites": todayInvites,
+			"daily":        daily > 0, "tickets": tickets, "clock": c.Clock, "now": now,
 			"canClaim": canClaim && grant.UserID == 0, "newcomer": m.JoinedAt > 0,
 			"claimed": grant.UserID > 0, "remaining": grant.Remaining,
 			"expires": grant.ExpiresAt, "trialState": grant.State,

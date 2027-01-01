@@ -74,6 +74,7 @@ export type AdminData = {
 }
 export type Offer = {
   enabled: boolean
+  now: number
   campaign: Settings
   trialFull: boolean
   inviteFull: boolean
@@ -97,6 +98,7 @@ export type Wallet = {
   aff: string
   invited: number
   qualified: number
+  todayInvites?: { hours: number; ratio: number; state: string }[]
   daily: boolean
   tickets: Ticket[] | null
   clock: number

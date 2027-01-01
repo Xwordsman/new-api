@@ -33,7 +33,7 @@ export function Community({ settings }: { settings: Settings }) {
     qqLink.length <= 512
   const alt = t('Scan with QQ to join')
   return (
-    <section className='bg-card text-card-foreground flex flex-wrap items-center justify-between gap-5 rounded-2xl border p-5 sm:p-7'>
+    <section className='benefit-community bg-card text-card-foreground flex flex-wrap items-center justify-between gap-5 rounded-2xl border p-5 sm:p-7'>
       <div className='min-w-0 space-y-3'>
         <h2 className='flex items-center gap-2 text-lg font-semibold wrap-anywhere'>
           <MessagesSquare className='size-5 shrink-0 text-indigo-500' />

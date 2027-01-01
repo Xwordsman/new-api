@@ -30,7 +30,29 @@ test.each([
   ).toBe(expected)
 })
 
+test.each([
+  ['zhCN', '$0.20'],
+  ['zhTW', '$0.20'],
+  ['en', '$0.20'],
+  ['ja', '$0.20'],
+  ['fr', '0,20\u00a0$'],
+  ['ru', '0,20\u00a0$'],
+  ['vi', '0,20\u00a0$'],
+])('trial credit displays cents for %s', (language, expected) => {
+  const options = { locale: toIntlLocale(language), minimumFractionDigits: 2 }
+  expect(formatUSDAmount(0.2, options)).toBe(expected)
+  expect(formatUSDAmount(0.001, options)).toBe(
+    formatUSDAmount(0.001, { locale: options.locale })
+  )
+})
+
 test('invalid interface language falls back to the runtime locale', () => {
+  expect(
+    formatUSDAmount(0.2, {
+      minimumFractionDigits: 2,
+      locale: toIntlLocale('invalid_locale_!'),
+    })
+  ).toBe(formatUSDAmount(0.2, { minimumFractionDigits: 2 }))
   expect(formatCNYAmount(1.25, toIntlLocale('invalid_locale_!'))).toBe(
     formatCNYAmount(1.25)
   )

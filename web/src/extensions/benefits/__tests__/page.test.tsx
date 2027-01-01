@@ -24,7 +24,9 @@ import type { PropsWithChildren, ReactElement } from 'react'
 import { I18nextProvider, initReactI18next } from 'react-i18next'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { NewYearContext } from '@/extensions/new-year-theme/context'
 import en from '@/i18n/locales/en.json'
+import zh from '@/i18n/locales/zh.json'
 import { api } from '@/lib/api'
 import { ROLE } from '@/lib/roles'
 import { STATUS_QUERY_KEY } from '@/lib/status-query'
@@ -95,7 +97,7 @@ const translations = i18next.createInstance()
 beforeEach(async () => {
   await translations
     .use(initReactI18next)
-    .init({ lng: 'en', resources: { en } })
+    .init({ lng: 'en', resources: { en, zh } })
   useAuthStore.getState().auth.setUser({ id: 2, username: 'member', role: 1 })
 })
 afterEach(() => {
@@ -167,6 +169,75 @@ it.each([ROLE.ADMIN, ROLE.SUPER_ADMIN])(
   }
 )
 
+it.each([
+  { ratio: 0.001, hours: 3, title: '0.001× 新年特惠' },
+  { ratio: 0.02, hours: 4, title: '新年特惠' },
+])(
+  'previews the New Year offer and shortcuts with an invite rate of $ratio',
+  async ({ ratio, hours, title }) => {
+    await translations.changeLanguage('zh')
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 2, username: 'admin', role: ROLE.ADMIN })
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: {
+        success: true,
+        data: {
+          enabled: false,
+          now: 1798732800,
+          campaign: {
+            ...settings,
+            enabled: false,
+            rules: {
+              ...settings.rules,
+              invite: { ...settings.rules.invite, hours, ratio },
+            },
+          },
+          unit: 500000,
+        },
+      },
+    })
+    mount(
+      <NewYearContext.Provider
+        value={{ available: true, expired: false, year: '2027' }}
+      >
+        <BenefitsPage />
+      </NewYearContext.Provider>
+    )
+    expect(await screen.findByRole('heading', { name: title })).toBeVisible()
+    expect(
+      screen.getByText(`每日签到领 1 小时，每邀 1 位有效好友再领 ${hours} 小时`)
+    ).toBeVisible()
+    expect(screen.getByText(`${hours} 小时 ${ratio}× 折扣券`)).toBeVisible()
+    expect(screen.getByRole('link', { name: '领取新人礼' })).toHaveAttribute(
+      'href',
+      '#welcome'
+    )
+    for (const name of [
+      '测试余额 $0.00',
+      '今日签到 待签到',
+      '有效邀请 0 人',
+      '专属分组 未激活',
+    ]) {
+      expect(screen.getByRole('link', { name })).toBeVisible()
+    }
+    const welcome = screen
+      .getByRole('heading', { name: /新人测试余额/ })
+      .closest('section')
+    const daily = screen
+      .getByRole('heading', { name: /每日签到/ })
+      .closest('section')
+    expect(welcome?.nextElementSibling).toBe(daily)
+    expect(welcome).toHaveTextContent('$0.20')
+    expect(daily).toHaveTextContent('0.001× 折扣券')
+    expect(screen.getByRole('progressbar')).toHaveAttribute(
+      'aria-valuenow',
+      '0'
+    )
+    expect(screen.getByRole('button', { name: '签到领券' })).toBeDisabled()
+  }
+)
+
 it('requires a manual claim and activation before showing key access', async () => {
   const user = userEvent.setup()
   const ticket: Ticket = {
@@ -185,8 +256,9 @@ it('requires a manual claim and activation before showing key access', async () 
   }
   let wallet: Wallet = {
     aff: 'abc',
-    invited: 1,
-    qualified: 1,
+    invited: 4,
+    qualified: 3,
+    todayInvites: [{ hours: 3, ratio: 0.001, state: 'reserved' }],
     daily: false,
     tickets: [ticket],
     clock: 10000,
@@ -236,6 +308,8 @@ it('requires a manual claim and activation before showing key access', async () 
   expect(
     screen.queryByRole('button', { name: 'Activate coupon' })
   ).not.toBeInTheDocument()
+  expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '1')
+  expect(screen.getByText('3h unlocked today')).toBeVisible()
   await user.click(trial)
   expect(await screen.findByRole('button', { name: 'Claimed' })).toBeDisabled()
   await user.click(screen.getByRole('button', { name: 'Check in' }))

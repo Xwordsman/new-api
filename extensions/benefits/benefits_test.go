@@ -213,6 +213,7 @@ func exerciseBenefits(t *testing.T, db *gorm.DB) {
 	require.ErrorIs(t, policy.Claim(db, owner.Id, "activate", daily.ID, now), policy.ErrUnavailable)
 	empty, err := policy.Dashboard(db, owner.Id, now)
 	require.NoError(t, err)
+	require.Len(t, empty["todayInvites"], 1)
 	for _, ticket := range empty["tickets"].([]policy.Ticket) {
 		assert.Equal(t, "benefits:vip", ticket.Route)
 		assert.Equal(t, []string{}, ticket.Models)
@@ -312,6 +313,8 @@ func exerciseBenefits(t *testing.T, db *gorm.DB) {
 	data, err := policy.Dashboard(db, owner.Id, now+10*86400)
 	require.NoError(t, err)
 	assert.Empty(t, data["tickets"])
+	assert.Empty(t, data["todayInvites"])
+	assert.Equal(t, int64(1), data["qualified"])
 	data, err = policy.Dashboard(db, friend.Id, now+10*86400)
 	require.NoError(t, err)
 	assert.Equal(t, "expired", data["trialState"])
