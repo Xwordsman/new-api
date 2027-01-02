@@ -36,6 +36,7 @@ import { formatCNYAmount } from '@/lib/currency'
 import { formatNumber } from '@/lib/format'
 
 import { usd, type Offer, type Wallet } from './api'
+import { inviteHours } from './coupons'
 import { useRuleLabels } from './use-rule-labels'
 
 type ReferralProps = {
@@ -56,6 +57,7 @@ export function Referrals({ offer, wallet, signIn, children }: ReferralProps) {
   const today = wallet?.todayInvites ?? []
   const totalHours = today.reduce((sum, ticket) => sum + ticket.hours, 0)
   const limit = c.maxInvites
+  const full = offer.inviteFull || today.length >= limit
   const start = Math.min(
     Math.floor(today.length / 5) * 5,
     Math.max(0, limit - 5)
@@ -83,12 +85,12 @@ export function Referrals({ offer, wallet, signIn, children }: ReferralProps) {
           {t('Up to {{limit}} friends a day', { limit: formatNumber(limit) })}
         </Badge>
       </div>
-      {invite.enabled && (
+      {invite.enabled && c.issuing && !c.paused && !full && (
         <h3 className='invite-lead'>
-          {t('For each qualified referral, earn')}{' '}
+          {t('Your next qualified referral earns you')}{' '}
           <b>
-            {formatNumber(invite.hours)} {t('hours')}{' '}
-            {t('{{ratio}}× coupon', { ratio: String(invite.ratio) })}
+            {t('{{ratio}}× time pass', { ratio: String(invite.ratio) })} ·{' '}
+            {formatNumber(inviteHours(c, today.length + 1))} {t('hours')}
           </b>
         </h3>
       )}
@@ -96,7 +98,8 @@ export function Referrals({ offer, wallet, signIn, children }: ReferralProps) {
         {t(
           'New friends must register with your link, verify email and pass review.'
         )}{' '}
-        {qualification}
+        {qualification}{' '}
+        {invite.enabled && t('Referral tiers reset at midnight Beijing time.')}
       </p>
       {(payment.enabled || spend.enabled) &&
         (['payment', 'spend'] as const).map((kind) => {
@@ -172,7 +175,6 @@ export function Referrals({ offer, wallet, signIn, children }: ReferralProps) {
           <div className='stamps'>
             {steps.map((index) => {
               const issued = today[index]
-              const rule = issued ?? invite
               const pending = issued?.state === 'reserved'
               const expired =
                 issued?.state === 'expired' || issued?.state === 'revoked'
@@ -201,10 +203,11 @@ export function Referrals({ offer, wallet, signIn, children }: ReferralProps) {
                     <Icon />
                   </span>
                   <b>
-                    {formatNumber(rule.hours)} {t('hours')}
+                    {formatNumber(issued?.hours ?? inviteHours(c, index + 1))}{' '}
+                    {t('hours')}
                   </b>
                   <span className='state'>
-                    {rule.ratio}× <span>{status}</span>
+                    {issued?.ratio ?? invite.ratio}× <span>{status}</span>
                   </span>
                 </div>
               )
@@ -227,7 +230,7 @@ export function Referrals({ offer, wallet, signIn, children }: ReferralProps) {
           </div>
         </>
       )}
-      {(offer.inviteFull || today.length >= limit) && (
+      {invite.enabled && full && (
         <Badge className='tag'>{t('Daily allocation exhausted')}</Badge>
       )}
       {children}

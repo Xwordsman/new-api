@@ -45,6 +45,8 @@ export type Settings = {
   claimDays: number
   qualification: 'usage' | 'either' | 'payment'
   maxInvites: number
+  firstInviteHours: number
+  secondInviteHours: number
   firstPayment: number
   spend: number
   concurrency: number

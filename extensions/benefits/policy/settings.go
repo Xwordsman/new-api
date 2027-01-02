@@ -66,6 +66,10 @@ type Settings struct {
 	QQNumber      string          `json:"qqNumber"`
 	QQLink        string          `json:"qqLink"`
 	QR            string          `json:"qr"`
+
+	// Later referrals use Rules["invite"].Hours.
+	FirstInviteHours  int `json:"firstInviteHours"`
+	SecondInviteHours int `json:"secondInviteHours"`
 }
 
 type Config struct {
@@ -99,6 +103,7 @@ func Defaults() Settings {
 			"spend":   {Hours: 12, Ratio: 0.001, Cap: 30},
 		},
 		ClaimDays: 7, Qualification: "usage", MaxInvites: 10, FirstPayment: 10, Spend: 5,
+		FirstInviteHours: 1, SecondInviteHours: 2,
 		Concurrency: 1, RPM: 10, DailyCap: 30, InviteBudget: 1000,
 		QQName: "Moto API 官方交流群", QQNumber: "1135947685", QQLink: "https://qm.qq.com/q/9HcNGEAwuI",
 	}
@@ -146,6 +151,11 @@ func Read(db *gorm.DB, now int64, image bool) (Campaign, error) {
 		return Campaign{}, err
 	}
 	c := Campaign{Settings: stored.Settings, Clock: now - row.Offset}
+	// Older settings only stored the duration now used from the third referral on.
+	if c.FirstInviteHours == 0 && c.SecondInviteHours == 0 {
+		c.FirstInviteHours = 1
+		c.SecondInviteHours = min(2, c.Rules["invite"].Hours)
+	}
 	if stored.Pool != "" {
 		stored.name = c.Group
 		c.legacy = &stored.legacyRoute
@@ -225,6 +235,9 @@ func (s Settings) valid() bool {
 		if r.Hours < 1 || r.Hours > 8760 || r.Ratio < 0.000001 || r.Ratio >= 1 || math.IsNaN(r.Ratio) || quota(r.Cap) <= 0 {
 			return false
 		}
+	}
+	if s.FirstInviteHours < 1 || s.SecondInviteHours < s.FirstInviteHours || s.SecondInviteHours > s.Rules["invite"].Hours {
+		return false
 	}
 	if s.Rules["invite"].Enabled && s.InviteBudget < s.Rules["invite"].Cap {
 		return false

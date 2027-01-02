@@ -36,6 +36,7 @@ import { formatNumber } from '@/lib/format'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import type { Offer, Wallet as BenefitWallet } from './api'
+import { totalInviteHours } from './coupons'
 
 type HeroProps = {
   offer: Offer
@@ -66,6 +67,13 @@ export function BenefitsHero({
   const systemName = useSystemConfigStore((s) => s.config.systemName)
   const { trial, issuing, paused, rules } = offer.campaign
   const { daily, invite } = rules
+  const inviteLimit = totalInviteHours(
+    offer.campaign,
+    offer.campaign.maxInvites
+  )
+  const inviteFull =
+    offer.inviteFull ||
+    (wallet?.todayInvites?.length ?? 0) >= offer.campaign.maxInvites
   const sameRate =
     !daily.enabled || !invite.enabled || daily.ratio === invite.ratio
   const featured = daily.enabled ? daily : invite
@@ -126,12 +134,16 @@ export function BenefitsHero({
   let description = t(
     'Activate a coupon and choose its group for an API key. Expired keys stop working.'
   )
-  if (open && daily.enabled && invite.enabled) {
+  if (open && invite.enabled && inviteFull) {
     description = t(
-      'Check in daily for {{daily}}h and earn {{invite}}h per qualified referral',
+      'Today’s referral limit has been reached. Try again after midnight Beijing time.'
+    )
+  } else if (open && daily.enabled && invite.enabled) {
+    description = t(
+      'Check in for {{daily}}h and earn up to {{invite}}h more each day with referrals',
       {
         daily: formatNumber(daily.hours),
-        invite: formatNumber(invite.hours),
+        invite: formatNumber(inviteLimit),
       }
     )
   } else if (open && daily.enabled) {
@@ -139,10 +151,13 @@ export function BenefitsHero({
       hours: formatNumber(daily.hours),
     })
   } else if (open && invite.enabled) {
-    description = t('Invite friends to earn {{hours}}h at {{ratio}}×', {
-      hours: formatNumber(invite.hours),
-      ratio: String(invite.ratio),
-    })
+    description = t(
+      'Invite friends to earn up to {{hours}}h a day at {{ratio}}×',
+      {
+        hours: formatNumber(inviteLimit),
+        ratio: String(invite.ratio),
+      }
+    )
   }
 
   return (
@@ -157,13 +172,13 @@ export function BenefitsHero({
       >
         <div className='hero-copy'>
           <div className='eyebrow'>
-            <b>{newYear ? t('New Year') : t('My coupons')}</b>
+            <b>{newYear ? t('New Year special') : t('My coupons')}</b>
             <span />
             {systemName}
           </div>
           <h1>
             {offerRatio !== undefined && <b>{offerRatio}×</b>}{' '}
-            {newYear ? t('New Year special') : t('Benefits center')}
+            {t('Invite and earn time')}
           </h1>
           <p className='hero-text'>{description}</p>
           {shortcuts.length > 0 && (
@@ -232,7 +247,7 @@ export function BenefitsHero({
           </Badge>
         )}
       </div>
-      <nav className='summary' aria-label={t('Benefits center')}>
+      <nav className='summary' aria-label={t('Invite and earn time')}>
         {overview.map(({ icon: Icon, label, value, href }, index) => (
           <a
             href={href}

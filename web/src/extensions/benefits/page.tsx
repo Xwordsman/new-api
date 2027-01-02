@@ -365,7 +365,7 @@ function Benefits({
                   {formatNumber(daily.hours)} {t('hours')}
                 </strong>
                 <span>
-                  {t('{{ratio}}× coupon', { ratio: String(daily.ratio) })}
+                  {t('{{ratio}}× time pass', { ratio: String(daily.ratio) })}
                 </span>
               </>
             ) : (

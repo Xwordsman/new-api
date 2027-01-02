@@ -47,6 +47,7 @@ import {
   type AdminData,
   type Settings,
 } from './api'
+import { totalInviteHours } from './coupons'
 import { Community } from './shared'
 import { useRuleLabels } from './use-rule-labels'
 
@@ -64,7 +65,7 @@ export function BenefitsSettingsPage() {
         eyebrow={t('Settings')}
         description={t('Coupon rules')}
       >
-        {t('Benefits center')}
+        {t('Invite and earn time')}
       </SectionPageLayout.Title>
       <SectionPageLayout.Actions>
         <Button
@@ -74,8 +75,8 @@ export function BenefitsSettingsPage() {
           }
         >
           {query.data?.settings.enabled
-            ? t('Benefits center')
-            : t('Preview {{name}}', { name: t('Benefits center') })}
+            ? t('Invite and earn time')
+            : t('Preview {{name}}', { name: t('Invite and earn time') })}
           <ExternalLink aria-hidden />
         </Button>
       </SectionPageLayout.Actions>
@@ -122,7 +123,13 @@ function Editor({ data }: { data: AdminData }) {
       toast.success(t('Settings saved'))
     },
   })
-  const numeric = (field: Numeric, label: string, step = 1, min = step) => (
+  const numeric = (
+    field: Numeric,
+    label: string,
+    step = 1,
+    min = step,
+    max?: number
+  ) => (
     <div className='grid gap-2'>
       <Label htmlFor={field}>{label}</Label>
       <Input
@@ -130,6 +137,7 @@ function Editor({ data }: { data: AdminData }) {
         required
         id={field}
         min={min}
+        max={max}
         step={step}
         defaultValue={draft[field]}
         onChange={(e) => update({ [field]: e.target.valueAsNumber })}
@@ -187,8 +195,13 @@ function Editor({ data }: { data: AdminData }) {
     reader.readAsDataURL(file)
   }
   const invite = draft.rules.invite
+  const invalidTiers = !(
+    draft.firstInviteHours >= 1 &&
+    draft.secondInviteHours >= draft.firstInviteHours &&
+    invite.hours >= draft.secondInviteHours &&
+    invite.hours <= 8760
+  )
   const fields = {
-    hours: t('hours'),
     ratio: t('Multiplier'),
     cap: `${t('List price cap')} (USD)`,
   }
@@ -211,13 +224,15 @@ function Editor({ data }: { data: AdminData }) {
       className='w-full max-w-5xl'
       onSubmit={(event) => {
         event.preventDefault()
-        if (reading || groupRequired || mutation.isPending) return
+        if (reading || groupRequired || invalidTiers || mutation.isPending) {
+          return
+        }
         mutation.mutate({ ...draft, group: selected?.name ?? '' })
       }}
     >
       <fieldset className='grid min-w-0 gap-5' disabled={mutation.isPending}>
         <SettingsCard
-          title={t('Benefits center')}
+          title={t('Invite and earn time')}
           description={t(
             'When enabled, registration bonuses are replaced by manual trial credit. Pausing freezes coupon timers.'
           )}
@@ -263,6 +278,25 @@ function Editor({ data }: { data: AdminData }) {
                 update({
                   rules: { ...draft.rules, [kind]: { ...rule, ...fields } },
                 })
+              const hoursInput = (
+                <div className='grid min-w-0 gap-2'>
+                  <Label htmlFor={`${kind}hours`}>
+                    {kind === 'invite'
+                      ? t('Third and later referrals (hours each)')
+                      : t('hours')}
+                  </Label>
+                  <Input
+                    type='number'
+                    id={`${kind}hours`}
+                    required
+                    defaultValue={rule.hours}
+                    min={1}
+                    max={8760}
+                    step={1}
+                    onChange={(e) => setRule({ hours: e.target.valueAsNumber })}
+                  />
+                </div>
+              )
               return (
                 <div
                   key={kind}
@@ -270,11 +304,13 @@ function Editor({ data }: { data: AdminData }) {
                 >
                   <SettingsSwitchField
                     controlId={kind}
+                    className={kind === 'invite' ? 'sm:col-span-2' : undefined}
                     label={labels[kind]}
                     checked={rule.enabled}
                     onCheckedChange={(enabled) => setRule({ enabled })}
                   />
-                  {(['hours', 'ratio', 'cap'] as const).map((field) => (
+                  {kind !== 'invite' && hoursInput}
+                  {(['ratio', 'cap'] as const).map((field) => (
                     <div key={field} className='grid min-w-0 gap-2'>
                       <Label htmlFor={kind + field}>{fields[field]}</Label>
                       <Input
@@ -282,19 +318,60 @@ function Editor({ data }: { data: AdminData }) {
                         id={kind + field}
                         required
                         defaultValue={rule[field]}
-                        min={field === 'hours' ? 1 : 0.000001}
+                        min={0.000001}
                         max={field === 'ratio' ? 0.999999 : undefined}
-                        step={field === 'hours' ? 1 : 0.000001}
+                        step={0.000001}
                         onChange={(e) =>
                           setRule({ [field]: e.target.valueAsNumber })
                         }
                       />
                     </div>
                   ))}
+                  {kind === 'invite' && (
+                    <div className='bg-muted/40 grid items-end gap-3 rounded-xl p-3 sm:col-span-full sm:grid-cols-3'>
+                      {numeric(
+                        'firstInviteHours',
+                        t('First referral (hours)'),
+                        1,
+                        1,
+                        8760
+                      )}
+                      {numeric(
+                        'secondInviteHours',
+                        t('Second referral (hours)'),
+                        1,
+                        1,
+                        8760
+                      )}
+                      {hoursInput}
+                      <small
+                        className={
+                          invalidTiers
+                            ? 'text-destructive sm:col-span-full'
+                            : 'text-muted-foreground sm:col-span-full'
+                        }
+                      >
+                        {t(
+                          'Hours must stay the same or increase at each tier. Tiers reset daily at midnight Beijing time.'
+                        )}
+                      </small>
+                    </div>
+                  )}
                   {rule.enabled && (
                     <small className='text-muted-foreground sm:col-span-full'>
-                      {t('Preview')} · {formatNumber(rule.hours)} {t('hours')} ·{' '}
-                      {String(rule.ratio)}× · {usd(rule.cap)} →{' '}
+                      {kind === 'invite' ? (
+                        t('Up to {{hours}}h per day', {
+                          hours: formatNumber(
+                            totalInviteHours(draft, draft.maxInvites)
+                          ),
+                        })
+                      ) : (
+                        <>
+                          {t('Preview')} · {formatNumber(rule.hours)}{' '}
+                          {t('hours')}
+                        </>
+                      )}{' '}
+                      · {String(rule.ratio)}× · {usd(rule.cap)} →{' '}
                       {usd(rule.cap * rule.ratio)}
                     </small>
                   )}
@@ -306,7 +383,7 @@ function Editor({ data }: { data: AdminData }) {
         <SettingsCard
           title={t('Coupon group')}
           description={t(
-            'When enabled, only active coupons can use this group. Its models follow the channel settings automatically.'
+            'Only an active pass unlocks this group, including a check-in pass. Models follow channel settings. Pausing keeps the group reserved. Disabling the plugin restores normal group permissions.'
           )}
         >
           <SettingsFormGrid>
@@ -396,7 +473,7 @@ function Editor({ data }: { data: AdminData }) {
                 </NativeSelectOption>
               </NativeSelect>
             </div>
-            {numeric('maxInvites', t('Daily referrals per user'))}
+            {numeric('maxInvites', t('Daily referrals per user'), 1, 1, 10000)}
             {numeric('firstPayment', `${labels.payment} (CNY)`, 0.01)}
             {numeric('spend', `${labels.spend} (USD)`, 0.000001)}
             {numeric(
@@ -473,7 +550,9 @@ function Editor({ data }: { data: AdminData }) {
         <div className='bg-card/95 sticky bottom-2 z-10 flex justify-end rounded-xl border p-3 shadow-sm'>
           <Button
             type='submit'
-            disabled={reading || groupRequired || mutation.isPending}
+            disabled={
+              reading || groupRequired || invalidTiers || mutation.isPending
+            }
           >
             {t('Save changes')}
           </Button>
@@ -493,8 +572,11 @@ function Estimator({ settings }: { settings: Settings }) {
   for (const kind of milestones) {
     const rule = settings.rules[kind]
     if (!rule.enabled) continue
-    const n = Math.min(counts[kind], counts.invite)
-    hours += rule.hours * n
+    const n =
+      kind === 'invite'
+        ? Math.min(counts.invite, settings.maxInvites)
+        : Math.min(counts[kind], counts.invite)
+    hours += kind === 'invite' ? totalInviteHours(settings, n) : rule.hours * n
     cap += rule.cap * n
   }
   return (

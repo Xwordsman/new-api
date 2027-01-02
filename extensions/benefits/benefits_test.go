@@ -107,12 +107,17 @@ func exerciseBenefits(t *testing.T, db *gorm.DB) {
 		policy.Settings
 		Pool   string   `json:"pool"`
 		Models []string `json:"models"`
-	}{c.Settings, "default", []string{"old-model"}}
+	}{policy.Defaults(), "default", []string{"old-model"}}
 	legacy.Group, legacy.Enabled = "invite-trial", true
+	legacy.FirstInviteHours, legacy.SecondInviteHours = 0, 0
+	legacy.Rules["invite"] = policy.Rule{Enabled: true, Hours: 1, Ratio: 0.01, Cap: 8}
 	require.NoError(t, db.Model(&policy.Config{ID: 1}).Update("data", common.GetJsonString(legacy)).Error)
 	old, err := policy.Read(db, now, true)
 	require.NoError(t, err)
 	assert.Empty(t, old.Group)
+	assert.Equal(t, 1, old.FirstInviteHours)
+	assert.Equal(t, 1, old.SecondInviteHours)
+	assert.Equal(t, 0.01, old.Rules["invite"].Ratio)
 	assert.Contains(t, service.GetUserUsableGroups("default"), "default")
 	require.NoError(t, db.Model(&policy.Config{ID: 1}).Update("data", common.GetJsonString(policy.Defaults())).Error)
 	require.NoError(t, db.Create(&[]model.Ability{
@@ -203,6 +208,7 @@ func exerciseBenefits(t *testing.T, db *gorm.DB) {
 	invite := tickets[0]
 	assert.Equal(t, "invite", invite.Kind)
 	assert.Equal(t, owner.Id, invite.Owner)
+	assert.Equal(t, 1, invite.Hours)
 	require.Error(t, policy.Claim(db, other.Id, "claim", invite.ID, now))
 	require.Error(t, policy.Claim(db, owner.Id, "activate", invite.ID, now))
 	require.NoError(t, policy.Claim(db, owner.Id, "daily", 0, now))
@@ -311,10 +317,10 @@ func exerciseBenefits(t *testing.T, db *gorm.DB) {
 	require.NoError(t, err)
 	assert.Equal(t, invite.ID, active.ID)
 	assert.Equal(t, 0.001, active.Ratio)
-	assert.Equal(t, int64(10800), active.Ends-active.Starts)
+	assert.Equal(t, int64(3600), active.Ends-active.Starts)
 	third := policy.Request{Ticket: active}
 	require.ErrorIs(t, third.Reserve(db, "third", "new-model", 1, now+7205), policy.ErrLimit)
-	_, err = policy.Active(db, owner.Id, now+7204+10800)
+	_, err = policy.Active(db, owner.Id, now+7204+3600)
 	require.Error(t, err)
 	first := ledger.Reward{UserID: friend.Id, InviterID: owner.Id, TradeNo: "first", PaidAt: now + 1, AvailableAt: now + 8000, Amount: "10", Currency: "CNY", PaidQuota: 5000000, State: "pending"}
 	require.NoError(t, db.Create(&first).Error)
@@ -335,7 +341,7 @@ func exerciseBenefits(t *testing.T, db *gorm.DB) {
 	require.NoError(t, maintain(db, now+8001))
 	require.NoError(t, db.First(&bonus, bonus.ID).Error)
 	assert.Equal(t, "revoked", bonus.State)
-	active, err = policy.Active(db, owner.Id, now+7204+10800)
+	active, err = policy.Active(db, owner.Id, now+7204+3600)
 	require.NoError(t, err)
 	assert.Equal(t, spend.ID, active.ID)
 	assert.Equal(t, int64(spend.Hours)*3600, active.Ends-active.Starts)
@@ -380,6 +386,51 @@ func exerciseBenefits(t *testing.T, db *gorm.DB) {
 	assert.False(t, policy.Permitted(db, friend.Id, "benefits:default"))
 	exerciseReports(t, db, owner, daily, now+10*86400)
 	exerciseDisabledPreview(t, db)
+	exerciseInviteTiers(t, db, owner.Id, now)
+}
+
+func exerciseInviteTiers(t *testing.T, db *gorm.DB, owner int, now int64) {
+	// Place the last two reviews one second apart across midnight in Beijing.
+	midnight := (now+28800)/86400*86400 - 28800 + 12*86400
+	at := midnight - 1
+	stored, err := policy.Read(db, at, true)
+	require.NoError(t, err)
+	s := policy.Defaults()
+	s.Version, s.Enabled, s.Group, s.MaxInvites = stored.Version, true, "vip", 4
+	s.InviteBudget = s.Rules["invite"].Cap
+	for _, hours := range [][2]int{{0, 2}, {2, 1}, {1, 4}} {
+		invalid := s
+		invalid.FirstInviteHours, invalid.SecondInviteHours = hours[0], hours[1]
+		require.ErrorIs(t, policy.Save(db, invalid, owner, at), policy.ErrInvalid)
+	}
+	require.NoError(t, policy.Save(db, s, owner, at))
+	s.Version++
+	var friends []int
+	for i := range 5 {
+		name := "tier-" + strconv.Itoa(i)
+		friend := model.User{Username: name, Email: name + "@example.com", AffCode: name, Status: common.UserStatusEnabled}
+		require.NoError(t, db.Create(&friend).Error)
+		require.NoError(t, db.Create(&guard.Account{UserID: friend.Id, State: "active"}).Error)
+		require.NoError(t, db.Create(&ledger.Binding{UserID: friend.Id, InviterID: owner, State: "active", ReviewedAt: at - 2, ExpiresAt: at + 86400}).Error)
+		require.NoError(t, db.Create(&policy.Member{UserID: friend.Id, InviterID: owner, JoinedAt: at - 2, FirstUse: at - 1}).Error)
+		friends = append(friends, friend.Id)
+	}
+	require.NoError(t, policy.Review(db, friends[0], at))
+	require.NoError(t, policy.Review(db, friends[0], at))
+	require.ErrorIs(t, policy.Review(db, friends[1], at), policy.ErrLimit)
+	s.InviteBudget *= 5
+	require.NoError(t, policy.Save(db, s, owner, at))
+	s.Version++
+	for _, friend := range friends[1:4] {
+		require.NoError(t, policy.Review(db, friend, at))
+	}
+	require.ErrorIs(t, policy.Review(db, friends[4], at), policy.ErrLimit)
+	s.FirstInviteHours, s.SecondInviteHours = 2, 3
+	require.NoError(t, policy.Save(db, s, owner, at))
+	require.NoError(t, policy.Review(db, friends[4], midnight))
+	var hours []int
+	require.NoError(t, db.Model(&policy.Ticket{}).Where("owner = ? AND kind = ? AND issued_at >= ?", owner, "invite", at).Order("id").Pluck("hours", &hours).Error)
+	assert.Equal(t, []int{1, 2, 3, 3, 2}, hours)
 }
 
 func exerciseReports(t *testing.T, db *gorm.DB, owner model.User, daily policy.Ticket, now int64) {

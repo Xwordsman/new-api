@@ -16,9 +16,26 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import type { PastCoupon, Ticket } from './api'
+import type { PastCoupon, Settings, Ticket } from './api'
 
 export type CouponTab = 'ready' | 'active' | 'expired' | 'all'
+
+export function inviteHours(settings: Settings, position: number) {
+  if (position === 1) return settings.firstInviteHours
+  if (position === 2) return settings.secondInviteHours
+  return settings.rules.invite.hours
+}
+
+export function totalInviteHours(settings: Settings, referrals: number) {
+  const count = Math.min(referrals, settings.maxInvites)
+  if (count <= 0) return 0
+  if (count === 1) return settings.firstInviteHours
+  return (
+    settings.firstInviteHours +
+    settings.secondInviteHours +
+    (count - 2) * settings.rules.invite.hours
+  )
+}
 
 export function groupCoupons(tickets: Ticket[], clock: number) {
   const reserved: Ticket[] = []

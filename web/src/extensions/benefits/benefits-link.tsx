@@ -32,8 +32,8 @@ export function BenefitsLink({ compact }: { compact?: boolean }) {
   const features = data?.extension_features as ExtensionFeatures | undefined
   if (!features?.benefits && !isAdmin) return null
   const label = features?.benefits
-    ? t('Benefits center')
-    : t('Preview {{name}}', { name: t('Benefits center') })
+    ? t('Invite and earn time')
+    : t('Preview {{name}}', { name: t('Invite and earn time') })
   return (
     <Link
       to='/benefits'

@@ -86,6 +86,8 @@ const settings: Settings = {
   claimDays: 7,
   qualification: 'usage',
   maxInvites: 10,
+  firstInviteHours: 1,
+  secondInviteHours: 2,
   firstPayment: 10,
   spend: 5,
   concurrency: 1,
@@ -160,7 +162,7 @@ it.each([ROLE.ADMIN, ROLE.SUPER_ADMIN])(
     )
     expect(await screen.findByText(/Plugin disabled/)).toBeVisible()
     expect(
-      screen.getByRole('link', { name: 'Preview Benefits center' })
+      screen.getByRole('link', { name: 'Preview Invite and earn time' })
     ).toHaveAttribute('href', '/benefits')
     expect(screen.getByText('Community')).toBeVisible()
     expect(
@@ -185,7 +187,7 @@ it.each([ROLE.ADMIN, ROLE.SUPER_ADMIN])(
     expect(screen.queryByText('Admins only')).not.toBeInTheDocument()
     expect(screen.queryByText('Community')).not.toBeInTheDocument()
     expect(
-      screen.queryByRole('link', { name: /Benefits center/ })
+      screen.queryByRole('link', { name: /Invite and earn time/ })
     ).not.toBeInTheDocument()
     act(() => useAuthStore.getState().auth.setUser(null))
     expect(await screen.findByText('No event available')).toBeVisible()
@@ -194,11 +196,11 @@ it.each([ROLE.ADMIN, ROLE.SUPER_ADMIN])(
 )
 
 it.each([
-  { ratio: 0.001, hours: 3, title: '0.001× 新年特惠' },
-  { ratio: 0.02, hours: 4, title: '新年特惠' },
+  { ratio: 0.001, hours: 3, title: '0.001× 邀新有礼', total: 27 },
+  { ratio: 0.02, hours: 4, title: '邀新有礼', total: 35 },
 ])(
   'previews the New Year offer and shortcuts with an invite rate of $ratio',
-  async ({ ratio, hours, title }) => {
+  async ({ ratio, hours, title, total }) => {
     await translations.changeLanguage('zh')
     useAuthStore
       .getState()
@@ -232,10 +234,16 @@ it.each([
       </NewYearContext.Provider>
     )
     expect(await screen.findByRole('heading', { name: title })).toBeVisible()
+    expect(screen.getByText('新年特惠')).toBeVisible()
     expect(
-      screen.getByText(`每日签到领 1 小时，每邀 1 位有效好友再领 ${hours} 小时`)
+      screen.getByText(`签到领 1 小时，邀请好友每天最多再赚 ${total} 小时`)
     ).toBeVisible()
-    expect(screen.getByText(`${hours} 小时 ${ratio}× 折扣券`)).toBeVisible()
+    expect(screen.getByText(`${ratio}× 时长卡 · 1 小时`)).toBeVisible()
+    for (const [i, value] of [1, 2, hours, hours, hours].entries()) {
+      expect(
+        screen.getByText(`第 ${i + 1} 位好友`).parentElement
+      ).toHaveTextContent(`${value} 小时`)
+    }
     expect(screen.getByRole('link', { name: '领取新人礼' })).toHaveAttribute(
       'href',
       '#welcome'
@@ -256,12 +264,12 @@ it.each([
       .closest('section')
     expect(welcome?.nextElementSibling).toBe(daily)
     expect(welcome).toHaveTextContent('$0.20')
-    expect(daily).toHaveTextContent('0.001× 折扣券')
+    expect(daily).toHaveTextContent('0.001× 时长卡')
     expect(screen.getByRole('progressbar')).toHaveAttribute(
       'aria-valuenow',
       '0'
     )
-    expect(screen.getByRole('button', { name: '签到领券' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '签到领卡' })).toBeDisabled()
   }
 )
 
@@ -455,6 +463,10 @@ it('requires a manual claim and activation before showing key access', async () 
   ).not.toBeInTheDocument()
   expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '1')
   expect(screen.getByText('3h unlocked today')).toBeVisible()
+  expect(screen.getByText('Friend #1').parentElement).toHaveTextContent(
+    '3 hours'
+  )
+  expect(screen.getByText('0.001× time pass · 2 hours')).toBeVisible()
   await user.click(trial)
   expect(await screen.findByRole('button', { name: 'Claimed' })).toBeDisabled()
   await user.click(screen.getByRole('button', { name: 'Check in' }))
@@ -563,6 +575,85 @@ it('explains the new user restriction and opens the correct coupon tab without a
   expect(post).not.toHaveBeenCalled()
 })
 
+it('stops advertising the next reward once the referral limit is reached', async () => {
+  const { wallet } = couponAccount()
+  vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    const data = url.endsWith('/public')
+      ? {
+          enabled: true,
+          campaign: { ...settings, maxInvites: 1 },
+          unit: 500000,
+        }
+      : wallet
+    return { data: { success: true, data } }
+  })
+  mount(<BenefitsPage />)
+  expect(await screen.findByText(/Today’s referral limit/)).toBeVisible()
+  expect(
+    screen.queryByText(/Your next qualified referral/)
+  ).not.toBeInTheDocument()
+  expect(screen.getByText('3h unlocked today')).toBeVisible()
+})
+
+it('previews cumulative daily hours, validates and saves the three referral tiers', async () => {
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        settings,
+        stats: {},
+        groups: [{ name: 'vip', models: ['gpt-5-mini'] }],
+        unit: 500000,
+      },
+    },
+  })
+  const save = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  mount(<BenefitsSettingsPage />)
+  const friends = await screen.findByRole('spinbutton', {
+    name: 'Qualified referrals',
+  })
+  const submit = screen.getByRole('button', { name: 'Save changes' })
+  for (const [count, hours] of [
+    [1, 1],
+    [2, 3],
+    [3, 6],
+    [4, 9],
+    [11, 27],
+  ]) {
+    fireEvent.change(friends, { target: { value: String(count) } })
+    expect(
+      screen.getByText(new RegExp(`Preview · ${hours} hours · List price cap`))
+    ).toBeVisible()
+  }
+  fireEvent.change(screen.getByLabelText('First referral (hours)'), {
+    target: { value: '3' },
+  })
+  expect(submit).toBeDisabled()
+  fireEvent.change(screen.getByLabelText('Second referral (hours)'), {
+    target: { value: '4' },
+  })
+  expect(submit).toBeDisabled()
+  fireEvent.change(
+    screen.getByLabelText('Third and later referrals (hours each)'),
+    { target: { value: '5' } }
+  )
+  expect(screen.getByText(/Up to 47h per day/)).toBeVisible()
+  await userEvent.click(submit)
+  await waitFor(() =>
+    expect(save).toHaveBeenCalledWith('/api/extensions/benefits/settings', {
+      ...settings,
+      firstInviteHours: 3,
+      secondInviteHours: 4,
+      rules: {
+        ...settings.rules,
+        invite: { ...settings.rules.invite, hours: 5 },
+      },
+    })
+  )
+})
+
 it('selects a system group, previews its live models and saves only the group name', async () => {
   const user = userEvent.setup()
   const groups = [
@@ -587,7 +678,7 @@ it('selects a system group, previews its live models and saves only the group na
   mount(<BenefitsSettingsPage />)
   const group = await screen.findByRole('combobox', { name: 'Group name' })
   const preview = screen.getByRole('button', {
-    name: 'Preview Benefits center',
+    name: 'Preview Invite and earn time',
   })
   expect(preview).toHaveAttribute('href', '/benefits')
   expect(preview).toHaveAttribute('target', '_blank')

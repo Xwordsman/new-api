@@ -378,8 +378,21 @@ func Review(db *gorm.DB, friend int, now int64) error {
 					continue
 				}
 			case "invite":
-				if err := reserveDaily(tx, fmt.Sprintf("benefits:invites:%d:%d", m.InviterID, day(now)), now, 1, c.MaxInvites); err != nil {
+				key := fmt.Sprintf("benefits:invites:%d:%d", m.InviterID, day(now))
+				if err := reserveDaily(tx, key, now, 1, c.MaxInvites); err != nil {
 					return err
+				}
+				// Our update holds this inviter's counter until commit. A failed grant
+				// rolls back the position together with the budget reservation.
+				var position guard.Counter
+				if err := tx.Select("count").Where(clause.Eq{Column: "key", Value: key}).Take(&position).Error; err != nil {
+					return err
+				}
+				switch position.Count {
+				case 1:
+					ticket.Hours = c.FirstInviteHours
+				case 2:
+					ticket.Hours = c.SecondInviteHours
 				}
 				if err := reserveDaily(tx, fmt.Sprintf("benefits:budget:%d", day(now)), now, ticket.LimitQuota, quota(c.InviteBudget)); err != nil {
 					return err
