@@ -122,6 +122,15 @@ function mount(page: ReactElement) {
   )
 }
 
+function emptyReport(url: string) {
+  const data = url.includes('/claims')
+    ? { activated: 0, consumed: 0 }
+    : { settled: 0, consumed: 0, charged: 0, original: 0 }
+  return {
+    data: { success: true, data: { ...data, users: 0, total: 0, items: [] } },
+  }
+}
+
 it.each([ROLE.ADMIN, ROLE.SUPER_ADMIN])(
   'shows a read-only preview for role %i and clears it when access changes',
   async (role) => {
@@ -130,7 +139,8 @@ it.each([ROLE.ADMIN, ROLE.SUPER_ADMIN])(
     client.setQueryData(STATUS_QUERY_KEY, {
       extension_features: { benefits: false },
     })
-    const get = vi.spyOn(api, 'get').mockImplementation(async () => {
+    const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
+      if (url.includes('/admin/')) return emptyReport(url)
       const data =
         useAuthStore.getState().auth.user?.role === role
           ? {
@@ -158,8 +168,13 @@ it.each([ROLE.ADMIN, ROLE.SUPER_ADMIN])(
     ).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Check in' })).toBeDisabled()
     expect(screen.queryByText('Sign in')).not.toBeInTheDocument()
+    await waitFor(() =>
+      expect(screen.getAllByText('No matching records')).toHaveLength(2)
+    )
     expect(get.mock.calls.map(([url]) => url)).toEqual([
       '/api/extensions/benefits/public',
+      '/api/extensions/benefits/admin/claims?page=1&size=10',
+      '/api/extensions/benefits/admin/usage?page=1&size=10&days=7',
     ])
     expect(post).not.toHaveBeenCalled()
 
@@ -167,6 +182,7 @@ it.each([ROLE.ADMIN, ROLE.SUPER_ADMIN])(
       useAuthStore.getState().auth.setUser({ ...admin, role: ROLE.USER })
     )
     expect(await screen.findByText('No event available')).toBeVisible()
+    expect(screen.queryByText('Admins only')).not.toBeInTheDocument()
     expect(screen.queryByText('Community')).not.toBeInTheDocument()
     expect(
       screen.queryByRole('link', { name: /Benefits center/ })
@@ -187,23 +203,26 @@ it.each([
     useAuthStore
       .getState()
       .auth.setUser({ id: 2, username: 'admin', role: ROLE.ADMIN })
-    vi.spyOn(api, 'get').mockResolvedValue({
-      data: {
-        success: true,
+    vi.spyOn(api, 'get').mockImplementation(async (url) => {
+      if (url.includes('/admin/')) return emptyReport(url)
+      return {
         data: {
-          enabled: false,
-          now: 1798732800,
-          campaign: {
-            ...settings,
+          success: true,
+          data: {
             enabled: false,
-            rules: {
-              ...settings.rules,
-              invite: { ...settings.rules.invite, hours, ratio },
+            now: 1798732800,
+            campaign: {
+              ...settings,
+              enabled: false,
+              rules: {
+                ...settings.rules,
+                invite: { ...settings.rules.invite, hours, ratio },
+              },
             },
+            unit: 500000,
           },
-          unit: 500000,
         },
-      },
+      }
     })
     mount(
       <NewYearContext.Provider
@@ -281,11 +300,120 @@ function couponAccount() {
   return { ticket, wallet }
 }
 
+it('filters sitewide claims and opens a coupon’s settled requests independently', async () => {
+  useAuthStore
+    .getState()
+    .auth.setUser({ id: 3, username: 'admin', role: ROLE.ADMIN })
+  const user = userEvent.setup()
+  const { ticket, wallet } = couponAccount()
+  const coupon = {
+    ...ticket,
+    username: 'report-user',
+    owner: 89,
+    friend: 21,
+    claimedAt: 1798732800,
+    state: 'active',
+  }
+  let failUsage = true
+  const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url.endsWith('/public')) {
+      return {
+        data: {
+          success: true,
+          data: { enabled: true, campaign: settings, unit: 500000 },
+        },
+      }
+    }
+    if (url.endsWith('/me')) return { data: { success: true, data: wallet } }
+    if (url.includes('/claims')) {
+      const data = {
+        total: 11,
+        users: 2,
+        activated: 5,
+        consumed: 3,
+        items: [coupon],
+      }
+      return { data: { success: true, data } }
+    }
+    if (failUsage) throw new Error('offline')
+    if (!url.includes('ticket=7')) return emptyReport(url)
+    const row = {
+      id: 7,
+      username: 'report-user',
+      owner: 89,
+      kind: 'invite',
+      ratio: 0.001,
+      started: 1798732800,
+    }
+    const data = {
+      total: 2,
+      users: 1,
+      settled: 1,
+      consumed: 1,
+      original: 500000,
+      charged: 500,
+      items: [
+        {
+          ...row,
+          requestId: 'request-1',
+          state: 'settled',
+          original: 500000,
+          charged: 500,
+        },
+        {
+          ...row,
+          requestId: 'request-2',
+          state: 'refunded',
+          original: 0,
+          charged: 0,
+        },
+      ],
+    }
+    return { data: { success: true, data } }
+  })
+  mount(<BenefitsPage />)
+  const claims = within(
+    await screen.findByRole('region', { name: 'Sitewide coupon claims' })
+  )
+  const usage = within(
+    await screen.findByRole('region', { name: 'Sitewide coupon usage' })
+  )
+  expect(await claims.findByText('report-user')).toBeVisible()
+  expect(claims.getByText(/0.001×/)).toHaveTextContent('UID 21')
+  expect(claims.getByText('2027-01-01 00:00:00')).toBeVisible()
+  failUsage = false
+  await user.click(await usage.findByRole('button', { name: 'Retry' }))
+  expect(await usage.findByText('No matching records')).toBeVisible()
+  await user.click(claims.getByRole('button', { name: 'Go to next page' }))
+  expect(await claims.findByText('2 / 2')).toBeVisible()
+  await user.selectOptions(claims.getByLabelText('Coupon source'), 'invite')
+  await user.type(claims.getByRole('searchbox'), '89{Enter}')
+  expect(get).toHaveBeenCalledWith(
+    '/api/extensions/benefits/admin/claims?page=1&size=10&kind=invite&user=89'
+  )
+  await user.click(await claims.findByRole('button', { name: 'View usage' }))
+  expect(await usage.findByText('request-1')).toBeVisible()
+  expect(usage.getByRole('searchbox')).toHaveValue('#7')
+  expect(usage.getByLabelText('Time range')).toHaveValue('90')
+  expect(usage.getByText('$0.999')).toBeVisible()
+  expect(usage.getAllByText('—')).toHaveLength(2)
+  await user.click(usage.getByRole('button', { name: 'Reset' }))
+  expect(await usage.findByText('No matching records')).toBeVisible()
+  expect(claims.getByRole('searchbox')).toHaveValue('89')
+  act(() =>
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 3, username: 'member', role: ROLE.USER })
+  )
+  expect(screen.queryByText('report-user')).not.toBeInTheDocument()
+  expect(screen.queryByText('Admins only')).not.toBeInTheDocument()
+})
+
 it('requires a manual claim and activation before showing key access', async () => {
   const user = userEvent.setup()
   const { ticket, wallet: initial } = couponAccount()
   let wallet = initial
-  vi.spyOn(api, 'get').mockImplementation(async (url) => {
+  const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
     const data = url.endsWith('/public')
       ? { enabled: true, campaign: settings, unit: 500000 }
       : wallet
@@ -320,6 +448,8 @@ it('requires a manual claim and activation before showing key access', async () 
     selector: 'button',
   })
   expect(screen.getByText(/sign-up\?aff=abc/)).toBeInTheDocument()
+  expect(get.mock.calls.some(([url]) => url.includes('/admin/'))).toBe(false)
+  expect(screen.queryByText('Admins only')).not.toBeInTheDocument()
   expect(
     screen.queryByRole('button', { name: 'Activate coupon' })
   ).not.toBeInTheDocument()

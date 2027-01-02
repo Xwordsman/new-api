@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
+  Activity,
   AlarmClock,
   Calculator,
   CalendarCheck,
@@ -26,9 +27,10 @@ import {
   KeyRound,
   Ticket,
   LockKeyhole,
+  TicketCheck,
   WalletCards,
 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -55,6 +57,8 @@ import { Community } from './shared'
 import { useRuleLabels } from './use-rule-labels'
 
 import './page.css'
+
+const AdminReports = lazy(() => import('./admin-reports'))
 
 export function BenefitsPage() {
   const { t } = useTranslation()
@@ -97,6 +101,7 @@ export function BenefitsPage() {
             {(!needsWallet || account.isSuccess) && (
               <Benefits
                 offer={visibleOffer}
+                adminId={isAdmin ? user?.id : undefined}
                 wallet={needsWallet ? account.data : undefined}
                 receivedAt={account.dataUpdatedAt}
               />
@@ -110,10 +115,12 @@ export function BenefitsPage() {
 
 function Benefits({
   offer,
+  adminId,
   wallet,
   receivedAt,
 }: {
   offer: Offer
+  adminId?: number
   wallet?: Wallet
   receivedAt: number
 }) {
@@ -239,6 +246,21 @@ function Benefits({
         pending={reserved.length > 0}
         hasInviteSection={hasInviteSection}
       />
+      {adminId !== undefined && (
+        <nav
+          className='flex flex-wrap justify-end gap-x-5 gap-y-2'
+          aria-label={t('Admins only')}
+        >
+          <a href='#benefit-claims' className='text-link'>
+            <TicketCheck className='size-4' />
+            {t('Sitewide coupon claims')}
+          </a>
+          <a href='#benefit-usage' className='text-link'>
+            <Activity className='size-4' />
+            {t('Sitewide coupon usage')}
+          </a>
+        </nav>
+      )}
       {!preview && (c.paused || !c.issuing) && (
         <p role='status' className='rounded-xl bg-amber-500/15 p-4'>
           {c.paused
@@ -433,6 +455,11 @@ function Benefits({
         ))}
       </section>
       <Community settings={c} />
+      {adminId !== undefined && (
+        <Suspense fallback={<LoadingState />}>
+          <AdminReports key={adminId} adminId={adminId} unit={unit} />
+        </Suspense>
+      )}
     </div>
   )
 }

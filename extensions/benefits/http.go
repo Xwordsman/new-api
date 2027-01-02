@@ -23,6 +23,8 @@ func RegisterRoutes(api *gin.RouterGroup) {
 	group.GET("/public", middleware.TryUserAuth(), public)
 	group.GET("/me", middleware.UserAuth(), dashboard)
 	group.GET("/history", middleware.UserAuth(), history)
+	group.GET("/admin/claims", middleware.AdminAuth(), claimReport)
+	group.GET("/admin/usage", middleware.AdminAuth(), usageReport)
 	group.POST("/claim", middleware.UserAuth(), middleware.StrictSessionCookieOriginGuard(), middleware.UserCriticalRateLimit("benefits"), claim)
 	group.GET("/settings", middleware.RootAuth(), settings)
 	group.PUT("/settings", middleware.RootAuth(), middleware.StrictSessionCookieOriginGuard(), middleware.UserCriticalRateLimit("benefits-admin"), save)
@@ -102,6 +104,34 @@ func history(ctx *gin.Context) {
 		return
 	}
 	common.ApiSuccess(ctx, items)
+}
+
+func claimReport(ctx *gin.Context) {
+	var input policy.ReportFilter
+	if err := ctx.ShouldBindQuery(&input); err != nil {
+		fail(ctx, policy.ErrInvalid)
+		return
+	}
+	report, err := policy.Claims(model.DB.WithContext(ctx.Request.Context()), input, time.Now().Unix())
+	if err != nil {
+		fail(ctx, err)
+		return
+	}
+	common.ApiSuccess(ctx, report)
+}
+
+func usageReport(ctx *gin.Context) {
+	var input policy.ReportFilter
+	if err := ctx.ShouldBindQuery(&input); err != nil {
+		fail(ctx, policy.ErrInvalid)
+		return
+	}
+	report, err := policy.CouponUsage(model.DB.WithContext(ctx.Request.Context()), input, time.Now().Unix())
+	if err != nil {
+		fail(ctx, err)
+		return
+	}
+	common.ApiSuccess(ctx, report)
 }
 
 func claim(ctx *gin.Context) {

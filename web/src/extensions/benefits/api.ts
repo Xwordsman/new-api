@@ -99,6 +99,37 @@ export type PastCoupon = Pick<
   Ticket,
   'id' | 'kind' | 'hours' | 'ratio' | 'claimedAt' | 'limit' | 'used'
 > & { state: 'expired' | 'used' | 'revoked' }
+type ReportCoupon = Pick<Ticket, 'id' | 'kind' | 'ratio'> & {
+  owner: number
+  username: string
+}
+export type ClaimRow = ReportCoupon &
+  Pick<Ticket, 'hours' | 'claimedAt' | 'limit' | 'used'> & {
+    friend: number
+    state: 'ready' | 'queued' | 'active' | PastCoupon['state']
+  }
+export type UsageRow = ReportCoupon & {
+  requestId: string
+  state: 'settled' | 'reserved' | 'refunded'
+  started: number
+  original: number
+  charged: number
+}
+export type CouponReport = {
+  total: number
+  users: number
+  consumed: number
+} & (
+  | { activated: number; items: ClaimRow[] }
+  | { settled: number; original: number; charged: number; items: UsageRow[] }
+)
+export type ReportView = 'claims' | 'usage'
+export type ReportFilters = {
+  days: string
+  kind: string
+  state: string
+  search: string
+}
 export type Wallet = {
   aff: string
   invited: number
@@ -130,6 +161,21 @@ async function read<T>(path: string) {
 }
 export const getOffer = () => read<Offer | { enabled: false }>('/public')
 export const getSettings = () => read<AdminData>('/settings')
+export function getCouponReport(
+  view: ReportView,
+  filters: ReportFilters,
+  page: number,
+  size: number
+) {
+  const { days, kind, state, search } = filters
+  const query = new URLSearchParams({ page: String(page), size: String(size) })
+  if (days) query.set('days', days)
+  if (kind) query.set('kind', kind)
+  if (state) query.set('state', state)
+  if (/^#[1-9]\d*$/.test(search)) query.set('ticket', search.slice(1))
+  else if (search) query.set('user', search)
+  return read<CouponReport>(`/admin/${view}?${query}`)
+}
 export function getCouponHistory(filter: 'expired' | 'all', before: number) {
   return read<PastCoupon[]>(`/history?filter=${filter}&before=${before}`)
 }

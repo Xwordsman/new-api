@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -224,6 +225,11 @@ func exerciseBenefits(t *testing.T, db *gorm.DB) {
 	assert.Equal(t, daily.ID, past[0].ID)
 	assert.Equal(t, "expired", past[0].State)
 	assert.Equal(t, daily.ClaimedAt, past[0].ClaimedAt)
+	claims, err := policy.Claims(db, policy.ReportFilter{Page: 1, Size: 10}, now+10*86400)
+	require.NoError(t, err)
+	require.Len(t, claims.Items, 1)
+	assert.Equal(t, daily.ID, claims.Items[0].ID)
+	assert.Equal(t, "expired", claims.Items[0].State)
 	for _, ticket := range empty["tickets"].([]policy.Ticket) {
 		assert.Equal(t, "benefits:vip", ticket.Route)
 		assert.Equal(t, []string{}, ticket.Models)
@@ -262,6 +268,22 @@ func exerciseBenefits(t *testing.T, db *gorm.DB) {
 	require.Error(t, policy.Claim(db, friend.Id, "daily", 0, now))
 	c.Paused = true
 	require.NoError(t, policy.Save(db, c.Settings, owner.Id, now+1))
+	claims, err = policy.Claims(db, policy.ReportFilter{Page: 1, Size: 1}, now+24*3600)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), claims.Total)
+	assert.Equal(t, int64(1), claims.Users)
+	assert.Equal(t, int64(2), claims.Activated)
+	assert.Zero(t, claims.Consumed)
+	require.Len(t, claims.Items, 1)
+	assert.Equal(t, daily.ID, claims.Items[0].ID)
+	assert.Equal(t, "active", claims.Items[0].State)
+	claims, err = policy.Claims(db, policy.ReportFilter{Page: 1, Size: 10, State: "queued", Kind: "invite", User: owner.Username}, now+24*3600)
+	require.NoError(t, err)
+	require.Len(t, claims.Items, 1)
+	assert.Equal(t, invite.ID, claims.Items[0].ID)
+	assert.Equal(t, friend.Id, claims.Items[0].Friend)
+	assert.Equal(t, owner.Username, claims.Items[0].Username)
+	assert.Equal(t, "queued", claims.Items[0].State)
 	assert.NotContains(t, service.GetUserUsableGroups("vip"), "vip")
 	c.Version++
 	_, err = policy.Active(db, owner.Id, now+5)
@@ -356,7 +378,62 @@ func exerciseBenefits(t *testing.T, db *gorm.DB) {
 	require.ErrorIs(t, err, policy.ErrUnavailable)
 	assert.Contains(t, service.GetUserUsableGroups("default"), "default")
 	assert.False(t, policy.Permitted(db, friend.Id, "benefits:default"))
+	exerciseReports(t, db, owner, daily, now+10*86400)
 	exerciseDisabledPreview(t, db)
+}
+
+func exerciseReports(t *testing.T, db *gorm.DB, owner model.User, daily policy.Ticket, now int64) {
+	filter := policy.ReportFilter{Page: 2, Size: 1, User: strconv.Itoa(owner.Id)}
+	claims, err := policy.Claims(db, filter, now)
+	require.NoError(t, err)
+	assert.Equal(t, int64(4), claims.Total)
+	assert.Equal(t, int64(1), claims.Consumed)
+	require.Len(t, claims.Items, 1)
+	assert.Equal(t, "spend", claims.Items[0].Kind)
+	assert.Equal(t, "expired", claims.Items[0].State)
+	filter = policy.ReportFilter{Page: 1, Size: 10, Days: 1}
+	claims, err = policy.Claims(db, filter, now)
+	require.NoError(t, err)
+	assert.Empty(t, claims.Items)
+
+	start := (now+28800)/86400*86400 - 28800
+	require.NoError(t, db.Create(&[]policy.Usage{
+		{RequestID: "pending", UserID: owner.Id, TicketID: daily.ID, State: "reserved", Started: start, Reserved: 100},
+		{RequestID: "old", UserID: owner.Id, TicketID: daily.ID, State: "settled", Started: now - 91*86400, Original: 999, Charged: 10},
+		{RequestID: "previous-day", UserID: owner.Id, TicketID: daily.ID, State: "refunded", Started: start - 1},
+	}).Error)
+	usage, err := policy.CouponUsage(db, filter, now)
+	require.NoError(t, err)
+	require.Len(t, usage.Items, 1)
+	assert.Equal(t, "pending", usage.Items[0].RequestID)
+	assert.Zero(t, usage.Users)
+	assert.Zero(t, usage.Consumed)
+	assert.Zero(t, usage.Settled)
+	assert.Zero(t, usage.Charged)
+	filter = policy.ReportFilter{Page: 2, Size: 2, TicketID: daily.ID}
+	usage, err = policy.CouponUsage(db, filter, now)
+	require.NoError(t, err)
+	assert.Equal(t, int64(4), usage.Total)
+	assert.Equal(t, int64(1), usage.Users)
+	assert.Equal(t, int64(1), usage.Settled)
+	assert.Equal(t, int64(1), usage.Consumed)
+	assert.Equal(t, int64(daily.LimitQuota), usage.Original)
+	assert.Equal(t, int64(2500), usage.Charged)
+	require.Len(t, usage.Items, 2)
+	assert.Equal(t, "second", usage.Items[0].RequestID)
+	assert.Equal(t, owner.Username, usage.Items[0].Username)
+	assert.Equal(t, "refunded", usage.Items[1].State)
+	usage, err = policy.CouponUsage(db, policy.ReportFilter{Page: 1, Size: 10, State: "settled"}, now)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), usage.Users)
+	assert.Equal(t, int64(2), usage.Total)
+	assert.Equal(t, int64(2), usage.Consumed)
+	usage, err = policy.CouponUsage(db, policy.ReportFilter{Page: 1, Size: 10, State: "refunded", User: owner.Username}, now)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), usage.Total)
+	assert.Zero(t, usage.Users)
+	assert.Zero(t, usage.Original)
+	assert.Zero(t, usage.Charged)
 }
 
 func exerciseDisabledPreview(t *testing.T, db *gorm.DB) {
@@ -377,6 +454,10 @@ func exerciseDisabledPreview(t *testing.T, db *gorm.DB) {
 	require.Equal(t, http.StatusOK, guest.Code)
 	assert.Contains(t, guest.Body.String(), `"enabled":false`)
 	assert.NotContains(t, guest.Body.String(), `"campaign"`)
+	reports := []string{"admin/claims", "admin/usage"}
+	for _, path := range reports {
+		assert.Equal(t, http.StatusUnauthorized, request("GET", path, "").Code)
+	}
 	for _, tc := range []struct {
 		name string
 		role int
@@ -393,7 +474,22 @@ func exerciseDisabledPreview(t *testing.T, db *gorm.DB) {
 		require.Equal(t, http.StatusOK, response.Code)
 		if tc.role == common.RoleCommonUser {
 			assert.JSONEq(t, guest.Body.String(), response.Body.String())
+			for _, path := range reports {
+				assert.Equal(t, http.StatusForbidden, request("GET", path, bundle.AccessToken).Code)
+			}
 			continue
+		}
+		for _, path := range reports {
+			res := request("GET", path, bundle.AccessToken)
+			require.Equal(t, http.StatusOK, res.Code)
+			assert.Contains(t, res.Header().Get("Cache-Control"), "no-store")
+			assert.Contains(t, res.Body.String(), `"success":true`)
+			assert.Contains(t, res.Body.String(), `"items":`)
+			assert.NotContains(t, res.Body.String(), `"email"`)
+			assert.NotContains(t, res.Body.String(), `"pool"`)
+			for _, invalid := range []string{"?size=101", "?page=-1", "?days=365", "?state=ordinary", "?kind=invalid"} {
+				assert.Contains(t, request("GET", path+invalid, bundle.AccessToken).Body.String(), `"success":false`)
+			}
 		}
 		var result struct {
 			Success bool
@@ -414,6 +510,9 @@ func exerciseDisabledPreview(t *testing.T, db *gorm.DB) {
 		require.NoError(t, err)
 		require.True(t, revoked)
 		assert.Equal(t, http.StatusUnauthorized, request("GET", "public", bundle.AccessToken).Code)
+		for _, path := range reports {
+			assert.Equal(t, http.StatusUnauthorized, request("GET", path, bundle.AccessToken).Code)
+		}
 	}
 }
 
